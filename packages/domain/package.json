@@ -1,0 +1,26 @@
+{
+  "name": "@paritypilot/domain",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./wallet": "./src/wallet.ts",
+    "./wallet-read": "./src/wallet-read.ts",
+    "./wallet-basket": "./src/wallet-basket.ts",
+    "./wallet-settlement": "./src/wallet-settlement.ts",
+    "./wallet-notifications": "./src/wallet-notifications.ts",
+    "./market-intelligence": "./src/market-intelligence.ts",
+    "./wallet-alert-preferences": "./src/wallet-alert-preferences.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/*.test.ts",
+    "build": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

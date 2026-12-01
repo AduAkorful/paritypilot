@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  MAX_BUDGET_MICRO,
+  compareByProtectedSurplus,
+  displayedDrift,
+  evaluateBasket,
+  evaluateFixedQuotes,
+  type LegQuoter,
+} from "./surplus.js";
+
+const now = 1_700_000_000;
+
+function linearQuoter(expectedNumerator: bigint, minimumNumerator: bigint): LegQuoter {
+  return (_leg, input) => ({
+    ok: true,
+    quote: {
+      input,
+      expectedOutput: (input * expectedNumerator) / 100n,
+      minimumOutput: (input * minimumNumerator) / 100n,
+      fee: (input * 2n) / 100n,
+    },
+  });
+}
+
+const request = {
+  budgetMicro: 10_000_000n,
+  quotedAtUnix: now,
+  nowUnix: now,
+  solFeeLamports: 15_000n,
+};
+
+test("drift is a display figure and not an eligibility flag", () => {
+  const over = displayedDrift([0.4, 0.4, 0.4]);
+  assert.equal(over.direction, "overround");
+  assert.ok(over.drift > 0);
+  const under = displayedDrift([0.2, 0.2, 0.2]);
+  assert.equal(under.direction, "underround");
+  const flat = displayedDrift([0.5, 0.3, 0.2]);
+  assert.equal(flat.direction, "flat");
+  assert.equal("eligible" in over, false);
+});
+
+test("a fair quote has no protected surplus at the preset budgets", () => {
+  const quoter = linearQuoter(98n, 97n);
+  for (const budgetMicro of [5_000_000n, 10_000_000n, 25_000_000n, MAX_BUDGET_MICRO]) {
+    const result = evaluateBasket(quoter, { ...request, budgetMicro });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.reason, "search_incomplete");
+  }
+});
+
+test("an overround quote is eligible on the protected surplus", () => {
+  const result = evaluateBasket(linearQuoter(200n, 198n), request);
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.ok(result.protectedSurplusMicro > 0n);
+    assert.equal(result.solFeeLamports, 15_000n);
+    assert.ok(result.equalQuantityMicro > 0n);
+    const spend = result.legs.reduce((sum, leg) => sum + leg.input, 0n);
+    assert.ok(spend <= request.budgetMicro);
+  }
+});
+
+test("positive optimistic surplus does not make a basket eligible", () => {
+  const leg = {
+    input: 3_000_000n,
+    expectedOutput: 4_800_000n,
+    minimumOutput: 4_200_000n,
+    fee: 60_000n,
+  };
+  const judged = evaluateFixedQuotes([leg, leg, leg], 5_000n);
+  assert.equal(judged.ok, false);
+  if (!judged.ok) {
+    assert.equal(judged.reason, "non_positive_surplus");
+    assert.ok(judged.optimisticSurplusMicro > 0n);
+  }
+});
+
+test("stale, missing, and unquotable quotes block entry", () => {
+  const quoter = linearQuoter(200n, 198n);
+  const stale = evaluateBasket(quoter, { ...request, nowUnix: now + 6 });
+  assert.equal(stale.ok, false);
+  if (!stale.ok) assert.equal(stale.reason, "stale_quote");
+
+  const missing: LegQuoter = () => ({ ok: false, reason: "missing_quote" });
+  const missingResult = evaluateBasket(missing, request);
+  assert.equal(missingResult.ok, false);
+  if (!missingResult.ok) assert.equal(missingResult.reason, "missing_quote");
+
+  const unquotable: LegQuoter = () => ({ ok: false, reason: "unquotable" });
+  const unquotableResult = evaluateBasket(unquotable, request);
+  assert.equal(unquotableResult.ok, false);
+  if (!unquotableResult.ok) assert.equal(unquotableResult.reason, "unquotable");
+});
+
+test("budgets outside 1 micro through 100 mUSDC are rejected", () => {
+  const quoter = linearQuoter(200n, 198n);
+  for (const budgetMicro of [0n, -1n, MAX_BUDGET_MICRO + 1n]) {
+    const result = evaluateBasket(quoter, { ...request, budgetMicro });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.reason, "invalid_budget");
+  }
+});
+
+test("ranking uses protected surplus and leaves SOL fees in lamports", () => {
+  const lower = { protectedSurplusMicro: 10n, optimisticSurplusMicro: 500n };
+  const higher = { protectedSurplusMicro: 40n, optimisticSurplusMicro: 1n };
+  assert.deepEqual([lower, higher].sort(compareByProtectedSurplus), [higher, lower]);
+  const result = evaluateBasket(linearQuoter(200n, 198n), request);
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.solFeeLamports, 15_000n);
+    assert.equal(result.protectedSurplusMicro, result.protectedPayoutMicro - result.totalSpendMicro);
+    assert.equal(
+      result.cancellationPayoutMicro,
+      result.legs[0].minimumOutput + result.legs[1].minimumOutput + result.legs[2].minimumOutput,
+    );
+  }
+});
+
+
+test("integer rounding does not make profitability a monotonic search predicate", () => {
+  const result = evaluateBasket(linearQuoter(160n, 160n), { ...request, budgetMicro: 15n });
+  assert.equal(result.ok, true);
+  if (result.ok) { assert.equal(result.protectedSurplusMicro, 1n); assert.equal(result.sizingCoverage, "exhaustive"); }
+});
+
+test("large searches state their bounded coverage and reject future-dated quotes", () => {
+  const result = evaluateBasket(linearQuoter(200n, 198n), request);
+  assert.equal(result.ok, true); if (result.ok) assert.equal(result.sizingCoverage, "bounded");
+  const future = evaluateBasket(linearQuoter(200n, 198n), { ...request, quotedAtUnix: now + 1 });
+  assert.equal(future.ok, false); if (!future.ok) assert.equal(future.reason, "stale_quote");
+});
+
+test("malformed or interrupted leg quotes fail closed", () => {
+  const wrongInput: LegQuoter = (_leg, input) => ({ ok: true, quote: { input: input - 1n, expectedOutput: 100n, minimumOutput: 90n, fee: 0n } });
+  const result = evaluateBasket(wrongInput, request);
+  assert.equal(result.ok, false); if (!result.ok) assert.equal(result.reason, "unquotable");
+});
+
+test("small monotonic quote curves match an exhaustive integer-budget oracle", () => {
+  for (const numerator of [151n, 157n, 160n, 173n, 200n]) {
+    for (let budget = 3n; budget <= 45n; budget++) {
+      let best = 0n;
+      for (let input = 1n; input * 3n <= budget; input++) {
+        const output = input * numerator / 100n;
+        if (2n * output > 3n * input && output > best) best = output;
+      }
+      const result = evaluateBasket(linearQuoter(numerator, numerator), { ...request, budgetMicro: budget });
+      assert.equal(result.ok, best > 0n, `numerator ${numerator}, budget ${budget}`);
+      if (result.ok) assert.equal(result.equalQuantityMicro, best);
+    }
+  }
+});
+
+test("remaining sizing preserves the reconciled purchase and spends only the remaining budget", () => {
+  const linear = linearQuoter(200n, 198n);
+  const spent = 2_700_000n;
+  const acquired = 5_250_000n;
+  const result = evaluateBasket((leg, input) => {
+    assert.notEqual(leg, 0);
+    assert.ok(input <= request.budgetMicro - spent);
+    return linear(leg, input);
+  }, { ...request, reconciledFirstLeg: { spent, acquired } });
+  assert.ok(result.ok);
+  assert.equal(result.legs[0].input, spent);
+  assert.equal(result.legs[0].minimumOutput, acquired);
+  assert.equal(result.legs[0].expectedOutput, acquired);
+  assert.ok(result.legs[1].input + result.legs[2].input <= request.budgetMicro - spent);
+  assert.ok(result.protectedSurplusMicro > 0n);
+});
