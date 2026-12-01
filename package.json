@@ -1,0 +1,42 @@
+{
+  "name": "paritypilot",
+  "private": true,
+  "packageManager": "pnpm@10.33.2",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck && pnpm typecheck:proof",
+    "test": "pnpm -r --if-present test && pnpm test:proof",
+    "build": "pnpm -r --if-present build",
+    "test:browser": "playwright test",
+    "check:web3": "node scripts/check-single-web3.mjs",
+    "proof": "tsx scripts/protocol-proof.ts",
+    "operator": "tsx scripts/operator.ts",
+    "catalog:backend": "node --env-file=.env.catalog --import tsx backend/src/index.ts",
+    "catalog:frontend": "NEXT_PUBLIC_BACKEND_URL=http://localhost:4191 pnpm --filter frontend exec next dev --webpack -p 3191",
+    "receipt": "node --env-file=.env.catalog --import tsx scripts/reconcile-wallet.ts",
+    "typecheck:proof": "tsc -p scripts/tsconfig.json",
+    "test:proof": "tsx --test scripts/proof/*.test.ts",
+    "proof:check": "node --env-file=.env.catalog --import tsx scripts/protocol-proof.ts --check"
+  },
+  "dependencies": {
+    "@anchor-lang/core": "^1.2.2",
+    "@paritypilot/domain": "workspace:*",
+    "@paritypilot/protocol": "workspace:*",
+    "@pm-amm/sdk": "0.2.0",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "1.98.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "@types/node": "^22.19.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "@solana/web3.js": "1.98.4"
+    }
+  }
+}
