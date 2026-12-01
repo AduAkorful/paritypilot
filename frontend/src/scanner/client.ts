@@ -1,0 +1,107 @@
+import { PublicKey } from "@solana/web3.js";
+import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, type MarketHistoryWindow, type ScannerCatalog, type ScannerHistory, type ScannerMarket, type ScannerRow, type ScannerSizing, type Strategy } from "@paritypilot/domain";
+import { backendOrigin } from "../backend-origin";
+import { quoteFreshness } from "../wallet/quote-freshness";
+
+type Options = { backend: string; signal?: AbortSignal };
+
+export class ScannerRequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function read(options: Options, path: string): Promise<unknown> {
+  const endpoint = new URL(path, backendOrigin(options.backend));
+  const response = await fetch(endpoint, { cache: "no-store", redirect: "error", signal: options.signal });
+  const body: unknown = await response.json().catch(error => {
+    if (options.signal?.aborted) throw error;
+    return null;
+  });
+  if (!response.ok) {
+    const details = body && typeof body === "object" && "error" in body ? body.error : null;
+    throw new ScannerRequestError(response.status, typeof details === "string" ? details : "Market data is unavailable.");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new ScannerRequestError(502, "Market data response is invalid.");
+  return body;
+}
+
+function marketPath(address: string) {
+  if (new PublicKey(address).toBase58() !== address) throw new Error("A canonical Solana group address is required.");
+  return `/catalog/${address}`;
+}
+
+function budgetParam(budget: bigint) {
+  if (budget < 3n || budget > MAX_BUDGET_MICRO) throw new Error("The basket budget is outside the supported range.");
+  return budget.toString();
+}
+
+export async function readScannerCatalog(options: Options & { budgetMicro?: bigint }): Promise<ScannerCatalog> {
+  const budget = budgetParam(options.budgetMicro ?? DEFAULT_BUDGET_MICRO);
+  const result = await read(options, `/catalog?budget=${budget}`) as ScannerCatalog;
+  if (result.requestedBudgetMicro !== budget || !Array.isArray(result.groups) || !Array.isArray(result.protectedRanking) ||
+      !Array.isArray(result.executableRanking) || !["current", "stale", "unavailable"].includes(result.connection) ||
+      !Number.isSafeInteger(result.asOfUnix) || result.groups.some(row => row.budgetMicro !== null && row.budgetMicro !== budget)) {
+    throw new ScannerRequestError(502, "Catalog response did not match the requested budget.");
+  }
+  return result;
+}
+
+export async function readScannerMarket(options: Options & { group: string; budgetMicro?: bigint }): Promise<ScannerMarket> {
+  const path = marketPath(options.group);
+  const result = await read(options, options.budgetMicro === undefined ? path : `${path}?budget=${budgetParam(options.budgetMicro)}`) as ScannerMarket;
+  if (result.groupAddress !== options.group || !result.review || result.review.authority !== result.authority ||
+      !Array.isArray(result.legAddresses) || !Array.isArray(result.outcomeLabels) || !Array.isArray(result.reasons)) {
+    throw new ScannerRequestError(502, "Market response did not match the selected group.");
+  }
+  return result;
+}
+
+export async function readScannerHistory(options: Options & { group: string; window?: MarketHistoryWindow; points?: number }): Promise<ScannerHistory> {
+  const window = options.window ?? "24h";
+  const query = new URLSearchParams({ window });
+  if (options.points !== undefined) {
+    if (!Number.isSafeInteger(options.points) || options.points < 2 || options.points > 720) throw new Error("Choose two to 720 history points.");
+    query.set("points", options.points.toString());
+  }
+  const result = await read(options, `${marketPath(options.group)}/history?${query}`) as ScannerHistory;
+  if (result.groupAddress !== options.group || result.window !== window || !Array.isArray(result.series) ||
+      result.coverage !== "collected_observations_only" || result.series.some(point => point.groupAddress !== options.group)) {
+    throw new ScannerRequestError(502, "History response did not match the requested group and time range.");
+  }
+  return result;
+}
+
+export async function readBasketSizing(options: Options & {
+  group: string; budgetsMicro: readonly bigint[]; slippageBps: number; strategy: Strategy; compare?: boolean;
+}): Promise<ScannerSizing> {
+  const { budgetsMicro, slippageBps, strategy } = options;
+  if (budgetsMicro.length < 1 || budgetsMicro.length > 4 || new Set(budgetsMicro).size !== budgetsMicro.length ||
+      !Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 100) {
+    throw new Error("Choose one to four distinct budgets and a supported slippage limit.");
+  }
+  const budgets = budgetsMicro.map(budgetParam);
+  const query = new URLSearchParams({ slippageBps: slippageBps.toString(), strategy });
+  if (options.compare) query.set("compare", "1");
+  for (const budget of budgets) query.append("budget", budget);
+  const result = await read(options, `${marketPath(options.group)}/size-analysis?${query}`) as ScannerSizing;
+  if (result.groupAddress !== options.group || result.strategy !== strategy || result.slippageBps !== slippageBps ||
+      !Array.isArray(result.scenarios) || result.scenarios.length !== budgets.length ||
+      result.scenarios.some((scenario, i) => scenario.budgetMicro !== budgets[i] || scenario.strategy !== strategy)) {
+    throw new ScannerRequestError(502, "Sizing response did not match the requested strategy and budgets.");
+  }
+  if (options.compare) {
+    const other = strategy === "no" ? "yes" : "no";
+    if (result.comparison?.strategy !== other || !Array.isArray(result.comparison.scenarios) ||
+        result.comparison.scenarios.length !== budgets.length ||
+        result.comparison.scenarios.some((scenario, index) => scenario.strategy !== other || scenario.budgetMicro !== budgets[index])) {
+      throw new ScannerRequestError(502, "Comparison did not match the requested budgets.");
+    }
+  }
+  return result;
+}
+
+/** Re-evaluate freshness while a response is displayed or after a tab regains focus. */
+export function scannerQuoteIsCurrent(row: ScannerRow, nowUnix: number): boolean {
+  if (row.quoteState !== "fresh") return false;
+  const state = quoteFreshness(row.quotedAtUnix ?? undefined, row.quoteValidUntilUnix ?? undefined, nowUnix);
+  return state === "fresh" || state === "expiring";
+}
