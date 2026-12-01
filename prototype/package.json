@@ -1,0 +1,25 @@
+{
+  "name": "paritypilot-prototype",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3291",
+    "build": "next build",
+    "start": "next start -p 3291"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@fontsource/ibm-plex-sans": "^5.3.0",
+    "gsap": "^3.15.1",
+    "next": "^15.5.6",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.16",
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.1.16",
+    "@types/react-dom": "^19.1.9",
+    "tailwindcss": "^4.1.16",
+    "typescript": "^5.9.3"
+  }
+}

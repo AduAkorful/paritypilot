@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@source "./**/*.{ts,tsx}";
+@source "../components/**/*.{ts,tsx}";
+@source "../lib/**/*.{ts,tsx}";
+
+:root {
+  --paper: #090d12;
+  --slip: #171e2a;
+  --ink: #e8eef6;
+  --muted: #8b98a8;
+  --line: #2a3546;
+  --rule: #3ec6d8;
+  --surplus: #3dbe78;
+  --short: #fb7185;
+  --held: #e0a15a;
+  --hatch: #7d8fa3;
+  --ease-arrive: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-settle: cubic-bezier(0.2, 0, 0, 1);
+  --ease-depart: cubic-bezier(0.4, 0, 1, 1);
+  --ease-notch: cubic-bezier(0.22, 1.08, 0.36, 1);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-slip: var(--slip);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-rule: var(--rule);
+  --color-surplus: var(--surplus);
+  --color-short: var(--short);
+  --color-held: var(--held);
+  --color-hatch: var(--hatch);
+  --font-sans: "IBM Plex Sans", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+body {
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+.panel {
+  background: var(--slip);
+  border: 1px solid var(--line);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 40px rgba(0, 0, 0, 0.32);
+}
+
+:focus-visible {
+  outline: 2px solid var(--rule);
+  outline-offset: 2px;
+}
+
+@keyframes figure-settle {
+  from {
+    opacity: 0;
+  }
+}
+
+.figure-settle {
+  animation: figure-settle 200ms var(--ease-settle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .figure-settle {
+    animation: none;
+  }
+}
