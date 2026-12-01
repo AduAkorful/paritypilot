@@ -1,0 +1,80 @@
+import { PublicKey } from "@solana/web3.js";
+import { manualBasketStatus, validTrackingBudget, type TrackedBasket, type TrackedBasketInspection, type TrackedBasketList } from "@paritypilot/domain";
+import type { ManualLegPreview } from "@paritypilot/protocol";
+import { requestBasketTracking } from "./basket-auth";
+
+type Session = Omit<Parameters<typeof requestBasketTracking>[0], "body"> & { isCurrent: () => boolean };
+type FirstLegPreview = ManualLegPreview & { id: string; version: number; executionEnabled: false };
+
+function matchesBasket(result: TrackedBasket | null, wallet: string) {
+  return result?.wallet === wallet && result.executionEnabled === false &&
+    result.basket?.wallet === wallet && result.basket.id === result.id &&
+    result.basket.legs?.length === 3 && Array.isArray(result.attempts) &&
+    Number.isSafeInteger(result.version) && result.version >= 0 && manualBasketStatus(result.basket) === result.status;
+}
+
+async function readBasket<T extends TrackedBasket>(session: Session, body: Record<string, unknown>): Promise<T> {
+  const result = await requestBasketTracking({ ...session, body }) as T;
+  if (!matchesBasket(result, session.wallet) || (body.id !== undefined && result.id !== body.id)) {
+    throw new Error("Basket response did not match the selected wallet and plan.");
+  }
+  return result;
+}
+
+export async function listTrackedBaskets(session: Session): Promise<TrackedBasketList> {
+  const result = await requestBasketTracking({ ...session, body: { action: "list" } }) as TrackedBasketList;
+  if (result?.wallet !== session.wallet || result.executionEnabled !== false || !Array.isArray(result.baskets) ||
+      result.baskets.some(basket => !matchesBasket(basket, session.wallet))) {
+    throw new Error("Basket list did not match the selected wallet.");
+  }
+  return result;
+}
+
+export async function trackManualBasket(session: Session, input: {
+  requestId: string; groupAddress: string; budgetMicro: bigint; acknowledgeManualRisk: true;
+}): Promise<TrackedBasket> {
+  const { requestId, groupAddress, budgetMicro, acknowledgeManualRisk } = input;
+  if (new PublicKey(groupAddress).toBase58() !== groupAddress || !validTrackingBudget(budgetMicro.toString()) || acknowledgeManualRisk !== true) {
+    throw new Error("A valid market, budget, and manual risk acknowledgement are required.");
+  }
+  const result = await readBasket(session, {
+    action: "create", requestId, groupAddress, budgetMicro: budgetMicro.toString(), acknowledgeManualRisk,
+  });
+  if (result.groupAddress !== groupAddress || result.budgetMicro !== budgetMicro.toString()) {
+    throw new Error("Basket response did not match the selected market and budget.");
+  }
+  return result;
+}
+
+async function inspect(session: Session, id: string, action: "inspect" | "reconcile"): Promise<TrackedBasketInspection> {
+  const result = await readBasket<TrackedBasketInspection>(session, { action, id });
+  const { position } = result;
+  if (position?.coverage !== "provided_receipts_only" || position.liquidationValue !== null ||
+      !Number.isSafeInteger(position.observedAtUnix) || position.holdings?.length !== 3 ||
+      position.holdings.some((leg, index) => leg.market !== result.basket.legs[index]?.address)) {
+    throw new Error("Basket balances did not match the selected legs.");
+  }
+  return result;
+}
+
+export function inspectTrackedBasket(session: Session, id: string): Promise<TrackedBasketInspection> {
+  return inspect(session, id, "inspect");
+}
+
+export function reconcileTrackedBasket(session: Session, id: string): Promise<TrackedBasketInspection> {
+  return inspect(session, id, "reconcile");
+}
+
+export function stopTrackedBasket(session: Session, id: string, version: number): Promise<TrackedBasket> {
+  return readBasket(session, { action: "stop", id, version });
+}
+
+export async function previewFirstBasketLeg(session: Session, id: string, version: number): Promise<FirstLegPreview> {
+  const result = await requestBasketTracking({ ...session, body: { action: "preview_first_leg", id, version } }) as FirstLegPreview;
+  if (result?.id !== id || result.version !== version || result.wallet !== session.wallet ||
+      result.legIndex !== 0 || result.executionEnabled !== false || result.simulationOnly !== true ||
+      !Number.isSafeInteger(result.expiresAtMs) || Date.now() >= result.expiresAtMs) {
+    throw new Error("Basket preview expired or did not match the selected basket.");
+  }
+  return result;
+}
