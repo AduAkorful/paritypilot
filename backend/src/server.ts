@@ -1,0 +1,209 @@
+import { isIP } from "node:net";
+import { PublicKey } from "@solana/web3.js";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { CatalogRequestError, type CatalogService } from "./catalog/service.js";
+import { partnerLoopback, partnerRead } from "./partner/api.js";
+import type { CatalogRecord } from "./catalog/store.js";
+import { routeCatalog } from "./catalog/http.js";
+import { MAX_BUDGET_MICRO, type GroupQuote, type Strategy } from "@paritypilot/domain";
+import { historyWindow } from "./intelligence/history.js";
+import { OperatorAuth } from "./operator-auth/auth.js";
+
+export function createCatalogHandler(options: {
+  service: CatalogService;
+  readiness?: () => Promise<{ ready: boolean; reason: string | null }>;
+  capabilities?: { manualTrade: boolean; claims: boolean; atomic: false };
+  publicPreview?: boolean;
+  trustedLocalProxy?: boolean;
+  controlledGroupAddress?: string;
+  marketAvailability?: (group: string) => Promise<unknown>;
+  frontendOrigin?: string;
+  cluster: string;
+  auth: OperatorAuth | null;
+  isOperator: (key: string) => boolean;
+  refresh: () => Promise<void>;
+  intelligence?: { history: (group: string, window: "24h" | "7d" | "30d", maximum: number) => Promise<unknown>; report: (body: Record<string, unknown>) => Promise<unknown>; classify: (operator: string, body: Record<string, unknown>) => Promise<unknown> };
+  quoteAtBudget?: (record: CatalogRecord, budget: bigint, nowUnix: number) => GroupQuote | null;
+  sizeAnalysis?: (group: string, budgets: bigint[], slippageBps: number, strategy: Strategy, compare?: boolean) => Promise<unknown>;
+  operations?: { inspect: () => Promise<unknown>; pruneExpired: () => Promise<unknown> };
+  walletRoute?: (path: string, body: unknown, bytes: Uint8Array, headers: IncomingMessage["headers"]) => Promise<{ status: number; body: unknown }>;
+}) {
+  const publicCostRate = new Map<string, { count: number; until: number }>();
+  const walletRate = new Map<string, { count: number; until: number }>();
+  let walletReadsActive = 0;
+  let analysisActive = false;
+  const partnerRate = new Map<string, { count: number; until: number }>();
+  let partnerReadsActive = 0;
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify(body, (_key, value) => typeof value === "bigint" ? value.toString() : value));
+    };
+    try {
+      const url = new URL(request.url ?? "/", "http://localhost");
+      const method = request.method ?? "GET";
+      if (options.frontendOrigin) {
+        response.setHeader("vary", "Origin");
+        if (request.headers.origin === options.frontendOrigin) response.setHeader("access-control-allow-origin", options.frontendOrigin);
+      } else if (!options.publicPreview) response.setHeader("access-control-allow-origin", "*");
+      const peer = request.socket.remoteAddress;
+      const forwarded = request.headers["x-parity-client-ip"];
+      const clientIp = options.trustedLocalProxy && partnerLoopback(peer) && typeof forwarded === "string" && isIP(forwarded)
+        ? forwarded : peer ?? "unknown";
+      if (options.publicPreview && method === "GET" && (/^\/catalog(?:\/|$)/.test(url.pathname) || (url.pathname === "/capabilities" && url.searchParams.has("group")))) {
+        const now = Date.now();
+        for (const [key, entry] of publicCostRate) if (entry.until <= now) publicCostRate.delete(key);
+        const entry = publicCostRate.get(clientIp) ?? { count: 0, until: now + 60_000 };
+        entry.count += /\/(size-analysis|history)$/.test(url.pathname) ? 5 : 1;
+        if (entry.count > 60 || (!publicCostRate.has(clientIp) && publicCostRate.size >= 1000)) {
+          response.setHeader("retry-after", "60"); send(429, { error: "Market request limit reached." }); return;
+        }
+        publicCostRate.set(clientIp, entry);
+      }
+      response.setHeader("access-control-allow-headers", "content-type, x-operator-pubkey, x-operator-challenge, x-operator-signature, x-wallet-public-key, x-wallet-challenge, x-wallet-signature");
+      response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+      if (method === "OPTIONS") { response.writeHead(204); response.end(); return; }
+      if (method === "GET" && url.pathname === "/live") { send(200, { live: true }); return; }
+      if (method === "GET" && url.pathname === "/ready") {
+        const readiness = await options.readiness?.() ?? { ready: false, reason: "readiness_unconfigured" };
+        send(readiness.ready ? 200 : 503, readiness);
+        return;
+      }
+      if (method === "GET" && url.pathname === "/capabilities") {
+        if (url.searchParams.has("group")) {
+          const group = url.searchParams.get("group")!;
+          let canonical = false;
+          try { canonical = new PublicKey(group).toBase58() === group; } catch { /* Invalid group. */ }
+          if (!canonical || url.searchParams.size !== 1) { send(400, { error: "A canonical group address is required." }); return; }
+          const refusal = { enabled: false, reason: "Hosted execution is unavailable." };
+          send(200, await options.marketAvailability?.(group) ?? { buy: refusal, reduce: refusal, claim: refusal });
+          return;
+        }
+        send(200, options.capabilities ?? { manualTrade: false, claims: false, atomic: false });
+        return;
+      }
+      if (options.publicPreview && (url.pathname.startsWith("/operator/") ||
+          url.pathname.startsWith("/operations/") || method === "POST" && url.pathname.startsWith("/catalog/"))) {
+        send(404, { error: "Route unavailable." });
+        return;
+      }
+      if (url.pathname === "/api/v1" || url.pathname.startsWith("/api/v1/")) {
+        if (options.publicPreview) { send(404, { error: "Route unavailable." }); return; }
+        if (method !== "GET") { send(405, { error: "This API is read-only." }); return; }
+        if (!partnerLoopback(request.socket.remoteAddress)) { send(403, { error: "Local API access only." }); return; }
+        if (options.cluster !== "devnet") { send(503, { error: "Devnet API unavailable." }); return; }
+        const now = Date.now(), ip = request.socket.remoteAddress ?? "unknown";
+        for (const [key, bucket] of partnerRate) if (bucket.until <= now) partnerRate.delete(key);
+        const bucket = partnerRate.get(ip) ?? { count: 0, until: now + 60_000 };
+        if (bucket.count >= 60 || (!partnerRate.has(ip) && partnerRate.size >= 1000)) { response.setHeader("retry-after", "60"); send(429, { error: "API request limit reached." }); return; }
+        bucket.count++; partnerRate.set(ip, bucket);
+        if (partnerReadsActive >= 4) { send(503, { error: "API reads are busy." }); return; }
+        partnerReadsActive++;
+        try { const result = await partnerRead({url,service:options.service,history:options.intelligence?.history,nowUnix:Math.floor(now/1000)}); send(result.status,result.body); }
+        finally { partnerReadsActive--; }
+        return;
+      }
+      let bytes = Buffer.alloc(0);
+      let body: unknown = {};
+      if (method === "POST") {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of request) {
+          const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          size += part.length;
+          if (size > 32_000) { send(413, { ok: false, error: "Request body is too large." }); return; }
+          chunks.push(part);
+        }
+        bytes = Buffer.concat(chunks);
+        if (bytes.length) {
+          try { body = JSON.parse(bytes.toString("utf8")); } catch { send(400, { ok: false, error: "Request body is not JSON." }); return; }
+        }
+      }
+      if (method === "POST" && url.search) { send(400, { ok: false, error: "Query strings are not allowed on signed requests." }); return; }
+      if (["/wallet/challenge", "/wallet/portfolio", "/wallet/baskets/challenge", "/wallet/baskets", "/wallet/settlement/challenge", "/wallet/settlement", "/wallet/claims/challenge", "/wallet/claims", "/wallet/notifications/challenge", "/wallet/notifications", "/wallet/alert-settings/challenge", "/wallet/alert-settings"].includes(url.pathname)) {
+        if (method !== "POST") { send(405, { error: "Wallet requests require signed POST requests." }); return; }
+        if (!options.walletRoute) { send(503, { error: "Wallet portfolio is unavailable." }); return; }
+        const now = Date.now(), ip = clientIp;
+        for (const [key, bucket] of walletRate) if (bucket.until <= now) walletRate.delete(key);
+        const bucket = walletRate.get(ip) ?? { count: 0, until: now + 60_000 };
+        if (bucket.count >= (options.trustedLocalProxy ? 60 : 20) || (!walletRate.has(ip) && walletRate.size >= 1000)) { send(429, { error: "Too many wallet requests. Try again shortly." }); return; }
+        bucket.count += 1; walletRate.set(ip, bucket);
+        if (walletReadsActive >= (options.publicPreview ? 12 : 2)) { send(503, { error: "Wallet reads are busy. Try again shortly." }); return; }
+        walletReadsActive += 1;
+        try { const result = await options.walletRoute(url.pathname, body, bytes, request.headers); send(result.status, result.body); }
+        finally { walletReadsActive -= 1; }
+        return;
+      }
+      if (method === "POST" && url.pathname === "/operator/challenge") {
+        if (!options.auth) { send(503, { ok: false, error: "Operator authorization is unavailable." }); return; }
+        if (!body || typeof body !== "object" || Array.isArray(body)) { send(400, { ok: false, error: "Invalid challenge request." }); return; }
+        const fields = body as Record<string, unknown>;
+        if ([fields.operator, fields.method, fields.path, fields.bodyHash].some((value) => typeof value !== "string")) { send(400, { ok: false, error: "Invalid challenge request." }); return; }
+        try {
+          const challenge = await options.auth.issue({ operator: fields.operator as string, method: fields.method as string, path: fields.path as string, bodyHash: fields.bodyHash as string });
+          send(200, { ok: true, challenge });
+        } catch (error) {
+          if (error instanceof Error && error.message === "Invalid operator challenge request") { send(403, { ok: false, error: "Challenge refused." }); return; }
+          throw error;
+        }
+        return;
+      }
+      const analysis = url.pathname.match(/^\/catalog\/([^/]+)\/size-analysis$/);
+      if (method === "GET" && analysis) {
+        if (!options.sizeAnalysis) { send(503,{error:"Size analysis unavailable."}); return; }
+        if ([...url.searchParams.keys()].some(k=>!["budget", "slippageBps", "strategy", "compare"].includes(k)) || url.searchParams.getAll("compare").length > 1 || (url.searchParams.has("compare") && url.searchParams.get("compare") !== "1") || url.searchParams.getAll("slippageBps").length!==1 || url.searchParams.getAll("strategy").length!==1) { send(400,{error:"Invalid analysis parameters."}); return; }
+        const budgets=url.searchParams.getAll("budget"), slippage=url.searchParams.get("slippageBps")!, strategy=url.searchParams.get("strategy");
+        if(budgets.length<1 || budgets.length>4 || new Set(budgets).size!==budgets.length || budgets.some(v=>! /^(?:[3-9]|[1-9][0-9]{1,7}|100000000)$/.test(v)) || !/^(?:[0-9]|[1-9][0-9]|100)$/.test(slippage) || (strategy!=="no" && strategy!=="yes")){send(400,{error:"Invalid budgets, slippage or strategy."});return;}
+        if(analysisActive){send(503,{error:"Analysis is busy; retry shortly."});return;}
+        analysisActive=true;
+        try { send(200,await options.sizeAnalysis(decodeURIComponent(analysis[1]!),budgets.map(BigInt),Number(slippage),strategy,url.searchParams.has("compare"))); }
+        finally { analysisActive=false; }
+        return;
+      }
+      const history = url.pathname.match(/^\/catalog\/([^/]+)\/history$/);
+      if (method === "GET" && history) {
+        if (!options.intelligence) { send(503, { error: "Market history unavailable." }); return; }
+        if ([...url.searchParams.keys()].some(k => !["window", "points"].includes(k)) || ["window", "points"].some(k=>url.searchParams.getAll(k).length>1)) { send(400, { error: "Unknown or duplicate history parameter." }); return; }
+        const window = historyWindow(url.searchParams.get("window") ?? undefined), maximum = Number(url.searchParams.get("points") ?? 360);
+        send(200, await options.intelligence.history(decodeURIComponent(history[1]!), window, maximum)); return;
+      }
+      let operator: string | null = null;
+      if (method === "POST") {
+        if (!options.auth) { send(503, { ok: false, error: "Operator authorization is unavailable." }); return; }
+        const header = (name: string) => typeof request.headers[name] === "string" ? request.headers[name] as string : "";
+        operator = await options.auth.authorize({ operator: header("x-operator-pubkey"), id: header("x-operator-challenge"), signature: header("x-operator-signature"), method, path: url.pathname, body: bytes });
+        if (!operator) { send(403, { ok: false, error: "Operator authorization refused." }); return; }
+      }
+      if (method === "POST" && ["/operations/analytics", "/operations/activity-classification"].includes(url.pathname)) {
+        if (!operator || !options.isOperator(operator)) { send(403, { error: "Operator authorization required." }); return; }
+        if (!options.intelligence) { send(503, { error: "Intelligence reports unavailable." }); return; }
+        if (!body || typeof body !== "object" || Array.isArray(body)) { send(400, { error: "An object body is required." }); return; }
+        send(200, url.pathname === "/operations/analytics" ? await options.intelligence.report(body as Record<string, unknown>) : await options.intelligence.classify(operator, body as Record<string, unknown>)); return;
+      }
+      if (method === "POST" && ["/operations/readiness", "/operations/prune-expired-challenges"].includes(url.pathname)) {
+        if (!operator || !options.isOperator(operator)) { send(403, { error: "Operator authorization required." }); return; }
+        if (!options.operations) { send(503, { error: "Operations checks unavailable." }); return; }
+        const result = url.pathname === "/operations/readiness" ? await options.operations.inspect() : await options.operations.pruneExpired();
+        send(200, result); return;
+      }
+      let budgetMicro: bigint | undefined;
+      if (method === "GET" && /^\/catalog(?:\/[^/]+)?$/.test(url.pathname) && url.search) {
+        const budgets = url.searchParams.getAll("budget");
+        if ([...url.searchParams.keys()].some(key => key !== "budget") || budgets.length !== 1 ||
+            !/^[1-9][0-9]{0,8}$/.test(budgets[0]!) || BigInt(budgets[0]!) < 3n || BigInt(budgets[0]!) > MAX_BUDGET_MICRO) {
+          send(400, { error: "Choose one budget between 3 micro-mUSDC and 100 mUSDC." });
+          return;
+        }
+        budgetMicro = BigInt(budgets[0]!);
+      }
+      const result = await routeCatalog({ method, path: url.pathname, body, operator, cluster: options.cluster, service: options.service,
+        isOperator: options.isOperator, nowUnix: Math.floor(Date.now() / 1000), refresh: options.refresh,
+        budgetMicro, controlledGroupAddress: options.controlledGroupAddress, quoteAtBudget: options.quoteAtBudget,
+      });
+      send(result.status, result.body);
+    } catch (error) {
+      if (error instanceof CatalogRequestError) { send(error.status, { ok: false, error: error.message }); return; }
+      send(503, { ok: false, error: "Request could not be completed." });
+    }
+  };
+}

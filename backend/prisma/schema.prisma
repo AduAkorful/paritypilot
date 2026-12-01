@@ -1,0 +1,290 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model CatalogGroup {
+  groupAddress        String  @id
+  programId           String
+  authority           String
+  groupId             String
+  name                String
+  outcomeLabels       String
+  legAddresses        String
+  startUnix           Int
+  endUnix             Int
+  source              String
+  approvalStatus      String
+  approvedFingerprint String?
+  decisionVersion     Int     @default(0)
+  observation         String?
+  latest              String?
+  quote               String?
+  updatedAtUnix       Int
+}
+
+model ApprovalEvent {
+  id             String @id
+  groupAddress   String
+  actor          String
+  atUnix         Int
+  previousStatus String
+  newStatus      String
+  rulesNote      String
+  riskNote       String
+  fingerprint    String
+  reviewEvidence String?
+}
+
+// Internal workflow metadata only; never store signing keys or signed transactions.
+model ManualBasket {
+  id        String @id
+  wallet    String
+  version   Int
+  state     String
+  updatedAt DateTime @updatedAt
+
+  @@index([wallet])
+}
+
+// Held until the submitted leg is reconciled; never expires automatically.
+model ManualExecutionReservation {
+  wallet    String
+  market    String
+  basketId  String? @unique
+  attemptId String @unique
+
+  @@id([wallet, market])
+}
+
+model OperatorChallenge {
+  id          String @id
+  operator    String
+  method      String
+  path        String
+  bodyHash    String
+  audience    String
+  cluster     String
+  expiresAt   DateTime
+  consumedAt  DateTime?
+
+  @@index([expiresAt])
+}
+
+model WalletReceipt {
+  market           String
+  wallet           String
+  signature        String
+  slot             String
+  transactionIndex Int
+  payload          String
+  payloadHash      String
+  protocolFeeMicro String?
+  createdAt        DateTime @default(now())
+
+  @@id([wallet, market, signature])
+  @@unique([wallet, market, slot, transactionIndex])
+}
+
+model WalletReadChallenge {
+  id String @id
+  wallet String
+  bodyHash String
+  audience String
+  expiresAt DateTime
+  consumedAt DateTime?
+  @@index([expiresAt])
+}
+
+model WalletHistoryProgress {
+  wallet String
+  market String
+  version Int @default(0)
+  state String
+  @@id([wallet, market])
+}
+
+// Separate purpose and nonce table: a portfolio signature cannot mutate tracking.
+model WalletBasketChallenge {
+  id String @id
+  wallet String
+  bodyHash String
+  audience String
+  expiresAt DateTime
+  consumedAt DateTime?
+  @@index([expiresAt])
+}
+model TrackedBasketPlan {
+  id String @id
+  wallet String
+  requestId String
+  groupAddress String
+  fingerprint String
+  budgetMicro String
+  legs String
+  createdAt DateTime @default(now())
+  attempts TrackedExecutionAttempt[]
+  @@unique([wallet, requestId])
+  @@index([wallet, createdAt])
+}
+model TrackedExecutionAttempt {
+  id String @id
+  basketId String
+  plan TrackedBasketPlan @relation(fields: [basketId], references: [id])
+  wallet String
+  leg Int
+  market String
+  mint String
+  signature String @unique
+  messageHash String
+  quoteId String
+  kind String @default("buy")
+  inputMicro String
+  minimumMicro String
+  state String
+  receiptHash String?
+  createdAt DateTime @default(now())
+  blockhash String?
+  blockhashContextSlot Int?
+  lastValidBlockHeight Int?
+  absenceEvidence String?
+  @@index([basketId, leg])
+  @@index([wallet, market, state])
+}
+
+// Read-only settlement proofs cannot authorize basket tracking or future claims.
+model WalletSettlementChallenge {
+  id String @id
+  wallet String
+  bodyHash String
+  audience String
+  expiresAt DateTime
+  consumedAt DateTime?
+  @@index([expiresAt])
+}
+
+model WalletNotificationChallenge {
+  id String @id
+  wallet String
+  bodyHash String
+  audience String
+  expiresAt DateTime
+  consumedAt DateTime?
+  @@index([expiresAt])
+}
+model WalletNotification {
+  id String @id
+  wallet String
+  eventKey String
+  kind String
+  severity String
+  title String
+  message String
+  href String
+  createdAt DateTime @default(now())
+  readAt DateTime?
+  @@unique([wallet, eventKey])
+  @@index([wallet, createdAt, id])
+  @@index([wallet, readAt])
+}
+
+model MarketObservation {
+  id String @id
+  groupAddress String
+  observedAtUnix Int
+  bucketUnix Int
+  slot String
+  fingerprint String
+  payload String
+  payloadHash String
+  @@unique([groupAddress, bucketUnix])
+  @@index([groupAddress, observedAtUnix])
+  @@index([observedAtUnix])
+}
+model ActivityClassification {
+  wallet String @id
+  category String
+  actor String
+  reason String
+  updatedAt DateTime @updatedAt
+}
+model ActivityClassificationEvent {
+  id String @id
+  wallet String
+  category String
+  actor String
+  reason String
+  at DateTime @default(now())
+  @@index([wallet, at])
+}
+
+model WalletAlertPreference {
+  wallet String @id
+  cutoffAlerts Boolean @default(true)
+  qualityAlerts Boolean @default(true)
+  updatedAt DateTime @updatedAt
+}
+model WalletAlertPreferenceChallenge {
+  id String @id
+  wallet String
+  bodyHash String
+  audience String
+  expiresAt DateTime
+  consumedAt DateTime?
+  @@index([expiresAt])
+}
+
+model WalletClaimChallenge {
+  id          String   @id
+  wallet      String
+  bodyHash    String
+  audience    String
+  expiresAt   DateTime
+  consumedAt  DateTime?
+}
+
+model TrackedClaimAttempt {
+  id              String @id
+  wallet          String
+  group           String
+  market          String
+  legIndex        Int
+  signature       String @unique
+  messageHash     String
+  yesMint         String
+  noMint          String
+  winningSide     String
+  yesBurnMicro    String
+  noBurnMicro     String
+  collateralMicro String
+  feeLamports     String
+  state           String
+  finalizedSlot   String?
+  blockhash String?
+  blockhashContextSlot Int?
+  lastValidBlockHeight Int?
+  absenceEvidence String?
+  createdAt       DateTime @default(now())
+
+  @@index([wallet, market, createdAt])
+}
+
+model HostedPreparation {
+  id              String   @id
+  action          String
+  wallet          String
+  groupAddress    String
+  market          String
+  basketId        String?
+  leg             Int
+  messageHash     String
+  decisionVersion Int
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+
+  @@index([action, leg, createdAt])
+}
