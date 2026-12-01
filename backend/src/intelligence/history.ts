@@ -1,0 +1,73 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { PrismaClient } from "@prisma/client";
+import { PublicKey } from "@solana/web3.js";
+import { DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, PRESET_BUDGETS_MICRO, sampleHistory, summarizeMarketHistory, validateHistoryPoint, type MarketHistoryPoint, type ScannerHistory } from "@paritypilot/domain";
+import { quoteGroupMarkets } from "@paritypilot/protocol/quotes";
+import { analyzeMarketSizes } from "@paritypilot/protocol";
+import type { CatalogReadRow, NetworkConfig } from "@paritypilot/protocol";
+import { CatalogRequestError, type CatalogService } from "../catalog/service.js";
+export const HISTORY_WINDOWS = { "24h": 86400, "7d": 604800, "30d": 2592000 } as const;
+export function historyWindow(value: unknown): keyof typeof HISTORY_WINDOWS {
+  if (value === undefined) return "24h";
+  if (typeof value !== "string" || !(value in HISTORY_WINDOWS) || !Object.hasOwn(HISTORY_WINDOWS,value)) throw new CatalogRequestError("History window must be 24h, 7d or 30d.",400);
+  return value as keyof typeof HISTORY_WINDOWS;
+}
+export class MarketIntelligence {
+  constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly now = () => Math.floor(Date.now()/1000)) {}
+  async capture(observed: number | readonly number[], priced: readonly CatalogReadRow[] = []) {
+    const byGroup = new Map(priced.map(row => [row.group.groupAddress, row]));
+    const times = new Set(typeof observed === "number" ? [observed] : observed);
+    const records = await this.catalog.list();
+    let captured = 0;
+    for (const record of records.slice(0,1000)) {
+      const g = record.observation;
+      if (!g || !times.has(g.observedAtUnix) || record.programId !== this.network.programId || g.legs.length !== 3 || g.legs.some(l=>l.collateralMint!==this.network.collateralMint)) continue;
+      const observedAtUnix = g.observedAtUnix;
+      const bucketUnix = Math.floor(observedAtUnix / 15) * 15;
+      if (await this.db.marketObservation.findUnique({ where: { groupAddress_bucketUnix: { groupAddress: g.groupAddress, bucketUnix } }, select: { id: true } })) continue;
+      const review = record.approvedFingerprint !== null && record.approvedFingerprint === record.latest?.fingerprint && (await this.catalog.approvals(g.groupAddress)).some(a=>a.newStatus==="approved"&&a.fingerprint===record.approvedFingerprint&&a.reviewEvidence);
+      const q = record.quote?.quotedAtUnix === observedAtUnix && record.quote.observationSlot === g.slot ? record.quote : null;
+      const pricedRow = byGroup.get(g.groupAddress);
+      const coherent = pricedRow && pricedRow.group.slot === g.slot && pricedRow.group.observedAtUnix === observedAtUnix ? pricedRow : null;
+      const yesQuotes = coherent
+        ? analyzeMarketSizes(coherent.markets, [...PRESET_BUDGETS_MICRO], DEFAULT_SLIPPAGE_BPS, "yes", observedAtUnix, observedAtUnix)
+          .map(scenario => ({ budgetMicro: scenario.budgetMicro, protectedSurplusMicro: scenario.protectedSurplusMicro ?? null,
+            optimisticSurplusMicro: scenario.optimisticSurplusMicro ?? null,
+            eligible: scenario.status === "estimate" && BigInt(scenario.protectedSurplusMicro ?? "0") > 0n, reason: scenario.reason ?? null }))
+        : undefined;
+      const presetQuotes = coherent
+        ? PRESET_BUDGETS_MICRO.flatMap(budget => budget === DEFAULT_BUDGET_MICRO ? [] : [quoteGroupMarkets(coherent.markets, observedAtUnix, budget)])
+          .map(({ budgetMicro, protectedSurplusMicro, optimisticSurplusMicro, eligible, reason }) => ({ budgetMicro, protectedSurplusMicro, optimisticSurplusMicro, eligible, reason }))
+        : undefined;
+      const point: MarketHistoryPoint = { groupAddress:g.groupAddress,outcomeLabels:g.legs.map(l=>l.label),legAddresses:g.legs.map(l=>l.address),observedAtUnix,slot:g.slot,fingerprint:record.latest?.fingerprint ?? "unobserved",source:record.source,approvalStatus:record.approvalStatus,reviewed:review, reasons:record.latest?.reasons??["unobserved"],yesPrices:q?.yesPrices??null,presetQuotes,yesQuotes,quote:q?{budgetMicro:q.budgetMicro,protectedSurplusMicro:q.protectedSurplusMicro,optimisticSurplusMicro:q.optimisticSurplusMicro,eligible:q.eligible,reason:q.reason}:null };
+      validateHistoryPoint(point); const payload=JSON.stringify(point);
+      const result=await this.db.marketObservation.createMany({data:[{id:randomUUID(),groupAddress:g.groupAddress,observedAtUnix,bucketUnix,slot:g.slot,fingerprint:point.fingerprint,payload,payloadHash:createHash("sha256").update(payload).digest("hex")}],skipDuplicates:true});
+      captured+=result.count;
+    }
+    return {captured,groupsTruncated:records.length>1000};
+  }
+  async isPublic(group: string) {
+    const record=await this.catalog.get(group);
+    return !!record && ["approved","suspended"].includes(record.approvalStatus) && record.approvedFingerprint!==null && (await this.catalog.approvals(group)).some(a=>a.newStatus==="approved"&&a.fingerprint===record.approvedFingerprint&&a.reviewEvidence);
+  }
+  async history(group: string, window: keyof typeof HISTORY_WINDOWS, maximum=360, operator=false): Promise<ScannerHistory> {
+    try{if(new PublicKey(group).toBase58()!==group)throw Error();}catch{throw new CatalogRequestError("Canonical group address required.",400);}
+    if (!Number.isSafeInteger(maximum)||maximum<2||maximum>720) throw new CatalogRequestError("Choose 2–720 history points.",400);
+    if (!operator && !await this.isPublic(group)) throw new CatalogRequestError("Group history is not in the reviewed catalog.",404);
+    const now=this.now(),since=now-HISTORY_WINDOWS[window];
+    const rawLimit = window === "24h" ? Math.floor(HISTORY_WINDOWS[window] / 15) + 1 : 5000;
+    const rows=await this.db.marketObservation.findMany({where:{groupAddress:group,observedAtUnix:{gte:since,lte:now}},orderBy:{observedAtUnix:"desc"},take:rawLimit + 1});
+    const points = rows.slice(0, rawLimit).reverse().map(decodeObservation);
+    return {groupAddress:group,window,requestedSinceUnix:since,asOfUnix:now,coverage:"collected_observations_only",truncated:rows.length>rawLimit,sampled:points.length>maximum,series:sampleHistory(points,maximum),summary:summarizeMarketHistory(points)};
+  }
+}
+
+type StoredObservation = Pick<MarketHistoryPoint, "groupAddress" | "observedAtUnix" | "slot" | "fingerprint"> & { payload: string; payloadHash: string };
+export function decodeObservation(row: StoredObservation): MarketHistoryPoint {
+  if (createHash("sha256").update(row.payload).digest("hex") !== row.payloadHash) throw Error("History checksum mismatch");
+  const point = JSON.parse(row.payload) as MarketHistoryPoint;
+  validateHistoryPoint(point);
+  if (point.groupAddress !== row.groupAddress || point.observedAtUnix !== row.observedAtUnix ||
+      point.slot !== row.slot || point.fingerprint !== row.fingerprint) throw Error("History identity mismatch");
+  return point;
+}
