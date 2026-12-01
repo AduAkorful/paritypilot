@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: parity
+          POSTGRES_PASSWORD: parity
+          POSTGRES_DB: paritypilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U parity -d paritypilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PARITY_TEST_DATABASE_URL: postgresql://parity:parity@localhost:5432/paritypilot
+      DATABASE_URL: postgresql://parity:parity@localhost:5432/paritypilot
+      SOLANA_CLUSTER: devnet
+      SOLANA_RPC_URL: https://api.devnet.solana.com
+      SOLANA_GENESIS_HASH: EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG
+      PREDICT_PROGRAM_ID: GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y
+      PREDICT_COLLATERAL_MINT: 3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ
+      NEXT_PUBLIC_BACKEND_URL: http://127.0.0.1:42171
+      NEXT_PUBLIC_SOLANA_CLUSTER: devnet
+      NEXT_PUBLIC_SOLANA_RPC_URL: https://api.devnet.solana.com
+      NEXT_PUBLIC_PREDICT_PROGRAM_ID: GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y
+      NEXT_PUBLIC_PREDICT_COLLATERAL_MINT: 3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @paritypilot/backend exec prisma generate
+      - run: pnpm --filter @paritypilot/backend exec prisma migrate deploy
+      - run: bash scripts/check-migration-upgrade.sh
+        env:
+          PARITY_UPGRADE_DATABASE_URL: postgresql://parity:parity@localhost:5432/paritypilot?schema=upgrade_check
+      - run: pnpm check:web3
+      - run: pnpm --filter frontend lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:browser
+      - name: Capture production dependency advisories
+        run: |
+          pnpm audit --prod --json > dependency-advisories.json || node -e 'const a = require("./dependency-advisories.json"); if (a.error || !a.metadata) process.exit(1);'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-advisories
+          path: dependency-advisories.json
