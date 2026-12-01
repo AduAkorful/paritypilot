@@ -1,0 +1,95 @@
+import type { MarketAccount } from "@pm-amm/sdk";
+import {
+  DEFAULT_BUDGET_MICRO,
+  evaluateBasket,
+  groupQuoteFromEvaluation,
+  type GroupQuote,
+  type LegQuoter,
+} from "@paritypilot/domain";
+import { marketState, minOutput, quoteSwap } from "./pm-amm-helpers.js";
+
+export function tryQuoteUsdcToNo(
+  market: object,
+  inputMicro: bigint,
+  nowUnix: number,
+): { yesPrice: number; expectedOutputMicro: bigint; minimumOutputMicro: bigint; feeMicro: bigint } | null {
+  if (inputMicro < 0n || inputMicro > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  try {
+    const account = market as MarketAccount;
+    const amountIn = Number(inputMicro);
+    const state = marketState(account, nowUnix);
+    if (!Number.isFinite(state.lEff) || state.lEff <= 0 || account.totalLpShares.isZero()) return null;
+    const quoted = quoteSwap(account, "usdcToNo", amountIn, nowUnix);
+    const price = state.price;
+    if (!Number.isFinite(quoted.out) || !Number.isFinite(quoted.fee) || !Number.isInteger(quoted.out)) return null;
+    if (!Number.isFinite(price)) return null;
+    return {
+      yesPrice: price,
+      expectedOutputMicro: BigInt(quoted.out),
+      minimumOutputMicro: BigInt(minOutput(quoted)),
+      feeMicro: BigInt(quoted.fee),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Quote three legs with quoteSwap after accrual. This is not a simulation. */
+export function quoteGroupMarkets(markets: readonly (object | null)[], nowUnix: number, budgetMicro = DEFAULT_BUDGET_MICRO): GroupQuote {
+  const yesPrices = yesPriceTriple(markets, nowUnix);
+  if (!yesPrices) {
+    return groupQuoteFromEvaluation(
+      { ok: false, eligible: false, reason: "missing_quote", solFeeLamports: 0n },
+      budgetMicro,
+      nowUnix,
+      yesPrices,
+    );
+  }
+  const legs = markets as [object, object, object];
+  const quoter: LegQuoter = (leg, inputMicro) => {
+    const quoted = tryQuoteUsdcToNo(legs[leg], inputMicro, nowUnix);
+    if (!quoted) return { ok: false, reason: "unquotable" };
+    return {
+      ok: true,
+      quote: {
+        input: inputMicro,
+        expectedOutput: quoted.expectedOutputMicro,
+        minimumOutput: quoted.minimumOutputMicro,
+        fee: quoted.feeMicro,
+      },
+    };
+  };
+  const evaluation = evaluateBasket(quoter, {
+    budgetMicro,
+    quotedAtUnix: nowUnix,
+    nowUnix,
+    solFeeLamports: 0n,
+  });
+  // A negative opportunity can still be reviewed. Verify fill estimates independently of profitability.
+  const liquidityVerified = budgetMicro >= 3n && ([0, 1, 2] as const).every(leg => {
+    const spend = budgetMicro / 3n + (BigInt(leg) < budgetMicro % 3n ? 1n : 0n);
+    const quote = quoter(leg, spend);
+    return quote.ok && quote.quote.minimumOutput > 0n && quote.quote.expectedOutput >= quote.quote.minimumOutput;
+  });
+  return { ...groupQuoteFromEvaluation(evaluation, budgetMicro, nowUnix, yesPrices), liquidityVerified };
+}
+
+function yesPriceTriple(markets: readonly (object | null)[], nowUnix: number): [number, number, number] | null {
+  if (markets.length !== 3) return null;
+  const prices: number[] = [];
+  for (const market of markets) {
+    if (!market) return null;
+    try {
+      const account = market as MarketAccount;
+      const state = marketState(account, nowUnix);
+      if (state.expired || state.resolved || account.startTs.toNumber() > nowUnix ||
+          !Number.isFinite(state.lEff) || state.lEff <= 0 || account.totalLpShares.isZero() ||
+          !Number.isFinite(state.price) || state.price < 0 || state.price > 1) return null;
+      const price = state.price;
+      prices.push(price);
+    } catch {
+      return null;
+    }
+  }
+  return [prices[0]!, prices[1]!, prices[2]!];
+}
