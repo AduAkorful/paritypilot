@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { groupFingerprint, REGULAR_CUTOFF_SECONDS, UNRESOLVED_WINNING_LEG } from "@paritypilot/domain";
+import { groupFingerprint, UNRESOLVED_WINNING_LEG } from "@paritypilot/domain";
 import type { CatalogService } from "../catalog/service.js";
 import { CatalogRequestError } from "../catalog/service.js";
 
@@ -10,7 +10,6 @@ export class HostedPolicy {
     private readonly db: PrismaClient,
     private readonly catalog: CatalogService,
     readonly group: string,
-    private readonly enabled: Readonly<Record<Action, boolean>>,
   ) {}
 
   async availability(group: string) {
@@ -23,17 +22,21 @@ export class HostedPolicy {
         return [action, { enabled: false, reason: error.message }] as const;
       }
     }));
-    return Object.fromEntries(checks);
+    const availability = Object.fromEntries(checks);
+    return { ...availability, atomicBuy: availability.buy, atomicExit: availability.reduce };
+  }
+
+  async checkAtomic(group: string, selling = false) {
+    return this.check(selling ? "reduce" : "buy", group);
   }
 
   async check(action: Action, group: string) {
-    if (!this.enabled[action]) throw new CatalogRequestError("This Devnet action is disabled.", 409);
     if (action === "buy" && group !== this.group) throw new CatalogRequestError("Basket entry is limited to the current controlled market.", 409);
     const record = await this.catalog.get(group);
     const observation = record?.observation;
     const duration = observation ? observation.endUnix - observation.startUnix : 0;
-    if (!record || !observation || record.source !== "controlled_demo" || !record.approvedFingerprint || duration <= 0 || duration > REGULAR_CUTOFF_SECONDS) {
-      throw new CatalogRequestError("A reviewed short-expiry controlled market is required.", 409);
+    if (!record || !observation || record.source !== "controlled_demo" || !record.approvedFingerprint || duration <= 0) {
+      throw new CatalogRequestError("A reviewed active controlled market is required.", 409);
     }
     const approvals = await this.catalog.approvals(group);
     if (!approvals.some(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence)) {
@@ -63,7 +66,7 @@ export class HostedPolicy {
 
   async lock(tx: Prisma.TransactionClient, id: string, action: Action, groupAddress: string,
     terms: { wallet: string; market: string; messageHash: string; basketId?: string | null }) {
-    if (!this.enabled[action] || (action === "buy" && groupAddress !== this.group)) return false;
+    if (action === "buy" && groupAddress !== this.group) return false;
     const [row] = await tx.$queryRaw<Array<{ source: string; approvalStatus: string; decisionVersion: number }>>`
       SELECT "source", "approvalStatus", "decisionVersion" FROM "CatalogGroup"
       WHERE "groupAddress" = ${groupAddress} FOR UPDATE`;
@@ -73,5 +76,15 @@ export class HostedPolicy {
       preparation.basketId === (terms.basketId ?? null) &&
       preparation.expiresAt.getTime() > Date.now() && row.source === "controlled_demo" &&
       row.decisionVersion === preparation.decisionVersion && (action === "claim" || row.approvalStatus === "approved");
+  }
+
+  /** Final atomic market check, serialized against controlled-market suspension or re-review. */
+  async lockAtomic(tx: Prisma.TransactionClient, groupAddress: string, decisionVersion: number, fingerprint: string, selling = false) {
+    if (!selling && groupAddress !== this.group) return false;
+    const [row] = await tx.$queryRaw<Array<{ source: string; approvalStatus: string; decisionVersion: number; approvedFingerprint: string | null }>>`
+      SELECT "source", "approvalStatus", "decisionVersion", "approvedFingerprint" FROM "CatalogGroup"
+      WHERE "groupAddress" = ${groupAddress} FOR UPDATE`;
+    return !!row && row.source === "controlled_demo" && row.approvalStatus === "approved" &&
+      row.decisionVersion === decisionVersion && row.approvedFingerprint === fingerprint;
   }
 }

@@ -1,3 +1,5 @@
+import { browserWallet } from "../wallet-auth/browser.js";
+import { isWalletSessionRead } from "@paritypilot/domain/wallet-read";
 import { PublicKey } from "@solana/web3.js";
 import type { WalletReadAuth } from "../wallet-auth/auth.js";
 import type { LocalManualSend } from "./local-send.js";
@@ -14,30 +16,54 @@ export function basketRoutes(auth: WalletReadAuth, service: BasketTrackingServic
       } catch { return { status: 400, body: { error: "Invalid basket challenge." } }; }
       return { status: 200, body: { challenge: await auth.issue(input.wallet as string, input.bodyHash as string) } };
     }
-    if (input.action === "submit_devnet_leg" && localSend?.usesTransactionProof && uuid(input.id) &&
+    const browser = browserWallet(headers);
+    if (input.action === "submit_devnet_leg" && localSend && (localSend.usesTransactionProof || browser) && uuid(input.id) &&
         uuid(input.attemptId) && typeof input.signedTransaction === "string" && input.signedTransaction.length <= 1644 &&
         /^[A-Za-z0-9+/]+={0,2}$/.test(input.signedTransaction)) {
-      return { status: 200, body: await localSend.submit(null, input.id, input.attemptId, input.signedTransaction) };
+      if (browser && !await service.browserOwns(browser.wallet, input.id, browser.scope)) return { status: 404, body: { error: "Basket not found in this browser." } };
+      return { status: 200, body: await localSend.submit(browser?.wallet ?? null, input.id, input.attemptId, input.signedTransaction) };
+    }
+    if (input.action === "submit_atomic_basket" && localSend?.usesTransactionProof && uuid(input.id) &&
+        uuid(input.attemptId) && typeof input.signedTransaction === "string" && input.signedTransaction.length <= 1644 &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(input.signedTransaction)) {
+      if (browser && !await service.browserOwns(browser.wallet, input.id, browser.scope)) return { status: 404, body: { error: "Basket not found in this browser." } };
+      return { status: 200, body: await localSend.submitAtomic(browser?.wallet ?? null, input.id, input.attemptId, input.signedTransaction) };
     }
     const header = (name: string) => typeof headers[name] === "string" ? headers[name] as string : "";
-    const wallet = await auth.authorize({ wallet: header("x-wallet-public-key"), id: header("x-wallet-challenge"), signature: header("x-wallet-signature"), body: bytes });
+    const browserAction = [
+      "list", "create", "inspect", "reconcile", "stop", "estimate_basket_exit", "preview_first_leg",
+      "prepare_reduction", "prepare_atomic_basket", "prepare_atomic_exit",
+      "prepare_devnet_leg",
+    ].includes(String(input.action));
+    if (browser && browserAction && input.action !== "list" && input.action !== "create" &&
+        (!uuid(input.id) || !await service.browserOwns(browser.wallet, input.id, browser.scope))) {
+      return { status: 404, body: { error: "Basket not found in this browser." } };
+    }
+    const wallet = browser && browserAction ? browser.wallet : await auth.authorize({ wallet: header("x-wallet-public-key"), id: header("x-wallet-challenge"), signature: header("x-wallet-signature"), body: bytes, readToken: isWalletSessionRead(path, input.action) ? header("x-wallet-read-session") : undefined });
     if (!wallet) return { status: 403, body: { error: "Basket tracking ownership verification required." } };
-    if (input.action === "list") return { status: 200, body: await service.list(wallet) };
+    if (input.action === "list") return { status: 200, body: await service.list(wallet, browser?.scope) };
     if (input.action === "create" && typeof input.groupAddress === "string" && typeof input.budgetMicro === "string" && uuid(input.requestId)) {
-      return { status: 200, body: await service.create(wallet, { requestId: input.requestId, groupAddress: input.groupAddress, budgetMicro: input.budgetMicro, acknowledgeManualRisk: input.acknowledgeManualRisk === true }) };
+      if (input.strategy !== undefined && input.strategy !== "yes" && input.strategy !== "no") return { status: 400, body: { error: "Unsupported basket side." } };
+      if (input.strategy === "yes" && (typeof input.yesRiskReviewVersion !== "number" || !Number.isSafeInteger(input.yesRiskReviewVersion))) return { status: 400, body: { error: "Acknowledge the current YES cancellation risk." } };
+      return { status: 200, body: await service.create(wallet, { requestId: input.requestId, groupAddress: input.groupAddress, budgetMicro: input.budgetMicro, strategy: input.strategy, yesRiskReviewVersion: input.strategy === "yes" ? Number(input.yesRiskReviewVersion) : undefined, acknowledgeManualRisk: input.acknowledgeManualRisk === true }, browser?.scope) };
     }
     if (["prepare", "submit", "record_attempt"].includes(String(input.action))) return { status: 409, body: { error: "Transaction preparation and sending are disabled pending protocol and wallet validation." } };
     if (!uuid(input.id)) return { status: 400, body: { error: "A basket ID and supported action are required." } };
+    if (input.action === "estimate_basket_exit" && typeof input.version === "number" && Number.isSafeInteger(input.version) && input.version >= 0) {
+      return { status: 200, body: await service.estimateExit(wallet, input.id, input.version) };
+    }
     if (input.action === "prepare_reduction" && localSend?.usesTransactionProof &&
         typeof input.version === "number" && Number.isSafeInteger(input.version) && input.version >= 0 &&
         (input.leg === 0 || input.leg === 1 || input.leg === 2)) {
       return { status: 200, body: await localSend.prepareReduction(wallet, input.id, input.version, input.leg) };
     }
+    if((input.action==="prepare_atomic_basket"||input.action==="prepare_atomic_exit")&&localSend?.usesTransactionProof&&typeof input.version==="number"&&Number.isSafeInteger(input.version)&&input.version>=0)return {status:200,body:await localSend.prepareAtomic(wallet,input.id,input.version,input.action==="prepare_atomic_exit")};
     if (input.action === "prepare_devnet_leg" || input.action === "submit_devnet_leg") {
       if (!localSend) return { status: 409, body: { error: "Local devnet sending is disabled." } };
       if (input.action === "prepare_devnet_leg" && typeof input.version === "number" && Number.isSafeInteger(input.version) &&
           input.version >= 0 && (input.leg === 0 || input.leg === 1 || input.leg === 2)) {
-        return { status: 200, body: await localSend.prepare(wallet, input.id, input.version, input.leg) };
+        const prepared = await localSend.prepare(wallet, input.id, input.version, input.leg);
+        return { status: 200, body: { ...prepared, transactionProof: !!browser || prepared.transactionProof } };
       }
       if (input.action === "submit_devnet_leg" && uuid(input.attemptId) && typeof input.signedTransaction === "string" &&
           input.signedTransaction.length <= 1644 && /^[A-Za-z0-9+/]+={0,2}$/.test(input.signedTransaction)) {

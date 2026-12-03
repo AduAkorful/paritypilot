@@ -14,16 +14,21 @@ test("hosted broadcast refuses switched or suspended policy, expired preparation
   const catalog = new CatalogService(new PrismaCatalogStore(db), { programId: "p", collateralMint: "m" }, "postgres");
   const group = randomUUID(), id = randomUUID();
   const terms = { wallet: "fixture", market: "leg", messageHash: "message", basketId: "basket" };
-  const policy = new HostedPolicy(db, catalog, group, { buy: true, reduce: true, claim: true });
+  const policy = new HostedPolicy(db, catalog, group);
   await db.catalogGroup.create({ data: {
     groupAddress: group, programId: "p", authority: "a", groupId: "0", name: "test", outcomeLabels: "[]",
     legAddresses: "[]", startUnix: 0, endUnix: 0, source: "controlled_demo", approvalStatus: "approved",
-    decisionVersion: 7, updatedAtUnix: 0,
+    approvedFingerprint: "fingerprint", decisionVersion: 7, updatedAtUnix: 0,
   } });
   try {
     await policy.record({ id, groupAddress: group, action: "buy", leg: 0, decisionVersion: 7,
       expiresAtMs: Date.now() + 120_000, ...terms });
     const lock = (detail = terms) => db.$transaction(tx => policy.lock(tx, id, "buy", group, detail));
+    assert.equal(await db.$transaction(tx => policy.lockAtomic(tx, group, 7, "fingerprint", true)), true);
+    assert.equal(await db.$transaction(tx => policy.lockAtomic(tx, group, 7, "fingerprint")), true);
+    await db.catalogGroup.update({ where: { groupAddress: group }, data: { decisionVersion: 8 } });
+    assert.equal(await db.$transaction(tx => policy.lockAtomic(tx, group, 7, "fingerprint")), false);
+    await db.catalogGroup.update({ where: { groupAddress: group }, data: { decisionVersion: 7 } });
     assert.equal(await lock(), true);
     assert.equal(await lock({ ...terms, messageHash: "changed" }), false);
     await db.$transaction(async broadcasting => {
@@ -36,6 +41,7 @@ test("hosted broadcast refuses switched or suspended policy, expired preparation
     });
     await db.catalogGroup.update({ where: { groupAddress: group }, data: { approvalStatus: "suspended", decisionVersion: 8 } });
     assert.equal(await lock(), false);
+    assert.equal(await db.$transaction(tx => policy.lockAtomic(tx, group, 8, "fingerprint", true)), false);
     await db.catalogGroup.update({ where: { groupAddress: group }, data: { approvalStatus: "approved", decisionVersion: 7 } });
     await db.hostedPreparation.update({ where: { id }, data: { expiresAt: new Date(0) } });
     assert.equal(await lock(), false);
@@ -59,7 +65,7 @@ test("rotation keeps settlement for reviewed earlier groups when their legs fina
       endUnix: now - 60, resolved: false, label: `Leg ${leg}` })),
   };
   const fingerprint = groupFingerprint(observation);
-  const policy = new HostedPolicy(db, catalog, randomUUID(), { buy: true, reduce: true, claim: true });
+  const policy = new HostedPolicy(db, catalog, randomUUID());
   await db.catalogGroup.create({ data: {
     groupAddress: group, programId: observation.programId, authority: observation.authority, groupId: observation.groupId,
     name: observation.name, startUnix: observation.startUnix, endUnix: observation.endUnix, source: "controlled_demo",

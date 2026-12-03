@@ -14,18 +14,19 @@ import { CatalogService } from "../catalog/service.js";
 import { MemoryCatalogStore } from "../catalog/store.js";
 import { PortfolioLedger } from "../portfolio/service.js";
 import { BasketTrackingService } from "./tracking.js";
+import { HostedPolicy } from "./hosted-policy.js";
 import { WalletReadAuth } from "../wallet-auth/auth.js";
 import { basketRoutes } from "./http.js";
 import { bodyDigest } from "../operator-auth/auth.js";
 import { createCatalogHandler } from "../server.js";
 const url = process.env.PARITY_TEST_DATABASE_URL;
 const network: NetworkConfig = { cluster: "devnet", rpcUrl: "http://127.0.0.1:8899", programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT, genesisHash: DEVNET_GENESIS_HASH };
-async function fixture() {
+async function fixture(withYesRules = false) {
   const now = Math.floor(Date.now() / 1000), groupAddress = Keypair.generate().publicKey.toBase58();
   const group: ObservedGroup = { programId: PREDICT_PROGRAM_ID, groupAddress, authority: Keypair.generate().publicKey.toBase58(), groupId: "1", name: "Isolated synthetic execution test", startUnix: now - 60, endUnix: now + 3600, resolved: false, winningLeg: 255, slot: "10", observedAtUnix: now, legs: [0, 1, 2].map(i => ({ address: Keypair.generate().publicKey.toBase58(), groupAddress, collateralMint: DEVNET_MUSDC_MINT, endUnix: now + 3600, resolved: false, label: `Leg ${i}` })) };
   const catalog = new CatalogService(new MemoryCatalogStore(), { programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT }, "memory");
   await catalog.applyRead([group], now, false, [reviewQuoteFixture(group)]);
-  await catalog.decide({ groupAddress, actor: "fixture", status: "approved", nowUnix: now, rulesNote: "Test-only rules", riskNote: "Never live", reviewEvidence: { authority: group.authority, deadlineUnix: group.endUnix, outcomes: group.legs.map(l => ({ legAddress: l.address, definition: l.label })), normalResolution: "Exactly one test result", settlementEvidence: "Fixture only", cancellationRules: "Fixture cancellation", rulesSource: "https://example.com/test-fixture-only" } });
+  await catalog.decide({ groupAddress, actor: "fixture", status: "approved", nowUnix: now, rulesNote: "Test-only rules", riskNote: "Never live", reviewEvidence: { authority: group.authority, deadlineUnix: group.endUnix, outcomes: group.legs.map(l => ({ legAddress: l.address, definition: l.label })), normalResolution: "Exactly one test result", ...(withYesRules ? { resolutionModel: "exactly_one_yes_all_no_on_cancellation" } : {}), settlementEvidence: "Fixture only", cancellationRules: "Fixture cancellation", rulesSource: "https://example.com/test-fixture-only" } });
   return { catalog, group };
 }
 function signed(wallet: Keypair, marketText: string, terms = { direction: "usdcToNo" as "usdcToNo" | "noToUsdc", input: 5, minimum: 8 }) {
@@ -35,7 +36,7 @@ function signed(wallet: Keypair, marketText: string, terms = { direction: "usdcT
 }
 async function cleanup(db: PrismaClient, wallets: string[]) {
   const where = { wallet: { in: wallets } };
-  await db.walletNotification.deleteMany({ where }); await db.manualExecutionReservation.deleteMany({ where }); await db.trackedExecutionAttempt.deleteMany({ where }); await db.trackedBasketPlan.deleteMany({ where }); await db.manualBasket.deleteMany({ where }); await db.walletReceipt.deleteMany({ where }); await db.walletBasketChallenge.deleteMany({ where }); await db.walletReadChallenge.deleteMany({ where }); await db.$disconnect();
+  await db.walletNotification.deleteMany({ where }); await db.manualExecutionReservation.deleteMany({ where }); await db.atomicExecutionAttempt.deleteMany({ where }); await db.trackedExecutionAttempt.deleteMany({ where }); await db.trackedBasketPlan.deleteMany({ where }); await db.manualBasket.deleteMany({ where }); await db.walletReceipt.deleteMany({ where }); await db.walletBasketChallenge.deleteMany({ where }); await db.walletReadChallenge.deleteMany({ where }); await db.$disconnect();
 }
 test("basket attempts persist, bind exact receipts, reserve once and attribute FIFO lots after restart", { skip: !url }, async () => {
   const db = new PrismaClient({ datasources: { db: { url: url! } } }), { catalog, group } = await fixture();
@@ -94,6 +95,44 @@ test("basket attempts persist, bind exact receipts, reserve once and attribute F
     await catalog.decide({ groupAddress: group.groupAddress, actor: "fixture", status: "suspended", nowUnix: Math.floor(Date.now()/1000), rulesNote: "", riskNote: "" });
     await assert.rejects(service.create(wallet, { ...creation, requestId: randomUUID() }));
   } finally { await cleanup(db, [wallet, other]); }
+});
+
+test("one atomic signature reconciles three FIFO effects and releases every market reservation", { skip: !url }, async () => {
+  const db = new PrismaClient({ datasources: { db: { url: url! } } }), { catalog, group } = await fixture();
+  const key = Keypair.generate(), wallet = key.publicKey.toBase58(), markets = group.legs.map(leg => leg.address) as [string, string, string];
+  const { client } = openReadClient(network), signature = `atomic-${randomUUID()}`;
+  const inputs = ["10", "11", "12"], quantities = ["20", "21", "22"];
+  const receipts = markets.map((market, leg) => ({ cluster: "devnet" as const, programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT, wallet, market, signature, slot: "50", transactionIndex: 2, finality: "finalized" as const, outcome: "success" as const, walletFeeLamports: leg === 0 ? "5000" : "0", balances: [
+    { account: "shared-collateral", mint: DEVNET_MUSDC_MINT, decimals: 6, preMicro: ["100", "90", "79"][leg]!, postMicro: ["90", "79", "67"][leg]! },
+    { account: `no-${leg}`, mint: client.noMint(new PublicKey(market)).toBase58(), decimals: 6, preMicro: "0", postMicro: quantities[leg]! },
+  ], trade: { kind: "buy" as const, mint: client.noMint(new PublicKey(market)).toBase58(), quantityMicro: quantities[leg]!, collateralMicro: inputs[leg]! } })) as [WalletReceipt, WalletReceipt, WalletReceipt];
+  const chain = { open: openReadClient, commitment: verifyManualBuyCommitment, atomicReceipts: async () => receipts, receipt: async () => null,
+    balances: async ({ market }: { market: PublicKey }) => [{ mint: client.noMint(market).toBase58(), slot: "60", accounts: [], quantity: { amount: 20n + BigInt(markets.indexOf(market.toBase58())), decimals: 6, symbol: "OUTCOME" } }] };
+  const service = new BasketTrackingService(db, catalog, network, chain);
+  const hosted = new HostedPolicy(db, catalog, group.groupAddress);
+  try {
+    const reviewed = await catalog.get(group.groupAddress);
+    await db.catalogGroup.create({ data: { groupAddress: group.groupAddress, programId: group.programId, authority: group.authority, groupId: group.groupId, name: group.name, outcomeLabels: JSON.stringify(group.legs.map(leg => leg.label)), legAddresses: JSON.stringify(markets), startUnix: group.startUnix, endUnix: group.endUnix, source: "controlled_demo", approvalStatus: "approved", approvedFingerprint: reviewed?.approvedFingerprint ?? null, decisionVersion: reviewed?.decisionVersion ?? 0, observation: null, latest: null, quote: null, updatedAtUnix: group.observedAtUnix } });
+    const created = await service.create(wallet, { requestId: randomUUID(), groupAddress: group.groupAddress, budgetMicro: "10000000", acknowledgeManualRisk: true });
+    const attemptId = randomUUID();
+    const atomicInput: Parameters<BasketTrackingService["recordAtomicAttempt"]>[0] = { wallet, basketId: created.id, version: created.version, decisionVersion: reviewed!.decisionVersion, id: attemptId, signature, messageHash: "a".repeat(64), quoteId: "b".repeat(64), effects: [0, 1, 2].map(leg => ({ leg: leg as 0 | 1 | 2, inputMicro: inputs[leg]!, minimumMicro: "18" })) as [{ leg: 0; inputMicro: string; minimumMicro: string }, { leg: 1; inputMicro: string; minimumMicro: string }, { leg: 2; inputMicro: string; minimumMicro: string }], validity: { blockhash: "blockhash", blockhashContextSlot: 1, lastValidBlockHeight: 100, expiresAt: new Date(Date.now() + 60_000) } };
+    await service.recordAtomicAttempt(atomicInput);
+    assert.equal(await db.manualExecutionReservation.count({ where: { wallet } }), 3);
+    assert.equal(await service.beginAtomicBroadcast(attemptId, hosted), true);
+    await service.noteAtomicSubmitted(attemptId);
+    assert.equal((await service.recordAtomicAttempt(atomicInput)).state, "existing");
+    assert.equal(await service.beginAtomicBroadcast(attemptId, hosted), false);
+
+    const result = await new BasketTrackingService(db, catalog, network, chain).reconcile(wallet, created.id);
+    assert.equal(result.status, "complete");
+    assert.deepEqual(result.basket.legs.map(leg => leg.acquiredMicro), quantities);
+    assert.equal(result.attempts.filter(row => row.signature === signature).length, 3);
+    assert.equal(await db.atomicExecutionAttempt.findUniqueOrThrow({ where: { id: attemptId } }).then(row => row.state), "reconciled");
+    assert.equal(await db.manualExecutionReservation.count({ where: { wallet } }), 0);
+    const projection = await new PortfolioLedger(db, DEVNET_MUSDC_MINT).read(wallet, markets[1]!);
+    assert.equal(projection.lots[0]?.basketId, created.id); assert.equal(projection.lots[0]?.remainingCost?.amount, 11n);
+    assert.equal(projection.walletFeeLamports, 0n); // the transaction fee is stored once on the first market receipt.
+  } finally { await db.catalogGroup.deleteMany({ where: { groupAddress: group.groupAddress } }); await cleanup(db, [wallet]); }
 });
 test("finalized failure releases the reservation and conflicting evidence rolls back reconciliation", { skip: !url }, async () => {
   const db = new PrismaClient({ datasources: { db: { url: url! } } }), { catalog, group } = await fixture();
@@ -252,4 +291,27 @@ test("a reduction journals beside its reconciled purchase and closes the basket 
     assert.deepEqual(closed.attempts.map(attempt => [attempt.kind, attempt.state]).sort(), [["buy", "reconciled"], ["reduce", "reconciled"]]);
     assert.equal(await db.manualExecutionReservation.count({ where: { wallet } }), 0);
   } finally { await cleanup(db, [wallet]); }
+});
+
+test("YES creation requires the current reviewed cancellation acknowledgement and fixes the strategy", { skip: !url }, async () => {
+  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const { catalog, group } = await fixture(true);
+  const wallet = Keypair.generate().publicKey.toBase58();
+  const service = new BasketTrackingService(db, catalog, network);
+  const request = { requestId: randomUUID(), groupAddress: group.groupAddress, budgetMicro: "5000000",
+    acknowledgeManualRisk: true, strategy: "yes" as const };
+  try {
+    const reviewVersion = (await catalog.get(group.groupAddress))!.decisionVersion;
+    await assert.rejects(service.create(wallet, request), /cancellation risk/);
+    await assert.rejects(service.create(wallet, { ...request, yesRiskReviewVersion: reviewVersion - 1 }), /cancellation risk/);
+    const basket = await service.create(wallet, { ...request, yesRiskReviewVersion: reviewVersion });
+    assert.equal(basket.strategy, "yes");
+    const persisted = await db.trackedBasketPlan.findUniqueOrThrow({ where: { id: basket.id } });
+    const { client } = openReadClient(network);
+    assert.deepEqual(JSON.parse(persisted.legs).map((leg: { mint: string }) => leg.mint),
+      group.legs.map(leg => client.yesMint(new PublicKey(leg.address)).toBase58()));
+    await assert.rejects(service.create(wallet, { ...request, strategy: "no" }), /different plan/);
+  } finally {
+    await cleanup(db, [wallet]);
+  }
 });

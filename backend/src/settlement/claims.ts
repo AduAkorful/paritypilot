@@ -24,7 +24,7 @@ function termsFrom({ yesMint, noMint, winningSide, yesBurnMicro, noBurnMicro, co
 }
 
 export class LocalClaims {
-  private readonly preparations = new Map<string, Prepared>();
+  private readonly preparations = new Map<string, Prepared & { browserScope?: string }>();
 
   constructor(private readonly db: PrismaClient, private readonly network: NetworkConfig, private readonly sendingEnabled = true, private readonly hosted?: HostedPolicy) { assertDevnetSendAllowed(network); }
 
@@ -46,7 +46,7 @@ export class LocalClaims {
     if (trade || claim) blocked("Reconcile the outstanding wallet market transaction first.");
   }
 
-  async prepare(wallet: string, target: Target) {
+  async prepare(wallet: string, target: Target, browserScope?: string) {
     if (!this.sendingEnabled) return blocked("Claim sending is disabled.");
     const decisionVersion = await this.hosted?.check("claim", target.group);
     await this.assertUnreserved(wallet, target.market);
@@ -67,11 +67,11 @@ export class LocalClaims {
         market: target.market, leg: target.legIndex, decisionVersion, expiresAtMs: prepared.preview.expiresAtMs,
         messageHash: messageDigest(prepared.transaction.message.serialize()) });
     }
-    this.preparations.set(attemptId, prepared);
-    return { attemptId, transactionProof: this.usesTransactionProof, preview: prepared.preview, unsignedTransaction: Buffer.from(prepared.transaction.serialize()).toString("base64") };
+    this.preparations.set(attemptId, { ...prepared, browserScope });
+    return { attemptId, transactionProof: !!browserScope || this.usesTransactionProof, preview: prepared.preview, unsignedTransaction: Buffer.from(prepared.transaction.serialize()).toString("base64") };
   }
 
-  async submit(expectedWallet: string | null, attemptId: string, signedTransaction: string) {
+  async submit(expectedWallet: string | null, attemptId: string, signedTransaction: string, browserScope?: string) {
     const prepared = this.preparations.get(attemptId);
     const raw = Buffer.from(signedTransaction, "base64");
     let tx: VersionedTransaction;
@@ -90,10 +90,11 @@ export class LocalClaims {
     } catch { return blocked("The wallet signature or claim message is invalid.", 400); }
     const existing = await this.db.trackedClaimAttempt.findFirst({ where: { id: attemptId, wallet } });
     if (existing) {
+      if (browserScope && existing.browserScope !== browserScope) return blocked("Claim not found in this browser.", 404);
       if (existing.signature !== signature || existing.messageHash !== messageDigest(message)) return blocked("Attempt ID belongs to a different signed claim.");
       return detail(existing);
     }
-    if (!prepared || prepared.preview.wallet !== wallet || !Buffer.from(message).equals(Buffer.from(prepared.transaction.message.serialize()))) {
+    if (!prepared || (browserScope && prepared.browserScope !== browserScope) || prepared.preview.wallet !== wallet || !Buffer.from(message).equals(Buffer.from(prepared.transaction.message.serialize()))) {
       return blocked("The signed transaction differs from the claim preparation.", 400);
     }
     const { preview } = prepared;
@@ -113,7 +114,7 @@ export class LocalClaims {
         JSON.stringify(current.resolution) !== JSON.stringify(preview.resolution) ||
         height > prepared.lastValidBlockHeight || Date.now() >= preview.expiresAtMs) return blocked("Claim terms changed or expired. Prepare a fresh claim.");
     const row = {
-      id: attemptId, wallet, group: preview.group, market: preview.market, legIndex: preview.legIndex, signature,
+      id: attemptId, wallet, browserScope: prepared.browserScope, group: preview.group, market: preview.market, legIndex: preview.legIndex, signature,
       ...current.terms, feeLamports: preview.networkFeeLamports, messageHash: messageDigest(message),
       blockhash: tx.message.recentBlockhash, blockhashContextSlot: prepared.blockhashContextSlot,
       lastValidBlockHeight: prepared.lastValidBlockHeight, state: "prepared_unsent", finalizedSlot: null,
@@ -159,13 +160,13 @@ export class LocalClaims {
     return detail(await this.db.trackedClaimAttempt.findUniqueOrThrow({ where: { id: attemptId } }));
   }
 
-  async list(wallet: string, market: string) {
-    const rows = await this.db.trackedClaimAttempt.findMany({ where: { wallet, market }, take: 26, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
+  async list(wallet: string, market: string, browserScope?: string) {
+    const rows = await this.db.trackedClaimAttempt.findMany({ where: { wallet, market, browserScope }, take: 26, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
     return { claims: rows.slice(0, 25).map(detail), truncated: rows.length > 25 };
   }
 
-  async reconcile(wallet: string, attemptId: string) {
-    const attempt = await this.db.trackedClaimAttempt.findFirst({ where: { id: attemptId, wallet } });
+  async reconcile(wallet: string, attemptId: string, browserScope?: string) {
+    const attempt = await this.db.trackedClaimAttempt.findFirst({ where: { id: attemptId, wallet, browserScope } });
     if (!attempt) return blocked("Claim attempt not found.", 404);
     if (!OPEN_ATTEMPT_STATES.includes(attempt.state)) return detail(attempt);
     if ((attempt.legIndex !== 0 && attempt.legIndex !== 1 && attempt.legIndex !== 2) ||
@@ -214,7 +215,7 @@ export class LocalClaims {
       }
       await new PortfolioLedger(db, this.network.collateralMint).ingestVerified(receipt);
       if (state === "reconciled") await publishNotification(db, {
-        wallet, eventKey: `claim-confirmed:${attempt.signature}`, kind: "claim_confirmed", severity: "info",
+        wallet: attempt.browserScope ? `browser:${attempt.browserScope}` : wallet, eventKey: `claim-confirmed:${attempt.signature}`, kind: "claim_confirmed", severity: "info",
         title: "Claim reconciled", message: "The finalized claim burned both outcome balances and paid the verified collateral amount.",
         href: `/settle?group=${attempt.group}&market=${attempt.market}&leg=${attempt.legIndex}`,
       });

@@ -1,7 +1,7 @@
 import { proofQuoteGapPpb } from "@paritypilot/domain";
 import { randomUUID } from "node:crypto";
 import { VersionedTransaction } from "@solana/web3.js";
-import { assertDevnetSendAllowed, encodeTransactionSignature, messageDigest, openReadClient, verifyWalletMessageSignature, type NetworkConfig } from "@paritypilot/protocol";
+import { assertDevnetSendAllowed, encodeTransactionSignature, messageDigest, openReadClient, verifyAtomicBuyCommitment, verifyWalletMessageSignature, type NetworkConfig } from "@paritypilot/protocol";
 import { CatalogRequestError } from "../catalog/service.js";
 import type { HostedPolicy } from "./hosted-policy.js";
 import type { BasketTrackingService } from "./tracking.js";
@@ -18,6 +18,86 @@ export class LocalManualSend {
   }
 
   get usesTransactionProof() { return this.hosted !== undefined; }
+
+  async prepareAtomic(wallet:string,basketId:string,version:number,selling = false){
+    if(!this.hosted)throw new CatalogRequestError("Atomic execution requires the hosted Devnet profile.",409);
+    const basket=await this.service.get(wallet,basketId);const decisionVersion=await this.hosted.checkAtomic(basket.groupAddress, selling);
+    const prepared = selling ? await this.service.prepareExit(wallet, basketId, version) : await this.service.prepareAtomic(wallet, basketId, version);
+    if(prepared.source!=="controlled_demo"||prepared.decisionVersion!==decisionVersion)throw new CatalogRequestError("Atomic execution is available only for the current reviewed controlled market.",409);
+    const id = randomUUID();
+    const { preview, blockhashContextSlot, lastValidBlockHeight } = prepared;
+    await this.service.saveAtomicPreparation({
+      id, wallet, basketId, groupAddress: basket.groupAddress, market: preview.legs[0]!.market, decisionVersion, selling,
+      expiresAt: new Date(preview.approveByMs), messageHash: messageDigest(prepared.transaction.serializeMessage()),
+      details: JSON.stringify({ preview, version, blockhashContextSlot, lastValidBlockHeight }),
+    });
+    return { attemptId: id, preview, selling, unsignedTransaction: Buffer.from(prepared.unsignedTransaction).toString("base64"), executionEnabled: false };
+  }
+
+  async submitAtomic(expectedWallet: string | null, basketId: string, attemptId: string, signedTransaction: string) {
+    if (!this.hosted) throw new CatalogRequestError("Atomic execution requires the hosted Devnet profile.", 409);
+    const raw = Buffer.from(signedTransaction, "base64");
+    let tx: VersionedTransaction;
+    try {
+      tx = VersionedTransaction.deserialize(raw);
+      if (!Buffer.from(tx.serialize()).equals(raw) || tx.signatures.length !== 1 || tx.message.header.numRequiredSignatures !== 1) throw new Error();
+    } catch {
+      throw new CatalogRequestError("Invalid signed atomic transaction.", 400);
+    }
+    const message = tx.message.serialize();
+    const wallet = tx.message.staticAccountKeys[0]?.toBase58();
+    const signature = encodeTransactionSignature(tx.signatures[0]!);
+    if (!wallet || (expectedWallet !== null && wallet !== expectedWallet)) throw new CatalogRequestError("Atomic wallet changed.", 403);
+    verifyWalletMessageSignature(wallet, message, signature);
+    const messageHash = messageDigest(message);
+    const recorded = await this.service.recordedAtomicSubmission(wallet, basketId, attemptId, signature, messageHash);
+    if (recorded) return recorded;
+    const stored = await this.service.atomicPreparation(attemptId, wallet, basketId, messageHash);
+    if (!stored?.details) throw new CatalogRequestError("Atomic preparation expired or does not match the signed message.", 409);
+    const selling = stored.action === "atomic_exit";
+    const { preview, version, blockhashContextSlot, lastValidBlockHeight } = JSON.parse(stored.details) as Pick<
+      Awaited<ReturnType<BasketTrackingService["prepareAtomic"]>>, "preview" | "version" | "blockhashContextSlot" | "lastValidBlockHeight">;
+    const { client, connection } = openReadClient(this.network, 3_000);
+    const verified = verifyAtomicBuyCommitment({ client, network: this.network, wallet, markets: preview.legs.map(leg => leg.market) as [string, string, string],
+      strategy: preview.strategy, selling, message, signature, effects: preview.legs.map(leg => ({ inputMicro: leg.inputMicro, minimumMicro: leg.minimumOutputMicro })) as
+        Parameters<typeof verifyAtomicBuyCommitment>[0]["effects"] });
+    const [genesisHash, height] = await Promise.all([connection.getGenesisHash(), connection.getBlockHeight("confirmed")]);
+    assertDevnetSendAllowed({ ...this.network, genesisHash });
+    if (height > lastValidBlockHeight || Date.now() >= stored.expiresAt.getTime() || await this.hosted.checkAtomic(stored.groupAddress, selling) !== stored.decisionVersion) {
+      throw new CatalogRequestError("Atomic quote or market approval expired. Prepare again.", 409);
+    }
+    let validUntil = preview.expiresAtMs;
+    let minimumSlot = preview.slot;
+    if (Date.now() >= validUntil) {
+      const approval = { transaction: tx, legs: preview.legs, networkFeeLamports: preview.networkFeeLamports, accountRentLamports: preview.accountRentLamports };
+      const refreshed = selling
+        ? await this.service.prepareExit(wallet, basketId, version, approval)
+        : await this.service.prepareAtomic(wallet, basketId, version, approval);
+      if (refreshed.decisionVersion !== stored.decisionVersion) throw new CatalogRequestError("Market review changed. Prepare again.", 409);
+      validUntil = Math.min(refreshed.preview.expiresAtMs, stored.expiresAt.getTime());
+      minimumSlot = refreshed.preview.slot;
+    }
+    if (Date.now() >= validUntil) throw new CatalogRequestError("Atomic approval expired. Prepare again.", 409);
+    try {
+      const attempt = await this.service.recordAtomicAttempt({ wallet, basketId, id: attemptId, version, decisionVersion: stored.decisionVersion, signature,
+        messageHash, quoteId: messageHash, hosted: this.hosted, selling, dispatchByMs: validUntil,
+        effects: verified.effects.map(effect => ({ leg: effect.leg, inputMicro: effect.inputMicro, minimumMicro: effect.minimumMicro })) as
+          Parameters<BasketTrackingService["recordAtomicAttempt"]>[0]["effects"],
+        validity: { blockhash: tx.message.recentBlockhash, blockhashContextSlot, lastValidBlockHeight, expiresAt: stored.expiresAt } });
+      if (attempt.state !== "broadcasting") return { signature, status: "reconcile_required" as const };
+    } catch (error) {
+      const concurrent = await this.service.recordedAtomicSubmission(wallet, basketId, attemptId, signature, messageHash);
+      if (concurrent) return concurrent;
+      throw error;
+    }
+    try {
+      if (Date.now() < validUntil && await connection.sendRawTransaction(raw, { maxRetries: 0, skipPreflight: false, preflightCommitment: "confirmed", minContextSlot: minimumSlot }) === signature) {
+        await this.service.noteAtomicSubmitted(attemptId);
+        return { signature, status: "submitted" as const };
+      }
+    } catch { /* The persisted attempt remains available for reconciliation. */ }
+    return { signature, status: "reconcile_required" as const };
+  }
 
   async prepare(wallet: string, basketId: string, version: number, leg: 0 | 1 | 2) {
     const basket = this.hosted ? await this.service.get(wallet, basketId) : null;

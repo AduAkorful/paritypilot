@@ -1,3 +1,5 @@
+import { browserWallet } from "../wallet-auth/browser.js";
+import { isWalletSessionRead } from "@paritypilot/domain/wallet-read";
 import { PublicKey } from "@solana/web3.js";
 import type { WalletReadAuth } from "../wallet-auth/auth.js";
 import type { WalletSettlementService } from "./service.js";
@@ -13,12 +15,13 @@ export function settlementRoutes(auth: WalletReadAuth, service: Pick<WalletSettl
       return { status: 200, body: { challenge: await auth.issue(input.wallet as string, input.bodyHash as string) } };
     }
     const header = (key: string) => typeof headers[key] === "string" ? headers[key] as string : "";
-    const wallet = await auth.authorize({ wallet: header("x-wallet-public-key"), id: header("x-wallet-challenge"), signature: header("x-wallet-signature"), body: bytes });
+    const browser = input.action === "read" ? browserWallet(headers) : null;
+    const wallet = browser?.wallet ?? await auth.authorize({ wallet: header("x-wallet-public-key"), id: header("x-wallet-challenge"), signature: header("x-wallet-signature"), body: bytes, readToken: isWalletSessionRead(path, input.action) ? header("x-wallet-read-session") : undefined });
     if (!wallet) return { status: 403, body: { error: "Settlement read ownership verification required." } };
     if (input.action !== "read") return { status: 409, body: { error: "Only settlement reads are available. Claim preparation and sending remain disabled." } };
     try {
       if (typeof input.group !== "string" || typeof input.market !== "string" || ![0, 1, 2].includes(input.legIndex as number) || new PublicKey(input.group).toBase58() !== input.group || new PublicKey(input.market).toBase58() !== input.market) throw new Error();
     } catch { return { status: 400, body: { error: "A canonical group, market and leg index (0–2) are required." } }; }
-    return { status: 200, body: await service.read(wallet, input.group as string, input.market as string, input.legIndex as 0 | 1 | 2) };
+    return { status: 200, body: await service.read(wallet, input.group as string, input.market as string, input.legIndex as 0 | 1 | 2, browser?.scope) };
   };
 }
