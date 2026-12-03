@@ -1,7 +1,6 @@
 import type { Transaction } from "@solana/web3.js";
 
-export type PhantomProvider = {
-  isPhantom: true;
+export type BrowserWalletProvider = {
   publicKey: { toBase58(): string } | null;
   connect(options?: { onlyIfTrusted?: boolean }): Promise<{ publicKey: { toBase58(): string } }>;
   disconnect(): Promise<void>;
@@ -9,7 +8,11 @@ export type PhantomProvider = {
   signMessage?(message: Uint8Array, display?: "utf8"): Promise<{ signature: Uint8Array }>;
   on?(event: "accountChanged" | "disconnect", handler: (publicKey: { toBase58(): string } | null) => void): void;
   removeListener?(event: "accountChanged" | "disconnect", handler: (publicKey: { toBase58(): string } | null) => void): void;
+  supportsDevnet?(): boolean;
+  subscribe?(listener: () => void): () => void;
 };
+
+export type PhantomProvider = BrowserWalletProvider & { isPhantom: true };
 
 type PhantomScope = {
   phantom?: { solana?: Partial<PhantomProvider> };

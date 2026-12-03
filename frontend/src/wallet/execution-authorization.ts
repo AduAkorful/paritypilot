@@ -2,14 +2,14 @@ import type { WalletSession } from "@paritypilot/domain/wallet";
 import { assertDevnetSendAllowed, type NetworkConfig } from "@paritypilot/protocol/network";
 import type { Transaction } from "@solana/web3.js";
 import { backendOrigin } from "../backend-origin";
-import type { PhantomProvider } from "./phantom";
-import { signGuestLegacy, signPhantomLegacy } from "./transaction-signing";
+import type { BrowserWalletProvider } from "./phantom";
+import { signGuestLegacy, signBrowserLegacy } from "./transaction-signing";
 
 type ExecutionBinding = {
   session: WalletSession;
   currentSession: () => WalletSession | null;
   guestSecret: () => Uint8Array | null;
-  phantomProvider: () => PhantomProvider | null;
+  browserProvider: () => BrowserWalletProvider | null;
   backend: string;
   hosted?: boolean;
   signal: AbortSignal;
@@ -27,9 +27,12 @@ export function bindWalletExecution(input: ExecutionBinding) {
   assertDevnetSendAllowed(input.network);
   const { session, signal } = input;
   const wallet = session.publicKey;
-  const isCurrent = () => !signal.aborted && session.connectionState === "connected" && session.cluster === "devnet" &&
-    input.currentSession() === session &&
-    (session.kind === "guest" || input.phantomProvider()?.publicKey?.toBase58() === wallet);
+  const isCurrent = () => {
+    if (signal.aborted || session.connectionState !== "connected" || session.cluster !== "devnet" || input.currentSession() !== session) return false;
+    if (session.kind === "guest") return true;
+    const provider = input.browserProvider();
+    return provider?.publicKey?.toBase58() === wallet && provider.supportsDevnet?.() !== false;
+  };
 
   function assertCurrent() {
     if (!isCurrent()) throw new Error("Wallet session changed during execution authorization.");
@@ -37,7 +40,7 @@ export function bindWalletExecution(input: ExecutionBinding) {
   assertCurrent();
 
   const purposeSession = (purpose: "baskets" | "claims") => ({
-    wallet, backend, signal, isCurrent,
+    wallet, backend, signal, isCurrent, browser: session.kind !== "guest",
     sign: async (message: string) => {
       assertCurrent();
       const signature = await input.signPurpose(message, purpose, session);
@@ -65,9 +68,9 @@ export function bindWalletExecution(input: ExecutionBinding) {
         if (!secret) throw new Error("Guest wallet is unavailable.");
         return signGuestLegacy(request, secret);
       }
-      const provider = input.phantomProvider();
-      if (!provider) throw new Error("Phantom is unavailable.");
-      return signPhantomLegacy(request, provider);
+      const provider = input.browserProvider();
+      if (!provider) throw new Error("The connected wallet is unavailable.");
+      return signBrowserLegacy(request, provider);
     },
   };
 }

@@ -10,7 +10,10 @@ function matchesBasket(result: TrackedBasket | null, wallet: string) {
   return result?.wallet === wallet && result.executionEnabled === false &&
     result.basket?.wallet === wallet && result.basket.id === result.id &&
     result.basket.legs?.length === 3 && Array.isArray(result.attempts) &&
-    Number.isSafeInteger(result.version) && result.version >= 0 && manualBasketStatus(result.basket) === result.status;
+    Number.isSafeInteger(result.version) && result.version >= 0 &&
+    (manualBasketStatus(result.basket) === result.status || (result.status === "pending" &&
+      new Set(result.attempts.filter(attempt => ["broadcasting", "submitted", "unknown"].includes(attempt.state))
+        .map(attempt => attempt.leg)).size === 3));
 }
 
 async function readBasket<T extends TrackedBasket>(session: Session, body: Record<string, unknown>): Promise<T> {
@@ -31,16 +34,16 @@ export async function listTrackedBaskets(session: Session): Promise<TrackedBaske
 }
 
 export async function trackManualBasket(session: Session, input: {
-  requestId: string; groupAddress: string; budgetMicro: bigint; acknowledgeManualRisk: true;
+  requestId: string; groupAddress: string; budgetMicro: bigint; acknowledgeManualRisk: true; strategy?: "yes" | "no"; yesRiskReviewVersion?: number;
 }): Promise<TrackedBasket> {
   const { requestId, groupAddress, budgetMicro, acknowledgeManualRisk } = input;
   if (new PublicKey(groupAddress).toBase58() !== groupAddress || !validTrackingBudget(budgetMicro.toString()) || acknowledgeManualRisk !== true) {
     throw new Error("A valid market, budget, and manual risk acknowledgement are required.");
   }
   const result = await readBasket(session, {
-    action: "create", requestId, groupAddress, budgetMicro: budgetMicro.toString(), acknowledgeManualRisk,
+    action: "create", requestId, groupAddress, budgetMicro: budgetMicro.toString(), acknowledgeManualRisk, strategy: input.strategy, yesRiskReviewVersion: input.yesRiskReviewVersion,
   });
-  if (result.groupAddress !== groupAddress || result.budgetMicro !== budgetMicro.toString()) {
+  if (result.groupAddress !== groupAddress || result.budgetMicro !== budgetMicro.toString() || (result.strategy ?? "no") !== (input.strategy ?? "no")) {
     throw new Error("Basket response did not match the selected market and budget.");
   }
   return result;
@@ -75,6 +78,20 @@ export async function previewFirstBasketLeg(session: Session, id: string, versio
       result.legIndex !== 0 || result.executionEnabled !== false || result.simulationOnly !== true ||
       !Number.isSafeInteger(result.expiresAtMs) || Date.now() >= result.expiresAtMs) {
     throw new Error("Basket preview expired or did not match the selected basket.");
+  }
+  return result;
+}
+
+export async function readBasketExitEstimate(session: Session, id: string, version: number) {
+  const result = await requestBasketTracking({ ...session, body: { action: "estimate_basket_exit", id, version } }) as {
+    id: string; version: number; wallet: string; executionEnabled: false; expiresAtMs: number;
+    minimumProceedsMicro: string; simulatedProceedsMicro: string; networkFeeLamports: string;
+    minimumIfHeldMicro: string | null; cancelledIfHeldMicro: string | null;
+  };
+  if (result.id !== id || result.wallet !== session.wallet || result.version !== version || result.executionEnabled !== false ||
+      !Number.isSafeInteger(result.expiresAtMs) ||
+      ![result.minimumProceedsMicro, result.simulatedProceedsMicro, result.networkFeeLamports].every(value => typeof value === "string" && /^\d+$/.test(value))) {
+    throw new Error("Exit estimate did not match the requested basket.");
   }
   return result;
 }

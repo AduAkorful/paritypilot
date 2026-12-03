@@ -1,6 +1,9 @@
 import { walletBasketMessage, type WalletBasketChallenge } from "@paritypilot/domain/wallet-basket";
 import { backendOrigin } from "../backend-origin";
 import { readChallengeMessage } from "./read-auth";
+import { isWalletSessionRead } from "@paritypilot/domain/wallet-read";
+import { browserWalletCredential } from "./browser-scope";
+import { clearReadSession, readSession } from "./read-session";
 
 export function basketChallengeMessage(c: WalletBasketChallenge, expected: { wallet: string; audience: string; bodyHash: string }, now = Date.now()) {
   readChallengeMessage(c, expected, now); // Same identity/expiry checks; different message purpose and path.
@@ -11,7 +14,7 @@ export class WalletRequestError extends Error {
 }
 
 type WalletRequest = {
-  backend: string; wallet: string; body: Record<string, unknown>; signal: AbortSignal;
+  backend: string; wallet: string; body: Record<string, unknown>; signal: AbortSignal; browser?: boolean;
   sign: (message: string) => Promise<Uint8Array>; isCurrent?: () => boolean;
 };
 
@@ -27,6 +30,28 @@ export async function requestWalletPurpose(input: WalletRequest, authorization: 
   assertCurrent();
   const origin = backendOrigin(input.backend);
   const body = JSON.stringify(input.body);
+  if (input.browser) {
+    const result = await fetch(`${origin}${authorization.path}`, {
+      method: "POST", headers: { "content-type": "application/json", "x-wallet-public-key": input.wallet, "x-paritypilot-browser": browserWalletCredential() },
+      body, signal: input.signal, redirect: "error", cache: "no-store",
+    });
+    const data = await result.json().catch(() => null);
+    assertCurrent();
+    if (!result.ok) throw new WalletRequestError(result.status, data?.error ?? `Wallet request failed (${result.status}).`);
+    return data;
+  }
+  const read = isWalletSessionRead(authorization.path, input.body.action) ? readSession(origin, input.wallet) : null;
+  if (read) {
+    const result = await fetch(`${origin}${authorization.path}`, {
+      method: "POST", headers: { "content-type": "application/json", "x-wallet-public-key": input.wallet, "x-wallet-read-session": read.token },
+      body, signal: input.signal, redirect: "error", cache: "no-store",
+    });
+    const data = await result.json().catch(() => null);
+    assertCurrent();
+    if (result.status === 403) clearReadSession(origin, input.wallet, read.token);
+    if (!result.ok) throw new WalletRequestError(result.status, data?.error ?? `Wallet request failed (${result.status}).`);
+    return data;
+  }
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
   const bodyHash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
   assertCurrent();
@@ -51,7 +76,9 @@ export async function requestWalletPurpose(input: WalletRequest, authorization: 
 export async function submitWalletTransaction(input: Omit<WalletRequest, "sign">, path: "/wallet/baskets" | "/wallet/claims") {
   if (input.signal.aborted || input.isCurrent?.() === false) throw new Error("Wallet session changed before submission.");
   const response = await fetch(`${backendOrigin(input.backend)}${path}`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input.body),
+    method: "POST", headers: { "content-type": "application/json",
+      ...(input.browser ? { "x-wallet-public-key": input.wallet, "x-paritypilot-browser": browserWalletCredential() } : {}),
+    }, body: JSON.stringify(input.body),
     cache: "no-store", redirect: "error", signal: input.signal,
   });
   const result = await response.json().catch(() => null);

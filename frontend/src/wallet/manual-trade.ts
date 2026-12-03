@@ -1,6 +1,6 @@
 import type { ManualLegPreview } from "@paritypilot/protocol";
 import { requestBasketTracking, submitWalletTransaction } from "./basket-auth";
-import { verifyPredictTransaction } from "./predict-transaction";
+import { verifyPredictAtomicBuys, verifyPredictTransaction } from "./predict-transaction";
 import { authorizePreparedLegacy, authorizePreparedSubmission, type TransactionApprover } from "./transaction-signing";
 
 type Session = Omit<Parameters<typeof requestBasketTracking>[0], "body">;
@@ -12,10 +12,27 @@ type PreparedLeg = {
 };
 type Submission = { signature: string; status: "submitted" | "reconcile_required" };
 
-export async function prepareDevnetLeg(session: Session, id: string, version: number, leg: 0 | 1 | 2): Promise<PreparedLeg> {
+type PreparedAtomic = {attemptId:string;selling?:boolean;unsignedTransaction:string;executionEnabled:false;preview:{strategy:"yes"|"no";wallet:string;groupAddress:string;budgetMicro:string;expiresAtMs:number;approveByMs:number;spendMicro:string;protectedPayoutMicro:string;protectedSurplusMicro:string;optimisticSurplusMicro:string;networkFeeLamports:string;accountRentLamports:string;legs:Array<{market:string;authority:string;mint:string;inputMicro:string;minimumOutputMicro:string}>}};
+
+export async function prepareAtomicBasket(session:Session,id:string,version:number, expected:{strategy:"yes"|"no"; group:string; budget:string; markets:string[]; authority:string}, selling = false){
+  const prepared=await requestBasketTracking({...session,body:{action:selling ? "prepare_atomic_exit" : "prepare_atomic_basket",id,version}}) as PreparedAtomic;
+  if(Boolean(prepared.selling)!==selling||prepared.preview.wallet!==session.wallet||(!Number.isSafeInteger(prepared.preview.approveByMs) || prepared.preview.approveByMs<=Date.now())||prepared.preview.legs.length!==3 || prepared.preview.strategy!==expected.strategy || prepared.preview.groupAddress!==expected.group || prepared.preview.budgetMicro!==expected.budget || prepared.preview.legs.some((leg,index)=>leg.market!==expected.markets[index]||leg.authority!==expected.authority))throw new Error("The atomic preparation is stale or does not match this wallet.");
+  return prepared;
+}
+
+export async function authorizeAtomicBasket(session:Session,id:string,prepared:PreparedAtomic,isCurrent:()=>boolean,signTransaction:TransactionApprover){
+  if(prepared.preview.wallet!==session.wallet)throw new Error("Atomic preparation belongs to another wallet.");
+  const valid=()=>isCurrent()&&session.isCurrent?.()!==false;
+  const signedTransaction=await authorizePreparedLegacy({...session,unsignedTransaction:prepared.unsignedTransaction,expiresAtMs:prepared.preview.approveByMs,isCurrent:valid,signTransaction, verifyTerms: transaction => {
+    verifyPredictAtomicBuys(transaction, prepared.preview.legs.map(leg => ({ action: prepared.selling ? "reduce" : "buy", wallet: session.wallet, market: leg.market, authority: leg.authority, mint: leg.mint, input: leg.inputMicro, minimum: leg.minimumOutputMicro, strategy: prepared.preview.strategy })), prepared.selling);
+  }});
+  return submitWalletTransaction({...session,isCurrent:valid,body:{action:"submit_atomic_basket",id,attemptId:prepared.attemptId,signedTransaction}},"/wallet/baskets") as Promise<Submission>;
+}
+
+export async function prepareDevnetLeg(session: Session, id: string, version: number, leg: 0 | 1 | 2, strategy: "yes" | "no" = "no"): Promise<PreparedLeg> {
   const result = await requestBasketTracking({ ...session, body: { action: "prepare_devnet_leg", id, version, leg } }) as PreparedLeg;
   if (result.preview.wallet !== session.wallet || result.preview.id !== id || result.preview.version !== version ||
-      result.preview.legIndex !== leg || !result.preview.simulationOnly || result.preview.expiresAtMs <= Date.now()) {
+      (result.preview.strategy ?? "no") !== strategy || result.preview.legIndex !== leg || !result.preview.simulationOnly || result.preview.expiresAtMs <= Date.now()) {
     throw new Error("The prepared transaction is stale or belongs to a different basket or wallet.");
   }
   return result;
@@ -36,7 +53,7 @@ export async function authorizeDevnetLeg(
       ...session, unsignedTransaction: prepared.unsignedTransaction, expiresAtMs: preview.expiresAtMs,
       isCurrent: sessionIsCurrent, signTransaction,
       verifyTerms: transaction => verifyPredictTransaction(transaction, { action: "buy", wallet: session.wallet,
-        market: preview.marketAddress, authority: preview.creatorAuthority, mint: preview.outputMint,
+        market: preview.marketAddress, authority: preview.creatorAuthority, mint: preview.outputMint, strategy: preview.strategy,
         input: preview.inputMicro, minimum: preview.minimumOutputMicro }),
     });
     return submitWalletTransaction({ ...session, isCurrent: sessionIsCurrent, body: {

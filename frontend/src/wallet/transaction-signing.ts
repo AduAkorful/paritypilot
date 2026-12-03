@@ -8,7 +8,7 @@ type SigningRequest = {
 };
 export type TransactionApprover = (transaction: Transaction, isCurrent: () => boolean) => Promise<Transaction> | Transaction;
 
-type PhantomSigner = {
+type BrowserSigner = {
   publicKey: { toBase58(): string } | null;
   signTransaction?(transaction: Transaction): Promise<Transaction>;
 };
@@ -33,9 +33,9 @@ export function signGuestLegacy(request: SigningRequest, secret: Uint8Array): Tr
   transaction.sign(signer);
   return verify(request, transaction, message);
 }
-export async function signPhantomLegacy(request: SigningRequest, provider: PhantomSigner): Promise<Transaction> {
+export async function signBrowserLegacy(request: SigningRequest, provider: BrowserSigner): Promise<Transaction> {
   const { transaction, message } = prepare(request);
-  if (provider.publicKey?.toBase58() !== request.wallet || typeof provider.signTransaction !== "function") throw new Error("Phantom transaction signer is unavailable.");
+  if (provider.publicKey?.toBase58() !== request.wallet || typeof provider.signTransaction !== "function") throw new Error("Wallet transaction signer is unavailable.");
   const signed = await provider.signTransaction(transaction);
   if (provider.publicKey?.toBase58() !== request.wallet) throw new Error("Wallet changed during signing.");
   return verify(request, signed, message);

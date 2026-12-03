@@ -1,3 +1,4 @@
+import { browserWalletCredential } from "./browser-scope";
 import { ALERT_PREFERENCE_AUTH_PREFIX } from "@paritypilot/domain/wallet-alert-preferences";
 import { NOTIFICATION_AUTH_PREFIX } from "@paritypilot/domain/wallet-notifications";
 import { CLAIM_AUTH_PREFIX, SETTLEMENT_AUTH_PREFIX } from "@paritypilot/domain/wallet-settlement";
@@ -37,11 +38,18 @@ export function readChallengeMessage(c: WalletReadChallenge, expected: { wallet:
   if (!c || c.wallet !== expected.wallet || c.audience !== expected.audience || c.bodyHash !== expected.bodyHash || c.cluster !== "devnet" || !/^[A-Za-z0-9_-]{43}$/.test(c.id) || !Number.isFinite(expires) || expires <= now || expires - now > 125_000 || new Date(expires).toISOString() !== c.expiresAt) throw new Error("Wallet challenge does not match this read request");
   return walletReadMessage(c);
 }
-export async function requestWalletPortfolio(input: { backend: string; wallet: string; market: string; mode: "older" | "recent"; signal: AbortSignal; sign: (message: string) => Promise<Uint8Array> }) {
+export async function requestWalletPortfolio(input: { backend: string; wallet: string; market: string; mode: "older" | "recent"; signal: AbortSignal; browser?: boolean; sign: (message: string) => Promise<Uint8Array> }) {
   const configured = new URL(input.backend);
   const origin = configured.origin;
   if (configured.username || configured.password || configured.search || configured.hash || ![origin, `${origin}/`].includes(input.backend) || (configured.protocol !== "https:" && !(configured.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(configured.hostname)))) throw new Error("Wallet reads require an HTTPS backend origin, or HTTP loopback for local development.");
   const body = JSON.stringify({ market: input.market, mode: input.mode });
+  if (input.browser) {
+    const result = await fetch(`${origin}/wallet/portfolio`, { method: "POST", headers: {
+      "content-type": "application/json", "x-wallet-public-key": input.wallet, "x-paritypilot-browser": browserWalletCredential(),
+    }, body, signal: input.signal, redirect: "error", cache: "no-store" });
+    if (!result.ok) throw new Error(`Portfolio read failed (${result.status}).`);
+    return result.json();
+  }
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
   const bodyHash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
   const cResponse = await fetch(`${origin}/wallet/challenge`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: input.wallet, bodyHash }), signal: input.signal, redirect: "error", cache: "no-store" });

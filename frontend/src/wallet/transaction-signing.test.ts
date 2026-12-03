@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, SystemProgram, Transaction } from "@solana/web3.js";
-import { authorizePreparedSubmission, signGuestLegacy, signPhantomLegacy } from "./transaction-signing.js";
+import { authorizePreparedSubmission, signGuestLegacy, signBrowserLegacy } from "./transaction-signing.js";
 function fixture() {
  const key = Keypair.generate(), tx = new Transaction({feePayer:key.publicKey,recentBlockhash:Keypair.generate().publicKey.toBase58()}).add(SystemProgram.transfer({fromPubkey:key.publicKey,toPubkey:Keypair.generate().publicKey,lamports:0}));
  let current=true; return { key, tx, request:{transaction:tx,wallet:key.publicKey.toBase58(),isCurrent:()=>current}, change:()=>{current=false;} };
@@ -13,15 +13,15 @@ test("guest signs the exact legacy message without modifying the input",()=>{
 });
 test("Phantom signer must return the unchanged message and connected key",async()=>{
  const f=fixture(), provider={publicKey:f.key.publicKey,signTransaction:async(tx:Transaction)=>{tx.sign(f.key);return tx;}};
- assert.ok((await signPhantomLegacy(f.request,provider)).verifySignatures());
+ assert.ok((await signBrowserLegacy(f.request,provider)).verifySignatures());
  const invalid={...provider,signTransaction:async(tx:Transaction)=>tx};
- await assert.rejects(signPhantomLegacy(f.request,invalid),/invalid signed/);
+ await assert.rejects(signBrowserLegacy(f.request,invalid),/invalid signed/);
  const rejected={...provider,signTransaction:async()=>{throw new Error("User rejected");}};
- await assert.rejects(signPhantomLegacy(f.request,rejected),/User rejected/);
+ await assert.rejects(signBrowserLegacy(f.request,rejected),/User rejected/);
  const altered={...provider,signTransaction:async(tx:Transaction)=>{tx.recentBlockhash=Keypair.generate().publicKey.toBase58();tx.sign(f.key);return tx;}};
- await assert.rejects(signPhantomLegacy(f.request,altered),/modified/);
+ await assert.rejects(signBrowserLegacy(f.request,altered),/modified/);
  const changed={...provider,signTransaction:async(tx:Transaction)=>{tx.sign(f.key);f.change();return tx;}};
- await assert.rejects(signPhantomLegacy(f.request,changed),/changed/);
+ await assert.rejects(signBrowserLegacy(f.request,changed),/changed/);
 });
 test("rejects already signed and multi-signer transactions",()=>{
  const f=fixture();f.tx.sign(f.key);assert.throws(()=>signGuestLegacy(f.request,f.key.secretKey),/already signed/);

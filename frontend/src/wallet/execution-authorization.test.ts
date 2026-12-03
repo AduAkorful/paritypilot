@@ -20,7 +20,7 @@ function connected(kind: WalletKind) {
     session,
     currentSession: () => current,
     guestSecret: () => key.secretKey,
-    phantomProvider: () => null,
+    browserProvider: () => null,
     backend: "http://127.0.0.1:4198",
     signal: abort.signal,
     network: { cluster: "devnet", rpcUrl: "http://127.0.0.1:8899", programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT },
@@ -73,7 +73,7 @@ test("Phantom authorization discards a signature after the captured session is a
       return transaction;
     },
   };
-  const auth = bindWalletExecution({ ...wallet.binding, phantomProvider: () => provider });
+  const auth = bindWalletExecution({ ...wallet.binding, browserProvider: () => provider });
   await assert.rejects(auth.signTransaction(wallet.transaction), /session changed/);
 });
 
@@ -85,7 +85,7 @@ test("a wallet change during the devnet check prevents the Phantom prompt", asyn
     signTransaction: async () => { assert.fail("Wallet prompt after account change."); },
   };
   const auth = bindWalletExecution({
-    ...wallet.binding, phantomProvider: () => provider, readGenesisHash: async () => {
+    ...wallet.binding, browserProvider: () => provider, readGenesisHash: async () => {
       wallet.reconnect();
       return DEVNET_GENESIS_HASH;
     },
@@ -102,7 +102,7 @@ test("a preview that expires during the devnet check prevents the Phantom prompt
   };
   let unexpired = true;
   const auth = bindWalletExecution({
-    ...wallet.binding, phantomProvider: () => provider, readGenesisHash: async () => {
+    ...wallet.binding, browserProvider: () => provider, readGenesisHash: async () => {
       unexpired = false;
       return DEVNET_GENESIS_HASH;
     },

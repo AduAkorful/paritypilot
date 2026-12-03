@@ -13,7 +13,7 @@ export type GuestStore = {
 
 export const GUEST_STORAGE_KEY = "paritypilot.guest.v1";
 export const ACTIVE_WALLET_KEY = "paritypilot.wallet.active";
-export type ActiveWallet = "guest" | "phantom";
+export type ActiveWallet = "guest" | "phantom" | `standard:${string}`;
 
 export function createGuestIdentity(): GuestIdentity {
   const keypair = Keypair.generate();
@@ -61,5 +61,5 @@ export function rememberActiveWallet(store: GuestStore, kind: ActiveWallet): voi
 
 export function readActiveWallet(store: GuestStore): ActiveWallet | null {
   const value = store.getItem(ACTIVE_WALLET_KEY);
-  return value === "guest" || value === "phantom" ? value : null;
+  return value === "guest" || value === "phantom" || value?.startsWith("standard:") ? value as ActiveWallet : null;
 }

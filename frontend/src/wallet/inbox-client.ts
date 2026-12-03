@@ -37,5 +37,10 @@ export function readAlertPreferences(session: Session): Promise<WalletAlerts> {
 }
 
 export function saveAlertPreferences(session: Session, settings: AlertSettings): Promise<WalletAlerts> {
-  return walletCall(session, { action: "update", cutoffAlerts: settings.cutoffAlerts, qualityAlerts: settings.qualityAlerts }, requestAlertSettings);
+  return walletCall(session, { action: "update", cutoffAlerts: settings.cutoffAlerts, qualityAlerts: settings.qualityAlerts, opportunityBudgetMicro: settings.opportunityBudgetMicro, minimumSurplusMicro: settings.minimumSurplusMicro, opportunityStrategy: settings.opportunityStrategy ?? "no" }, requestAlertSettings);
+}
+export function updatePushSubscription(session:Session,action:"push_subscribe"|"push_unsubscribe",subscription:PushSubscription|null):Promise<WalletAlerts>{
+  if(action==="push_subscribe"&&!subscription)throw new Error("Browser push subscription is required.");
+  const raw=subscription?.toJSON();
+  return walletCall(session,{action,...(raw?.endpoint?{endpoint:raw.endpoint}:{}),...(raw?.keys?{p256dh:raw.keys.p256dh,auth:raw.keys.auth}:{})},requestAlertSettings);
 }
