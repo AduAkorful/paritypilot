@@ -55,10 +55,41 @@ model ManualBasket {
 model ManualExecutionReservation {
   wallet    String
   market    String
-  basketId  String? @unique
-  attemptId String @unique
+  basketId  String?
+  attemptId String
 
   @@id([wallet, market])
+}
+model AtomicExecutionAttempt {
+  id String @id
+  basketId String
+  wallet String
+  signature String @unique
+  messageHash String
+  quoteId String
+ decisionVersion Int
+  state String
+  selling Boolean @default(false)
+  blockhash String?
+  blockhashContextSlot Int?
+  lastValidBlockHeight Int?
+  expiresAt DateTime?
+  createdAt DateTime @default(now())
+  effects AtomicExecutionEffect[]
+  @@index([wallet, basketId, state])
+}
+model AtomicExecutionEffect {
+  id String @id
+  attemptId String
+  attempt AtomicExecutionAttempt @relation(fields:[attemptId],references:[id],onDelete:Cascade)
+  leg Int
+  market String
+  mint String
+  inputMicro String
+  minimumMicro String
+  receiptHash String?
+  @@unique([attemptId,leg])
+  @@index([market,mint])
 }
 
 model OperatorChallenge {
@@ -100,6 +131,14 @@ model WalletReadChallenge {
   @@index([expiresAt])
 }
 
+model WalletReadSession {
+  tokenHash String @id
+  wallet String
+  audience String
+  expiresAt DateTime
+  @@index([expiresAt])
+}
+
 model WalletHistoryProgress {
   wallet String
   market String
@@ -125,11 +164,15 @@ model TrackedBasketPlan {
   groupAddress String
   fingerprint String
   budgetMicro String
+  strategy String @default("no")
+  yesRiskReviewVersion Int?
+  browserScope String?
   legs String
   createdAt DateTime @default(now())
   attempts TrackedExecutionAttempt[]
   @@unique([wallet, requestId])
   @@index([wallet, createdAt])
+  @@index([wallet, browserScope])
 }
 model TrackedExecutionAttempt {
   id String @id
@@ -139,7 +182,7 @@ model TrackedExecutionAttempt {
   leg Int
   market String
   mint String
-  signature String @unique
+  signature String
   messageHash String
   quoteId String
   kind String @default("buy")
@@ -201,6 +244,8 @@ model MarketObservation {
   fingerprint String
   payload String
   payloadHash String
+  quoteSnapshot String?
+  quoteSnapshotHash String?
   @@unique([groupAddress, bucketUnix])
   @@index([groupAddress, observedAtUnix])
   @@index([observedAtUnix])
@@ -226,7 +271,41 @@ model WalletAlertPreference {
   wallet String @id
   cutoffAlerts Boolean @default(true)
   qualityAlerts Boolean @default(true)
+  opportunityBudgetMicro String?
+  opportunityStrategy String @default("no")
+  minimumSurplusMicro String?
   updatedAt DateTime @updatedAt
+}
+model OpportunityAlertState {
+  wallet String
+  groupAddress String
+  budgetMicro String
+  armed Boolean @default(true)
+  updatedAt DateTime @updatedAt
+  @@id([wallet, groupAddress, budgetMicro])
+}
+model WalletPushSubscription {
+  id String @id
+  wallet String
+  endpoint String @unique
+  p256dh String
+  auth String
+  createdAt DateTime @default(now())
+  @@index([wallet])
+}
+model PushDelivery {
+  id String @id
+  subscriptionId String
+  eventKey String
+  payload String
+  expiresAt DateTime
+  state String @default("pending")
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  leaseUntil DateTime?
+  createdAt DateTime @default(now())
+  @@unique([subscriptionId, eventKey])
+  @@index([state, nextAttemptAt, expiresAt])
 }
 model WalletAlertPreferenceChallenge {
   id String @id
@@ -248,6 +327,7 @@ model WalletClaimChallenge {
 }
 
 model TrackedClaimAttempt {
+  browserScope String?
   id              String @id
   wallet          String
   group           String
@@ -285,6 +365,7 @@ model HostedPreparation {
   decisionVersion Int
   expiresAt       DateTime
   createdAt       DateTime @default(now())
+  details         String?
 
   @@index([action, leg, createdAt])
 }
