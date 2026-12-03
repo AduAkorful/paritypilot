@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
-import { DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, PRESET_BUDGETS_MICRO, sampleHistory, summarizeMarketHistory, validateHistoryPoint, type MarketHistoryPoint, type ScannerHistory } from "@paritypilot/domain";
+import { DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, PRESET_BUDGETS_MICRO, REGULAR_CUTOFF_SECONDS, groupFingerprint, sampleHistory, summarizeMarketHistory, validateHistoryPoint, type HistoricalClosePrices, type MarketHistoryPoint, type ScannerHistory } from "@paritypilot/domain";
 import { quoteGroupMarkets } from "@paritypilot/protocol/quotes";
 import { analyzeMarketSizes } from "@paritypilot/protocol";
 import type { CatalogReadRow, NetworkConfig } from "@paritypilot/protocol";
@@ -31,17 +31,19 @@ export class MarketIntelligence {
       const coherent = pricedRow && pricedRow.group.slot === g.slot && pricedRow.group.observedAtUnix === observedAtUnix ? pricedRow : null;
       const yesQuotes = coherent
         ? analyzeMarketSizes(coherent.markets, [...PRESET_BUDGETS_MICRO], DEFAULT_SLIPPAGE_BPS, "yes", observedAtUnix, observedAtUnix)
-          .map(scenario => ({ budgetMicro: scenario.budgetMicro, protectedSurplusMicro: scenario.protectedSurplusMicro ?? null,
+          .map(scenario => ({ budgetMicro: scenario.budgetMicro, spendMicro: scenario.inputMicro ?? null, protectedSurplusMicro: scenario.protectedSurplusMicro ?? null,
             optimisticSurplusMicro: scenario.optimisticSurplusMicro ?? null,
             eligible: scenario.status === "estimate" && BigInt(scenario.protectedSurplusMicro ?? "0") > 0n, reason: scenario.reason ?? null }))
         : undefined;
       const presetQuotes = coherent
         ? PRESET_BUDGETS_MICRO.flatMap(budget => budget === DEFAULT_BUDGET_MICRO ? [] : [quoteGroupMarkets(coherent.markets, observedAtUnix, budget)])
-          .map(({ budgetMicro, protectedSurplusMicro, optimisticSurplusMicro, eligible, reason }) => ({ budgetMicro, protectedSurplusMicro, optimisticSurplusMicro, eligible, reason }))
+          .map(({ budgetMicro, spendMicro, protectedSurplusMicro, optimisticSurplusMicro, eligible, reason }) => ({ budgetMicro, spendMicro: spendMicro ?? null, protectedSurplusMicro, optimisticSurplusMicro, eligible, reason }))
         : undefined;
-      const point: MarketHistoryPoint = { groupAddress:g.groupAddress,outcomeLabels:g.legs.map(l=>l.label),legAddresses:g.legs.map(l=>l.address),observedAtUnix,slot:g.slot,fingerprint:record.latest?.fingerprint ?? "unobserved",source:record.source,approvalStatus:record.approvalStatus,reviewed:review, reasons:record.latest?.reasons??["unobserved"],yesPrices:q?.yesPrices??null,presetQuotes,yesQuotes,quote:q?{budgetMicro:q.budgetMicro,protectedSurplusMicro:q.protectedSurplusMicro,optimisticSurplusMicro:q.optimisticSurplusMicro,eligible:q.eligible,reason:q.reason}:null };
+      const point: MarketHistoryPoint = { groupAddress:g.groupAddress,outcomeLabels:g.legs.map(l=>l.label),legAddresses:g.legs.map(l=>l.address),observedAtUnix,slot:g.slot,fingerprint:record.latest?.fingerprint ?? "unobserved",source:record.source,approvalStatus:record.approvalStatus,reviewed:review, reasons:record.latest?.reasons??["unobserved"],yesPrices:q?.yesPrices??null,presetQuotes,yesQuotes,quote:q?{budgetMicro:q.budgetMicro,spendMicro:q.spendMicro??null,protectedSurplusMicro:q.protectedSurplusMicro,optimisticSurplusMicro:q.optimisticSurplusMicro,eligible:q.eligible,reason:q.reason}:null };
       validateHistoryPoint(point); const payload=JSON.stringify(point);
-      const result=await this.db.marketObservation.createMany({data:[{id:randomUUID(),groupAddress:g.groupAddress,observedAtUnix,bucketUnix,slot:g.slot,fingerprint:point.fingerprint,payload,payloadHash:createHash("sha256").update(payload).digest("hex")}],skipDuplicates:true});
+      const quoteSnapshot = coherent?.quoteSnapshot && groupFingerprint(coherent.group) === groupFingerprint(g) ? JSON.stringify(coherent.quoteSnapshot) : null;
+      const quoteSnapshotHash = quoteSnapshot ? createHash("sha256").update(quoteSnapshot).digest("hex") : null;
+      const result=await this.db.marketObservation.createMany({data:[{id:randomUUID(),groupAddress:g.groupAddress,observedAtUnix,bucketUnix,slot:g.slot,fingerprint:point.fingerprint,payload,quoteSnapshot,quoteSnapshotHash,payloadHash:createHash("sha256").update(payload).digest("hex")}],skipDuplicates:true});
       captured+=result.count;
     }
     return {captured,groupsTruncated:records.length>1000};
@@ -49,6 +51,33 @@ export class MarketIntelligence {
   async isPublic(group: string) {
     const record=await this.catalog.get(group);
     return !!record && ["approved","suspended"].includes(record.approvalStatus) && record.approvedFingerprint!==null && (await this.catalog.approvals(group)).some(a=>a.newStatus==="approved"&&a.fingerprint===record.approvedFingerprint&&a.reviewEvidence);
+  }
+  async lastRecordedPrices(group: string): Promise<HistoricalClosePrices> {
+    try { if (new PublicKey(group).toBase58() !== group) throw Error(); }
+    catch { throw new CatalogRequestError("Canonical group address required.",400); }
+    if (!await this.isPublic(group)) throw new CatalogRequestError("Market history is not in the reviewed catalog.",404);
+    const record = await this.catalog.get(group);
+    if (!record?.observation) throw new CatalogRequestError("Market observation unavailable.",404);
+    const cutoffUnix = record.endUnix - (record.latest?.lane === "short_expiry_demo" ? 0 : REGULAR_CUTOFF_SECONDS);
+    // Price accounts stop being useful for the live quote after cutoff. Read the
+    // most recent reviewed observation at or before that point for display only.
+    const rows = await this.db.marketObservation.findMany({
+      where: { groupAddress: group, observedAtUnix: { lte: cutoffUnix } },
+      orderBy: { observedAtUnix: "desc" },
+      take: 10_000,
+      select: { groupAddress: true, observedAtUnix: true, slot: true, fingerprint: true, payload: true, payloadHash: true },
+    });
+    for (const row of rows) {
+      const point = decodeObservation(row);
+      if (!point.yesPrices || !point.reviewed || point.approvalStatus !== "approved" || point.source !== record.source ||
+          point.outcomeLabels.some((label,index) => label !== record.outcomeLabels[index]) ||
+          point.legAddresses.some((address,index) => address !== record.legAddresses[index])) continue;
+      return { groupAddress: group, cutoffUnix, price: {
+        observedAtUnix: point.observedAtUnix, slot: point.slot,
+        outcomeLabels: point.outcomeLabels as [string,string,string], yesPrices: point.yesPrices,
+      } };
+    }
+    return { groupAddress: group, cutoffUnix, price: null };
   }
   async history(group: string, window: keyof typeof HISTORY_WINDOWS, maximum=360, operator=false): Promise<ScannerHistory> {
     try{if(new PublicKey(group).toBase58()!==group)throw Error();}catch{throw new CatalogRequestError("Canonical group address required.",400);}

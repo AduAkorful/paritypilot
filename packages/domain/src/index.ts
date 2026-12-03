@@ -70,7 +70,7 @@ export type {
 } from "./surplus.js";
 export { createManualBasket, transitionManualBasket, manualBasketStatus } from "./manual-execution.js";
 export type { ManualBasket, ManualEvent, ManualLeg, ManualLegStatus } from "./manual-execution.js";
-export { calculateBasketExposure, minimumFillExposure } from "./exposure.js";
+export { calculateBasketExposure, calculateStrategyPayouts, minimumFillExposure } from "./exposure.js";
 export type { BasketExposure, ExposureLeg, OutcomeExposure } from "./exposure.js";
 export { allocateFifo, allocateFullMarketClaim } from "./fifo.js";
 export type { AccountingLot, FifoAllocation, FifoResult } from "./fifo.js";
@@ -111,9 +111,9 @@ export { compareBasketSizes } from "./size-analysis.js";
 export type { Strategy, Scenario } from "./size-analysis.js";
 export { bestTestedScenario } from "./size-analysis.js";
 
-export { walletAlertPreferenceMessage, ALERT_PREFERENCE_AUTH_PREFIX } from "./wallet-alert-preferences.js";
+export { walletAlertPreferenceMessage, ALERT_PREFERENCE_AUTH_PREFIX, validOpportunityBudget } from "./wallet-alert-preferences.js";
 export { lpSharePercentage } from "./lp-share.js";
-export type { MarketReview, ScannerRow, ScannerCatalog, ScannerMarket, MarketHistoryWindow, ScannerHistory, ScannerSizing } from "./scanner-contract.js";
+export type { MarketReview, ScannerRow, ScannerCatalog, ScannerMarket, MarketHistoryWindow, HistoricalClosePrices, ScannerHistory, ScannerSizing } from "./scanner-contract.js";
 export type { PortfolioAmount, PortfolioHolding, PortfolioPosition, PortfolioBasket, WalletPositions, WalletActivityEntry, UnresolvedWalletAttempt, WalletActivity } from "./portfolio-contract.js";
 export { allowedOperatorAction, operatorChallengeMessage } from "./operator-contract.js";
 export type { OperatorChallenge, OperatorReadinessReport, CatalogReviewDecision, CatalogReviewRecord } from "./operator-contract.js";

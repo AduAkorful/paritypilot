@@ -111,5 +111,33 @@ function summarizeOpportunityCoverage(points: MarketHistoryPoint[], truncated: b
       }
     }
   }
-  return { truncated, samples: points.length, groupsWithSamplingGaps, rows };
+  const feeSensitivity: NonNullable<AnalyticsReport["opportunityCoverage"]["feeSensitivity"]> = [];
+  for (const source of ["controlled_demo", "reviewed_external"] as const) {
+    for (const feeBps of [0, 5, 10, 25]) {
+      const output = (["no", "yes"] as const).flatMap(strategy => PRESET_BUDGETS_MICRO.map(budgetMicro => ({
+        source, strategy, budgetMicro: budgetMicro.toString(), feeBps, quotedSamples: 0, positiveWindows: 0, sampledPositiveSeconds: 0,
+      })));
+      for (const group of groups.values()) {
+        if (!group.some(point => point.source === source && point.reviewed)) continue;
+        const applyFee = <T extends NonNullable<MarketHistoryPoint["quote"]>>(row: T): T => {
+          if (row.protectedSurplusMicro === null || feeBps === 0) return row;
+          if (!row.spendMicro) return { ...row, eligible: false, protectedSurplusMicro: null };
+          const fee = (BigInt(row.spendMicro) * BigInt(feeBps) + 9999n) / 10000n;
+          const remaining = BigInt(row.protectedSurplusMicro) - fee;
+          return { ...row, protectedSurplusMicro: remaining.toString(), eligible: row.eligible && remaining > 0n };
+        };
+        const sensitivity = summarizeMarketHistory(group.map(point => point.source === source && point.reviewed && point.approvalStatus === "approved"
+          ? { ...point, quote: point.quote ? applyFee(point.quote) : null, presetQuotes: point.presetQuotes?.map(applyFee), yesQuotes: point.yesQuotes?.map(applyFee) }
+          : { ...point, quote: null, presetQuotes: [], yesQuotes: [] })).strategyBudgets;
+        for (const row of output) {
+          const stats = sensitivity.find(item => item.strategy === row.strategy && item.budgetMicro === row.budgetMicro);
+          row.quotedSamples += stats?.quotedSamples ?? 0;
+          row.positiveWindows += stats?.positiveWindows ?? 0;
+          row.sampledPositiveSeconds += stats?.sampledPositiveSeconds ?? 0;
+        }
+      }
+      feeSensitivity.push(...output);
+    }
+  }
+  return { truncated, samples: points.length, groupsWithSamplingGaps, rows, feeSensitivity };
 }

@@ -18,6 +18,8 @@ export type AnalyticsReport<Amount extends string | bigint = string> = {
     truncated: boolean;
     samples: number;
     groupsWithSamplingGaps: number;
+    feeSensitivity?: Array<{ source: SourceClassification; strategy: Strategy; budgetMicro: string; feeBps: number;
+      quotedSamples: number; positiveWindows: number; sampledPositiveSeconds: number }>;
     rows: Array<{ cohort: "candidate" | "reviewed"; strategy: Strategy; budgetMicro: string; quotedSamples: number;
       positiveWindows: number; sampledPositiveSeconds: number }>;
   };

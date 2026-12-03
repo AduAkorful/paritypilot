@@ -1,6 +1,7 @@
 import { assertDevnetSendAllowed, loadNetworkConfig, openReadClient, readCatalogRows, readQuoteGroup, type NetworkConfig, type CatalogReadRow } from "@paritypilot/protocol";
 import { PublicKey } from "@solana/web3.js";
 import { quoteGroupMarkets } from "@paritypilot/protocol/quotes";
+import { isQuoteableGroup } from "./refresh-policy.js";
 import type { GroupQuote, ObservedGroup } from "@paritypilot/domain";
 
 export type ChainReadResult = {
@@ -43,7 +44,7 @@ export async function readDevnetCatalog(config: NetworkConfig = loadNetworkConfi
       rows: pricedRows,
       groups: [...observations.values()],
       failedAddresses,
-      quotes: pricedRows.map(row => ({
+      quotes: pricedRows.filter(row => isQuoteableGroup(row.group, observedAtUnix)).map(row => ({
         groupAddress: row.group.groupAddress,
         quote: { ...quoteGroupMarkets(row.markets, row.group.observedAtUnix), observationSlot: row.group.slot },
       })),

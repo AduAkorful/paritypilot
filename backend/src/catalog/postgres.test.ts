@@ -27,7 +27,7 @@ test("review evidence survives restart, audits roll back atomically, and refresh
     assert.equal((await restarted.get(address))?.approvalStatus, "approved");
     const response = await call(restarted);
     assert.equal(response.status, 200);
-    assert.deepEqual((response.body as { review: unknown }).review, evidence);
+    assert.deepEqual((response.body as { review: unknown }).review, { ...evidence, expectedSettlement: null, settlementTimingSource: null });
     const record = (await restarted.get(address))!, audit = (await restarted.approvals(address))[0]!;
     await db.trackedBasketPlan.createMany({ data: [0, 1].map(() => ({ id: randomUUID(), wallet, requestId: randomUUID(), groupAddress: address, fingerprint: "fixture", budgetMicro: "1", legs: "[]" })) });
     await assert.rejects(store.saveWithApproval({ ...record, approvalStatus: "suspended" }, audit));

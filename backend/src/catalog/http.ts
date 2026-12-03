@@ -16,8 +16,9 @@ export async function routeCatalog(input: {
   nowUnix: number;
   refresh: () => Promise<void>;
   budgetMicro?: bigint;
+  strategy?: "yes" | "no" | "both";
   controlledGroupAddress?: string;
-  quoteAtBudget?: (record: CatalogRecord, budget: bigint, nowUnix: number) => GroupQuote | null;
+  quoteAtBudget?: (record: CatalogRecord, budget: bigint, nowUnix: number, strategy?: "yes" | "no") => GroupQuote | null;
 }): Promise<CatalogResponse> {
   const { method, path } = input;
   if (method === "GET" && path === "/health") {
@@ -34,15 +35,23 @@ export async function routeCatalog(input: {
   if (method === "GET" && path === "/catalog") {
     const candidates = (await input.service.list()).filter(isPublicRecord);
     const reviewed = await Promise.all(candidates.map(async record => ({ record, audit: await input.service.approvals(record.groupAddress) })));
-    const records = reviewed.filter(({ record, audit }) => audit.some(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence)).map(({ record }) => record);
+    const records = reviewed.flatMap(({ record, audit }) => {
+      const approval = [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence);
+      return approval ? [{ record, review: approval.reviewEvidence }] : [];
+    });
     const budget = input.budgetMicro ?? DEFAULT_BUDGET_MICRO;
-    const rankedRows = records.map(record => {
+    const rankedRows = records.map(({ record, review }) => {
       const integrityOk = record.approvalStatus === "approved" &&
         (input.service.currentDecision(record, input.nowUnix)?.integrityOk ?? false) &&
         (record.observation?.startUnix ?? Infinity) <= input.nowUnix;
       const estimate = storedQuote(record)?.budgetMicro === budget.toString() ? storedQuote(record) : integrityOk
         ? input.quoteAtBudget?.(record, budget, input.nowUnix) ?? null : null;
-      const quote = estimate?.budgetMicro === budget.toString() ? estimate : null;
+      const no = estimate?.budgetMicro === budget.toString() ? estimate : null;
+      const yes = integrityOk && input.strategy !== undefined && input.strategy !== "no" &&
+        review?.resolutionModel === "exactly_one_yes_all_no_on_cancellation"
+        ? input.quoteAtBudget?.(record, budget, input.nowUnix, "yes") ?? null : null;
+      const quote = input.strategy === "yes" ? yes :
+        yes?.eligible && (!no?.eligible || BigInt(yes.protectedSurplusMicro ?? "0") > BigInt(no.protectedSurplusMicro ?? "0")) ? yes : no;
       return { record, quote, integrityOk };
     });
     const rows = rankedRows.map(row => present(row.record, input.nowUnix, input.service, row.quote));
@@ -51,7 +60,8 @@ export async function routeCatalog(input: {
     const last = input.service.health.lastSuccessUnix;
     const age = last === null ? null : input.nowUnix - last;
     const body: ScannerCatalog = {
-      asOfUnix: input.nowUnix, requestedBudgetMicro: budget.toString(), lastSuccessfulRefreshUnix: last,
+      asOfUnix: input.nowUnix, requestedBudgetMicro: budget.toString(),
+      ...(input.strategy ? { requestedStrategy: input.strategy } : {}), lastSuccessfulRefreshUnix: last,
       connection: input.service.health.tradingSuspended || age === null || age < 0 ? "unavailable" :
         age > SCANNER_MAX_AGE_SECONDS ? "stale" : "current",
       controlledGroupAddress: input.controlledGroupAddress,
@@ -141,7 +151,7 @@ export async function routeCatalog(input: {
     const previous = storedQuote(record);
     const quote = previous?.budgetMicro === budget.toString() ? previous
       : input.quoteAtBudget?.(record, budget, input.nowUnix) ?? null;
-    const body: ScannerMarket = { ...present(record, input.nowUnix, input.service, quote), review };
+    const body: ScannerMarket = { ...present(record, input.nowUnix, input.service, quote), review, decisionVersion: record.decisionVersion };
     return { status: 200, body };
   }
   return { status: 404, body: { ok: false } };
@@ -189,11 +199,13 @@ function present(record: CatalogRecord, nowUnix: number, service: CatalogService
     slot: observation?.slot ?? null,
     lifecycle,
     legsFinalized: observation?.legs.map(leg => leg.resolved) ?? null,
+    ...(observation ? { legsWinningSides: observation.legs.map(leg => leg.winningSide ?? null) } : {}),
     winningLeg: lifecycle === "resolved" && (observation?.winningLeg === 0 || observation?.winningLeg === 1 || observation?.winningLeg === 2)
       ? observation.winningLeg : null,
     figuresAreLive: priceAge >= 0 && priceAge <= QUOTE_MAX_AGE_SECONDS && decision?.integrityOk === true && lifecycle === "active" && yesPrices !== null,
     simulated: false,
     budgetMicro: quote?.budgetMicro ?? null,
+    ...(quote?.strategy ? { strategy: quote.strategy } : {}),
     sizingCoverage: quote?.sizingCoverage ?? null,
     spendMicro: quote?.spendMicro ?? null,
     protectedPayoutMicro: quote?.protectedPayoutMicro ?? null,

@@ -43,3 +43,18 @@ test("small YES budgets match an exhaustive allocation oracle for monotonic inte
   assert.equal(r.coverage,"exhaustive_equal_quantity");assert.equal(BigInt(r.protectedSurplusMicro!),best,`budget ${budget}`);
  }
 });
+
+test("YES resume retains finalized spend and output and only requotes missing legs", () => {
+  const committed = [{ input: 5n, minimumOutput: 8n, expectedOutput: 8n, fee: 0n }];
+  const quoter: LegQuoter = (leg, input) => {
+    assert.notEqual(leg, 0);
+    return { ok: true, quote: { input, expectedOutput: input * 8n, minimumOutput: input * 8n, fee: 0n } };
+  };
+  const [quote] = compareBasketSizes(() => quoter, [10n], "yes", 100, 100, committed);
+  assert.equal(quote?.inputMicro, "7");
+  assert.equal(quote?.protectedPayoutMicro, "8");
+  assert.equal(quote?.protectedSurplusMicro, "1");
+  const [blocked] = compareBasketSizes(() => quoter, [10n], "yes", 100, 100,
+    [{ ...committed[0]!, expectedOutput: 4n, minimumOutput: 4n }]);
+  assert.ok(BigInt(blocked?.protectedSurplusMicro ?? "0") <= 0n);
+});

@@ -8,6 +8,7 @@ import {
 /** A quote snapshot. Amounts are integer micro-unit strings so they survive JSON. */
 export type GroupQuote = {
   budgetMicro: string;
+  strategy?: "yes" | "no";
   sizingCoverage?: "exhaustive" | "bounded" | null;
   quotedAtUnix: number;
   observationSlot?: string;

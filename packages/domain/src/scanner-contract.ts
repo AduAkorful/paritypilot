@@ -4,6 +4,7 @@ import type { Scenario, Strategy } from "./size-analysis.js";
 import type { SourceClassification } from "./types.js";
 
 export type ScannerRow = {
+  strategy?: "yes" | "no";
   groupAddress: string;
   name: string;
   authority: string;
@@ -22,6 +23,7 @@ export type ScannerRow = {
   observedAtUnix: number | null;
   slot: string | null;
   legsFinalized: boolean[] | null;
+  legsWinningSides?: Array<"yes" | "no" | null>;
   winningLeg: 0 | 1 | 2 | null;
   lifecycle: "active" | "pending_start" | "resolution_pending" | "resolved" | "cancelled" | "unavailable";
   figuresAreLive: boolean;
@@ -54,14 +56,18 @@ export type MarketReview = {
   deadlineUnix: number;
   outcomes: [{ legAddress: string; definition: string }, { legAddress: string; definition: string }, { legAddress: string; definition: string }];
   normalResolution: string;
+  resolutionModel?: "exactly_one_yes_all_no_on_cancellation";
   settlementEvidence: string;
   cancellationRules: string;
   rulesSource: string;
+  expectedSettlement?: string | null;
+  settlementTimingSource?: string | null;
 };
 
 export type ScannerCatalog = {
   asOfUnix: number;
   requestedBudgetMicro: string;
+  requestedStrategy?: "yes" | "no" | "both";
   connection: "current" | "stale" | "unavailable";
   lastSuccessfulRefreshUnix: number | null;
   controlledGroupAddress?: string;
@@ -72,6 +78,7 @@ export type ScannerCatalog = {
 };
 export type ScannerMarket = ScannerRow & {
   review: MarketReview;
+  decisionVersion?: number;
 };
 export type MarketHistoryWindow = "24h" | "7d" | "30d";
 export type ScannerHistory = {
@@ -85,6 +92,16 @@ export type ScannerHistory = {
   series: Array<MarketHistoryPoint & { breakBefore: boolean }>;
   summary: ReturnType<typeof summarizeMarketHistory>;
 };
+export type HistoricalClosePrices = {
+  groupAddress: string;
+  cutoffUnix: number;
+  price: {
+    observedAtUnix: number;
+    slot: string;
+    outcomeLabels: [string, string, string];
+    yesPrices: [number, number, number];
+  } | null;
+};
 export type ScannerSizing = {
   groupAddress: string;
   strategy: Strategy;
@@ -95,6 +112,7 @@ export type ScannerSizing = {
   scenarios: Scenario[];
   comparison?: { strategy: Strategy; scenarios: Scenario[] };
   bestTestedBudgetMicro: string | null;
+  largestPositiveTestedBudgetMicro?: string | null;
   executionEnabled: false;
   simulated: false;
   solFee: "unmeasured";

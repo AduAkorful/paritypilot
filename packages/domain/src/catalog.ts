@@ -38,6 +38,7 @@ export type ObservedLeg = {
   collateralMint: string;
   endUnix: number;
   resolved: boolean;
+  winningSide?: "yes" | "no" | null;
   label: string;
 };
 

@@ -28,8 +28,8 @@ async function fixture(){
 }
 test("size analysis uses actual fee-aware helper and requires fresh reviewed market",async()=>{
  const f=await fixture();await assert.rejects(f.service.analyze(f.address,[5000000n],100,"yes"),/approved/);assert.equal(f.calls(),0);
- await f.approve();const yes=await f.service.analyze(f.address,[5000000n,10000000n],100,"yes");assert.equal(yes.executionEnabled,false);assert.equal(yes.simulated,false);assert.equal(yes.scenarios.length,2);assert.equal(yes.scenarios[0]?.coverage,"bounded_equal_quantity");assert.ok(yes.scenarios[0]?.allocations?.every(l=>BigInt(l.minimumOutputMicro)<=BigInt(l.expectedOutputMicro)));
- const no=await f.service.analyze(f.address,[5000000n,10000000n],100,"no");assert.equal(no.scenarios.length,2);assert.ok(no.scenarios.every(s=>s.status==="estimate" && BigInt(s.inputMicro!)<=BigInt(s.budgetMicro)));
+ await f.approve();const yes=await f.service.analyze(f.address,[5000000n,10000000n],100,"yes");assert.equal(yes.executionEnabled,false);assert.equal(yes.simulated,false);assert.equal(yes.scenarios.length,3);assert.equal(yes.scenarios[0]?.coverage,"bounded_equal_quantity");assert.ok(yes.scenarios[0]?.allocations?.every(l=>BigInt(l.minimumOutputMicro)<=BigInt(l.expectedOutputMicro)));
+ const no=await f.service.analyze(f.address,[5000000n,10000000n],100,"no");assert.equal(no.scenarios.length,3);assert.ok(no.scenarios.every(s=>s.status==="estimate" && BigInt(s.inputMicro!)<=BigInt(s.budgetMicro)));assert.equal(no.scenarios[0]?.budgetMicro,"5000000");
  const stricter=await f.service.analyze(f.address,[5000000n],0,"yes");assert.ok(BigInt(stricter.scenarios[0]!.baseline!.protectedPayoutMicro)>=BigInt(yes.scenarios[0]!.baseline!.protectedPayoutMicro));
  f.advance(6);await assert.rejects(f.service.analyze(f.address,[5000000n],100,"yes"),/expired/);
 });
@@ -92,7 +92,7 @@ test("paired sizing uses one reviewed observation and keeps the primary response
   const paired = await f.service.analyze(f.address, [5_000_000n, 25_000_000n], 100, "no", true);
   assert.equal(f.calls(), 1);
   assert.equal(paired.slot, f.group.slot);
-  assert.deepEqual(paired.scenarios.map(s => [s.strategy, s.budgetMicro]), [["no", "5000000"], ["no", "25000000"]]);
+  assert.deepEqual(paired.scenarios.map(s => [s.strategy, s.budgetMicro]), [["no", "5000000"], ["no", "25000000"], ["no", "10000000"]]);
   assert.deepEqual(paired.comparison?.scenarios.map(s => [s.strategy, s.budgetMicro]), [["yes", "5000000"], ["yes", "25000000"]]);
   assert.equal(paired.executionEnabled, false);
   assert.equal((await f.service.analyze(f.address, [5_000_000n], 100, "no")).comparison, undefined);

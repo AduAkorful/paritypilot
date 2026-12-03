@@ -1,6 +1,6 @@
 import type { SourceClassification } from "./types.js";
 import type { ApprovalStatus } from "./catalog.js";
-type HistoricalQuote = { budgetMicro: string; protectedSurplusMicro: string | null; optimisticSurplusMicro: string | null; eligible: boolean; reason: string | null };
+type HistoricalQuote = { budgetMicro: string; spendMicro?: string | null; protectedSurplusMicro: string | null; optimisticSurplusMicro: string | null; eligible: boolean; reason: string | null };
 export type MarketHistoryPoint = {
   groupAddress: string; outcomeLabels: string[]; legAddresses: string[]; observedAtUnix: number; slot: string; fingerprint: string;
   source: SourceClassification; approvalStatus: ApprovalStatus; reviewed: boolean; reasons: string[];
@@ -18,7 +18,7 @@ export function validateHistoryPoint(p: MarketHistoryPoint): void {
   if ([quotes, yesQuotes].some(set => new Set(set.map(q => q.budgetMicro)).size !== set.length) ||
       [...quotes, ...yesQuotes].some(q => !/^\d+$/.test(q.budgetMicro) || BigInt(q.budgetMicro) <= 0n ||
       [q.protectedSurplusMicro, q.optimisticSurplusMicro].some(n => n !== null && !/^-?\d+$/.test(n)) ||
-      typeof q.eligible !== "boolean")) throw new Error("Invalid historical quote");
+      (q.spendMicro != null && !/^[1-9]\d*$/.test(q.spendMicro)) || typeof q.eligible !== "boolean")) throw new Error("Invalid historical quote");
 }
 export function priceDirection(prices: readonly number[] | null): "overround" | "underround" | "balanced" | "unavailable" {
   if (!prices || prices.length !== 3 || prices.some(n => !Number.isFinite(n) || n < 0 || n > 1)) return "unavailable";

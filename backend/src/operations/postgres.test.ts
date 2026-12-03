@@ -20,7 +20,7 @@ test("readiness reports honest disabled send gates and refuses stale catalog or 
  try{
   service.noteAttempt(now,false,null);
   const ops=new OperatorReadiness(db,service,network,{operator:true,wallet:true},open);
-  const ready=await ops.inspect();assert.equal(ready.readOnlyReady,true);assert.equal(ready.tradingReady,false);assert.equal(ready.claimsReady,false);assert.equal(ready.storage.migration,"0019_recovery_attempt_index");
+  const ready=await ops.inspect();assert.equal(ready.readOnlyReady,true);assert.equal(ready.tradingReady,false);assert.equal(ready.claimsReady,false);assert.equal(ready.storage.migration,"0033_custom_alert_budgets");
   service.noteAttempt(now-31,false,null);assert.equal((await ops.inspect()).readOnlyReady,false);
   service.noteAttempt(now,false,null);
   const wrong:typeof openReadClient=(config)=>{const c=openReadClient(config);c.connection.getGenesisHash=async()=>"mainnet";return c;};
