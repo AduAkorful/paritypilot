@@ -8,11 +8,12 @@ import { routeCatalog } from "./catalog/http.js";
 import { MAX_BUDGET_MICRO, type GroupQuote, type Strategy } from "@paritypilot/domain";
 import { historyWindow } from "./intelligence/history.js";
 import { OperatorAuth } from "./operator-auth/auth.js";
+import type { RealtimeHub } from "./realtime/hub.js";
 
 export function createCatalogHandler(options: {
   service: CatalogService;
   readiness?: () => Promise<{ ready: boolean; reason: string | null }>;
-  capabilities?: { manualTrade: boolean; claims: boolean; atomic: false };
+  capabilities?: { manualTrade: boolean; claims: boolean; atomic: boolean };
   publicPreview?: boolean;
   trustedLocalProxy?: boolean;
   controlledGroupAddress?: string;
@@ -22,11 +23,15 @@ export function createCatalogHandler(options: {
   auth: OperatorAuth | null;
   isOperator: (key: string) => boolean;
   refresh: () => Promise<void>;
-  intelligence?: { history: (group: string, window: "24h" | "7d" | "30d", maximum: number) => Promise<unknown>; report: (body: Record<string, unknown>) => Promise<unknown>; classify: (operator: string, body: Record<string, unknown>) => Promise<unknown> };
-  quoteAtBudget?: (record: CatalogRecord, budget: bigint, nowUnix: number) => GroupQuote | null;
+  intelligence?: { history: (group: string, window: "24h" | "7d" | "30d", maximum: number) => Promise<unknown>; lastRecordedPrices?: (group: string) => Promise<unknown>; report: (body: Record<string, unknown>) => Promise<unknown>; classify: (operator: string, body: Record<string, unknown>) => Promise<unknown> };
+  quoteAtBudget?: (record: CatalogRecord, budget: bigint, nowUnix: number, strategy?: "yes" | "no") => GroupQuote | null;
   sizeAnalysis?: (group: string, budgets: bigint[], slippageBps: number, strategy: Strategy, compare?: boolean) => Promise<unknown>;
   operations?: { inspect: () => Promise<unknown>; pruneExpired: () => Promise<unknown> };
   walletRoute?: (path: string, body: unknown, bytes: Uint8Array, headers: IncomingMessage["headers"]) => Promise<{ status: number; body: unknown }>;
+  realtime?: RealtimeHub;
+  authorizeWalletStream?: (wallet: string, token: string) => Promise<boolean>;
+  liveHealth?: () => unknown;
+  watchWallet?: (wallet: string, onChange: () => void) => (() => void) | undefined;
 }) {
   const publicCostRate = new Map<string, { count: number; until: number }>();
   const walletRate = new Map<string, { count: number; until: number }>();
@@ -60,10 +65,42 @@ export function createCatalogHandler(options: {
         }
         publicCostRate.set(clientIp, entry);
       }
-      response.setHeader("access-control-allow-headers", "content-type, x-operator-pubkey, x-operator-challenge, x-operator-signature, x-wallet-public-key, x-wallet-challenge, x-wallet-signature");
+      response.setHeader("access-control-allow-headers", "content-type, x-operator-pubkey, x-operator-challenge, x-operator-signature, x-wallet-public-key, x-wallet-challenge, x-wallet-signature, x-wallet-read-session, x-paritypilot-browser");
       response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
       if (method === "OPTIONS") { response.writeHead(204); response.end(); return; }
       if (method === "GET" && url.pathname === "/live") { send(200, { live: true }); return; }
+      if (method === "GET" && url.pathname === "/realtime-health") { send(200, options.liveHealth?.() ?? { configured: false, fallbackMode: true }); return; }
+      if (method === "GET" && url.pathname === "/events/markets") {
+        if (url.search || !options.realtime) { send(503, { error: "Live market updates are unavailable." }); return; }
+        options.realtime.attachMarket(response); return;
+      }
+      if (method === "GET" && url.pathname === "/events/wallet") {
+        const wallet = request.headers["x-wallet-public-key"], token = request.headers["x-wallet-read-session"];
+        if (url.search || !options.realtime || typeof wallet !== "string" || typeof token !== "string" ||
+            !/^[A-Za-z0-9_-]{43}$/.test(token) || !options.authorizeWalletStream || !await options.authorizeWalletStream(wallet, token)) {
+          send(401, { error: "A current wallet read session is required." }); return;
+        }
+        let key: PublicKey;
+        try { key = new PublicKey(wallet); if (key.toBase58() !== wallet || !PublicKey.isOnCurve(key.toBytes())) throw Error(); }
+        catch { send(400, { error: "A canonical wallet address is required." }); return; }
+        options.realtime.attachWallet(key.toBase58(), response);
+        const stopWalletWatch = options.watchWallet?.(key.toBase58(), () => options.realtime?.walletChanged(key.toBase58(), Math.floor(Date.now() / 1000)));
+        if (stopWalletWatch) response.once("close", stopWalletWatch);
+        let checkingSession = false;
+        const sessionCheck = setInterval(async () => {
+          if (checkingSession || response.destroyed) return;
+          checkingSession = true;
+          try {
+            if (!await options.authorizeWalletStream!(key.toBase58(), token)) {
+              response.write("event: auth_expired\ndata: {}\n\n");
+              response.end();
+            }
+          } catch { response.end(); }
+          finally { checkingSession = false; }
+        }, 30_000).unref();
+        response.once("close", () => clearInterval(sessionCheck));
+        return;
+      }
       if (method === "GET" && url.pathname === "/ready") {
         const readiness = await options.readiness?.() ?? { ready: false, reason: "readiness_unconfigured" };
         send(readiness.ready ? 200 : 503, readiness);
@@ -121,7 +158,7 @@ export function createCatalogHandler(options: {
       }
       if (method === "POST" && url.search) { send(400, { ok: false, error: "Query strings are not allowed on signed requests." }); return; }
       if (["/wallet/challenge", "/wallet/portfolio", "/wallet/baskets/challenge", "/wallet/baskets", "/wallet/settlement/challenge", "/wallet/settlement", "/wallet/claims/challenge", "/wallet/claims", "/wallet/notifications/challenge", "/wallet/notifications", "/wallet/alert-settings/challenge", "/wallet/alert-settings"].includes(url.pathname)) {
-        if (method !== "POST") { send(405, { error: "Wallet requests require signed POST requests." }); return; }
+        if (method !== "POST") { send(405, { error: "Wallet requests require POST." }); return; }
         if (!options.walletRoute) { send(503, { error: "Wallet portfolio is unavailable." }); return; }
         const now = Date.now(), ip = clientIp;
         for (const [key, bucket] of walletRate) if (bucket.until <= now) walletRate.delete(key);
@@ -167,6 +204,12 @@ export function createCatalogHandler(options: {
         const window = historyWindow(url.searchParams.get("window") ?? undefined), maximum = Number(url.searchParams.get("points") ?? 360);
         send(200, await options.intelligence.history(decodeURIComponent(history[1]!), window, maximum)); return;
       }
+      const lastPrices = url.pathname.match(/^\/catalog\/([^/]+)\/last-recorded-prices$/);
+      if (method === "GET" && lastPrices) {
+        if (!options.intelligence?.lastRecordedPrices) { send(503, { error: "Market history unavailable." }); return; }
+        if (url.search) { send(400, { error: "This historical price request does not accept query parameters." }); return; }
+        send(200, await options.intelligence.lastRecordedPrices(decodeURIComponent(lastPrices[1]!))); return;
+      }
       let operator: string | null = null;
       if (method === "POST") {
         if (!options.auth) { send(503, { ok: false, error: "Operator authorization is unavailable." }); return; }
@@ -187,18 +230,24 @@ export function createCatalogHandler(options: {
         send(200, result); return;
       }
       let budgetMicro: bigint | undefined;
+      let catalogStrategy: "yes" | "no" | "both" | undefined;
       if (method === "GET" && /^\/catalog(?:\/[^/]+)?$/.test(url.pathname) && url.search) {
         const budgets = url.searchParams.getAll("budget");
-        if ([...url.searchParams.keys()].some(key => key !== "budget") || budgets.length !== 1 ||
-            !/^[1-9][0-9]{0,8}$/.test(budgets[0]!) || BigInt(budgets[0]!) < 3n || BigInt(budgets[0]!) > MAX_BUDGET_MICRO) {
-          send(400, { error: "Choose one budget between 3 micro-mUSDC and 100 mUSDC." });
+        const strategies = url.searchParams.getAll("strategy");
+        const side = strategies[0];
+        if ([...url.searchParams.keys()].some(key => key !== "budget" && !(key === "strategy" && url.pathname === "/catalog")) ||
+            strategies.length > 1 || (side !== undefined && side !== "yes" && side !== "no" && side !== "both") ||
+            budgets.length !== 1 || !/^[1-9][0-9]{0,8}$/.test(budgets[0]!) ||
+            BigInt(budgets[0]!) < 3n || BigInt(budgets[0]!) > MAX_BUDGET_MICRO) {
+          send(400, { error: "Choose one valid basket budget and strategy." });
           return;
         }
+        catalogStrategy = side;
         budgetMicro = BigInt(budgets[0]!);
       }
       const result = await routeCatalog({ method, path: url.pathname, body, operator, cluster: options.cluster, service: options.service,
         isOperator: options.isOperator, nowUnix: Math.floor(Date.now() / 1000), refresh: options.refresh,
-        budgetMicro, controlledGroupAddress: options.controlledGroupAddress, quoteAtBudget: options.quoteAtBudget,
+        budgetMicro, strategy: catalogStrategy, controlledGroupAddress: options.controlledGroupAddress, quoteAtBudget: options.quoteAtBudget,
       });
       send(result.status, result.body);
     } catch (error) {

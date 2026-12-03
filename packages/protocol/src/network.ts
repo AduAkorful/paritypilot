@@ -16,6 +16,7 @@ export class DevnetSendRefused extends Error {
 export type NetworkConfig = {
   cluster: string;
   rpcUrl: string;
+  wsUrl?: string;
   programId: string;
   collateralMint: string;
   genesisHash?: string;
@@ -37,13 +38,26 @@ export function assertDevnetSendAllowed(config: NetworkConfig): void {
 }
 
 export function loadNetworkConfig(env: NodeJS.ProcessEnv = process.env): NetworkConfig {
+  const rpcUrl = env.SOLANA_RPC_URL ?? "";
+  const wsUrl = env.SOLANA_WS_URL ?? heliusWebSocketEndpoint(rpcUrl);
   return {
     cluster: env.SOLANA_CLUSTER ?? "",
-    rpcUrl: env.SOLANA_RPC_URL ?? "",
+    rpcUrl,
+    wsUrl,
     programId: env.PREDICT_PROGRAM_ID ?? "",
     collateralMint: env.PREDICT_COLLATERAL_MINT ?? "",
     genesisHash: env.SOLANA_GENESIS_HASH,
   };
+}
+
+/** Helius serves HTTP and WebSocket RPC at the same path and API key; allow an explicit WS URL to override. */
+function heliusWebSocketEndpoint(rpcUrl: string): string {
+  try {
+    const endpoint = new URL(rpcUrl);
+    if (endpoint.protocol !== "https:" || !endpoint.hostname.endsWith(".helius-rpc.com")) return "";
+    endpoint.protocol = "wss:";
+    return endpoint.toString();
+  } catch { return ""; }
 }
 
 export function loadPublicNetworkConfig(env: NodeJS.ProcessEnv = process.env): NetworkConfig {

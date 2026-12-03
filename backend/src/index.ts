@@ -1,6 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 import { TrackedMarketAlerts } from "./notifications/alerts.js";
 import { AlertPreferences, alertPreferenceRoutes } from "./notifications/preferences.js";
+import { PushDelivery } from "./notifications/push-delivery.js";
 import { ScannerQuotes } from "./catalog/scanner-quotes.js";
 import { SizeAnalysisService } from "./catalog/size-analysis.js";
 import { MarketIntelligence } from "./intelligence/history.js";
@@ -11,6 +12,7 @@ import { assertDevnetSendAllowed, DEVNET_MUSDC_MINT, PREDICT_PROGRAM_ID, loadNet
 import { isOperator, operatorAllowlist } from "./operators.js";
 import { OperatorAuth, PrismaChallengeStore, validAudience } from "./operator-auth/auth.js";
 import { readDevnetCatalog } from "./catalog/chain.js";
+import { approvedRefreshTargets } from "./catalog/refresh-policy.js";
 import { PrismaCatalogStore } from "./catalog/prisma-store.js";
 import { CatalogRequestError, CatalogService } from "./catalog/service.js";
 import { MemoryCatalogStore } from "./catalog/store.js";
@@ -35,6 +37,9 @@ import { WalletNotifications } from "./notifications/service.js";
 import { notificationRoutes } from "./notifications/http.js";
 import { catalogReadiness, OperatorReadiness } from "./operations/service.js";
 import { createCatalogHandler } from "./server.js";
+import { RealtimeHub } from "./realtime/hub.js";
+import { HeliusAccountWatch } from "./realtime/helius.js";
+import { bodyDigest } from "./operator-auth/auth.js";
 
 const network = loadNetworkConfig();
 const port = Number(process.env.PORT ?? 4000);
@@ -46,11 +51,18 @@ const auth = db && process.env.DATABASE_URL && validAudience(audience) && operat
   ? new OperatorAuth(new PrismaChallengeStore(db), audience, (key) => isOperator(key))
   : null;
 
-const sizing = new SizeAnalysisService(service, network);
 const scannerQuotes = new ScannerQuotes();
+const sizing = new SizeAnalysisService(service, network, async address => {
+  const row = scannerQuotes.snapshot(address);
+  if (!row) throw new Error("Market snapshot is refreshing. Retry shortly.");
+  return row;
+});
 const intelligence = db ? new MarketIntelligence(db, service, network) : null;
-const alerts = db ? new TrackedMarketAlerts(db,service) : null;
+const alerts = db ? new TrackedMarketAlerts(db,service,(record,budget,nowUnix,strategy)=>scannerQuotes.quote(record,budget,nowUnix,strategy)) : null;
+const pushDelivery = db ? new PushDelivery(db) : null;
 const analytics = db && intelligence ? new IntelligenceAnalytics(db, service, network, intelligence) : null;
+const realtime = new RealtimeHub();
+const accountWatch = network.wsUrl ? new HeliusAccountWatch(network) : null;
 
 const secondaryInFlight = new Map<string, Promise<unknown>>();
 const scheduledTasks: NodeJS.Timeout[] = [];
@@ -65,6 +77,7 @@ function queueSecondary(name: string, task: () => Promise<unknown>) {
 
 let discoveredAt = 0;
 let refreshInFlight: Promise<void> | null = null;
+let streamRefreshRequested = false;
 async function refresh(): Promise<void> {
   if (stopping) return;
   if (refreshInFlight) return refreshInFlight;
@@ -77,10 +90,7 @@ async function performRefresh(): Promise<void> {
     const started = Math.floor(Date.now() / 1000);
     const discovery = started - discoveredAt >= 60;
     if (discovery) discoveredAt = started;
-    const approved = discovery ? undefined : (await service.list()).filter(record =>
-      record.approvalStatus === "approved" && record.startUnix <= started && record.endUnix > started &&
-      record.observation?.resolved === false
-    ).map(record => record.groupAddress);
+    const approved = discovery ? undefined : approvedRefreshTargets(await service.list(), started);
     if (approved?.length === 0 && service.health.tradingSuspended) return;
     const result = await readDevnetCatalog(network, approved);
     const publishedAt = Math.floor(Date.now() / 1000);
@@ -92,8 +102,17 @@ async function performRefresh(): Promise<void> {
 
     await scannerQuotes.publish(service, result, publishedAt, discovery);
     service.noteAttempt(Math.floor(Date.now() / 1000), false, null);
+    if (streamRefreshRequested) { realtime.marketChanged(publishedAt); streamRefreshRequested = false; }
+    if (accountWatch) {
+      const records = await service.list();
+      const targets = approvedRefreshTargets(records, publishedAt);
+      const addresses = records.filter(record => targets.includes(record.groupAddress) && record.observation)
+        .flatMap(record => [record.groupAddress, ...record.observation!.legs.map(leg => leg.address)]);
+      await accountWatch.sync(addresses);
+    }
     if (intelligence) queueSecondary("history", () => intelligence.capture(result.groups.map(group => group.observedAtUnix), result.rows));
     if (alerts) queueSecondary("alerts", () => alerts.run(Math.floor(Date.now() / 1000)));
+    if (pushDelivery) queueSecondary("push", () => pushDelivery.run());
   } catch {
     scannerQuotes.replace([]);
     service.noteAttempt(Math.floor(Date.now() / 1000), true, "catalog_persistence_failed");
@@ -107,6 +126,17 @@ const hostedExecution = process.env.HOSTED_DEVNET_EXECUTION === "1";
 const localExecution = localGap !== undefined || localClaims;
 const publicPreview = process.env.PUBLIC_READ_ONLY_PREVIEW === "1";
 const frontendOrigin = process.env.FRONTEND_ORIGIN;
+const allowsHostedOrigin = (value: string | undefined): value is string => {
+  if (!value || !validAudience(value)) return false;
+  if (value.startsWith("https://")) return true;
+  try {
+    const url = new URL(value);
+    return process.env.TRUST_LOCAL_PROXY === "1" && url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+};
 if (publicPreview && (hostedExecution || localExecution || !db || process.env.CATALOG_REFRESH !== "1" ||
     !frontendOrigin || !frontendOrigin.startsWith("https://") || !validAudience(frontendOrigin))) {
   throw new Error("Public preview requires HTTPS frontend origin, Postgres, catalog refresh, and disabled senders.");
@@ -118,11 +148,6 @@ if (localExecution) {
     throw new Error("Local execution requires loopback Postgres and a valid manual gap bound if configured.");
   }
 }
-const hostedModes = {
-  buy: process.env.HOSTED_DEVNET_BUYS === "1",
-  reduce: process.env.HOSTED_DEVNET_RECOVERY === "1",
-  claim: process.env.HOSTED_DEVNET_CLAIMS === "1",
-};
 const controlledGroup = process.env.HOSTED_DEVNET_GROUP || undefined;
 if ((publicPreview || hostedExecution) && controlledGroup && new PublicKey(controlledGroup).toBase58() !== controlledGroup) {
   throw new Error("The current controlled market must use a canonical address.");
@@ -131,26 +156,25 @@ let hostedPolicy: HostedPolicy | undefined;
 if (hostedExecution) {
   const group = controlledGroup;
   if (!db || localExecution || process.env.CATALOG_REFRESH !== "1" ||
-      !frontendOrigin?.startsWith("https://") || !validAudience(frontendOrigin) ||
-      !walletAudience.startsWith("https://") || !validAudience(walletAudience) ||
+      !allowsHostedOrigin(frontendOrigin) || !allowsHostedOrigin(walletAudience) ||
       !group) {
-    throw new Error("Hosted Devnet execution requires HTTPS origins, a single market, Postgres and catalog refresh.");
+    throw new Error("Hosted Devnet execution requires HTTPS origins (or trusted HTTP loopback), a single market, Postgres and catalog refresh.");
   }
   assertDevnetSendAllowed({ ...network, genesisHash: await openReadClient(network, 5_000).connection.getGenesisHash() });
-  hostedPolicy = new HostedPolicy(db, service, group, hostedModes);
+  hostedPolicy = new HostedPolicy(db, service, group);
 }
 const publicRoutes = publicPreview || hostedExecution;
 const portfolio = db ? new WalletPortfolioService(db, network) : null;
 const walletAuthConfigured = validAudience(walletAudience) && network.cluster === "devnet" &&
   network.programId === PREDICT_PROGRAM_ID && network.collateralMint === DEVNET_MUSDC_MINT;
 const settlementService = db && walletAuthConfigured
-  ? new WalletSettlementService(db, network, undefined, undefined, localClaims || !!hostedPolicy && hostedModes.claim) : null;
+  ? new WalletSettlementService(db, network, undefined, undefined, localClaims || !!hostedPolicy) : null;
 const walletRoute = db && portfolio && settlementService
   ? (() => {
     const directory = new WalletMarketDirectory(db, service, network);
     const exits = new WalletExitEstimates(db, network);
     const lpDirectory = publicRoutes ? null : new WalletLpDirectory(service, network);
-    const positions = new WalletPositionOverview(db, directory, network);
+    const positions = new WalletPositionOverview(db, directory, network, service);
     const walletUsage = new Map<string, { count: number; reset: number }>();
     const limitVerifiedWallet = publicRoutes ? (wallet: string) => {
       const now = Date.now();
@@ -162,15 +186,15 @@ const walletRoute = db && portfolio && settlementService
       entry.count++;
       walletUsage.set(wallet, entry);
     } : undefined;
-    const portfolioRoutes = walletRoutes(new WalletReadAuth(db, walletAudience, undefined, "portfolio", limitVerifiedWallet), (wallet, market, mode) => portfolio.readBatch(wallet, market, mode), {
-      discover: (wallet, cursor) => directory.discover(wallet, cursor),
+    const portfolioRoutes = walletRoutes(new WalletReadAuth(db, walletAudience, undefined, "portfolio", limitVerifiedWallet), (wallet, market, mode, scope) => portfolio.readBatch(wallet, market, mode, scope), {
+      discover: (wallet, cursor, scope) => directory.discover(wallet, cursor, undefined, scope),
       exit: (wallet, market, mint) => exits.read(wallet, market, mint),
       ...(lpDirectory ? {
         lp: (wallet: string, market: string) => readLpPosition(openReadClient(network).client, network, new PublicKey(wallet), new PublicKey(market)),
         lpDiscover: (wallet: string, cursor?: string) => lpDirectory.discover(wallet, cursor),
       } : {}),
-      positions: (wallet, marketCursor, basketCursor) => positions.read(wallet, marketCursor, basketCursor),
-      activity: (wallet, cursor) => readWalletActivity(db, network.collateralMint, wallet, cursor),
+      positions: (wallet, marketCursor, basketCursor, scope) => positions.read(wallet, marketCursor, basketCursor, scope),
+      activity: (wallet, cursor, scope) => readWalletActivity(db, network.collateralMint, wallet, cursor, scope),
     });
     const alertSettings = alertPreferenceRoutes(new WalletReadAuth(db, walletAudience, undefined, "alert-settings", limitVerifiedWallet),new AlertPreferences(db));
     const notifications = notificationRoutes(new WalletReadAuth(db, walletAudience, undefined, "notifications", limitVerifiedWallet), new WalletNotifications(db));
@@ -179,13 +203,26 @@ const walletRoute = db && portfolio && settlementService
       : localGap === undefined ? undefined : new LocalManualSend(tracking, network, BigInt(localGap));
     const trackingRoutes = basketRoutes(new WalletReadAuth(db, walletAudience, undefined, "baskets", limitVerifiedWallet), tracking, localSend);
     const settlement = settlementRoutes(new WalletReadAuth(db, walletAudience, undefined, "settlement", limitVerifiedWallet), settlementService);
-    const claims = claimRoutes(new WalletReadAuth(db, walletAudience, undefined, "claims", limitVerifiedWallet), new LocalClaims(db, network, localClaims || !!hostedPolicy && hostedModes.claim, hostedPolicy));
-    return (path: string, body: unknown, bytes: Uint8Array, headers: import("node:http").IncomingHttpHeaders) => path.startsWith("/wallet/claims")
-      ? claims(path, body, bytes, headers)
-      : path.startsWith("/wallet/alert-settings") ? alertSettings(path, body, bytes, headers) : path.startsWith("/wallet/notifications") ? notifications(path, body, bytes, headers) : path.startsWith("/wallet/settlement") ? settlement(path, body, bytes, headers) : path.startsWith("/wallet/baskets") ? trackingRoutes(path, body, bytes, headers) : portfolioRoutes(path, body, bytes, headers);
+    const claims = claimRoutes(new WalletReadAuth(db, walletAudience, undefined, "claims", limitVerifiedWallet), new LocalClaims(db, network, localClaims || !!hostedPolicy, hostedPolicy));
+    return async (path: string, body: unknown, bytes: Uint8Array, headers: import("node:http").IncomingHttpHeaders) => {
+      const result = path.startsWith("/wallet/claims") ? await claims(path, body, bytes, headers)
+        : path.startsWith("/wallet/alert-settings") ? await alertSettings(path, body, bytes, headers)
+        : path.startsWith("/wallet/notifications") ? await notifications(path, body, bytes, headers)
+        : path.startsWith("/wallet/settlement") ? await settlement(path, body, bytes, headers)
+        : path.startsWith("/wallet/baskets") ? await trackingRoutes(path, body, bytes, headers)
+        : await portfolioRoutes(path, body, bytes, headers);
+      const action = body && typeof body === "object" && !Array.isArray(body) && "action" in body ? String(body.action) : "";
+      if (result.status >= 200 && result.status < 300 && ["submit_devnet_leg", "submit_atomic_basket", "reconcile", "stop"].includes(action) && typeof headers["x-wallet-public-key"] === "string") {
+        realtime.walletChanged(headers["x-wallet-public-key"], Math.floor(Date.now() / 1000));
+      }
+      if (result.status >= 200 && result.status < 300 && ["submit", "reconcile"].includes(action) && path.startsWith("/wallet/claims") && typeof headers["x-wallet-public-key"] === "string") {
+        realtime.walletChanged(headers["x-wallet-public-key"], Math.floor(Date.now() / 1000));
+      }
+      return result;
+    };
   })() : undefined;
 const operations = db ? new OperatorReadiness(db, service, network, { operator: auth !== null, wallet: walletRoute !== undefined }) : undefined;
-const server = createServer(createCatalogHandler({ service, publicPreview: publicRoutes, frontendOrigin, controlledGroupAddress: publicRoutes ? controlledGroup : undefined, trustedLocalProxy: publicRoutes && process.env.TRUST_LOCAL_PROXY === "1", marketAvailability: hostedPolicy && (group => hostedPolicy!.availability(group)), readiness: () => catalogReadiness(db, service, Math.floor(Date.now() / 1000)), capabilities: { manualTrade: walletRoute !== undefined && (localGap !== undefined || !!hostedPolicy && hostedModes.buy), claims: walletRoute !== undefined && (localClaims || !!hostedPolicy && hostedModes.claim), atomic: false }, cluster: network.cluster, auth, isOperator, refresh, walletRoute, operations, quoteAtBudget: (record, budget, now) => scannerQuotes.quote(record, budget, now), sizeAnalysis: (group,budgets,slippage,strategy,compare) => sizing.analyze(group,budgets,slippage,strategy,compare), intelligence: intelligence && analytics ? { history: (group, window, maximum) => intelligence.history(group, window, maximum), report: body => analytics.report(body), classify: (operator, body) => analytics.classify(operator, body) } : undefined })).listen(port, localExecution || publicRoutes ? "127.0.0.1" : undefined, () => {
+const server = createServer(createCatalogHandler({ service, publicPreview: publicRoutes, frontendOrigin, controlledGroupAddress: publicRoutes ? controlledGroup : undefined, trustedLocalProxy: publicRoutes && process.env.TRUST_LOCAL_PROXY === "1", marketAvailability: hostedPolicy && (group => hostedPolicy!.availability(group)), readiness: () => catalogReadiness(db, service, Math.floor(Date.now() / 1000)), capabilities: { manualTrade: walletRoute !== undefined && (localGap !== undefined || !!hostedPolicy), claims: walletRoute !== undefined && (localClaims || !!hostedPolicy), atomic: !!hostedPolicy }, cluster: network.cluster, auth, isOperator, refresh, walletRoute, realtime, authorizeWalletStream: async (wallet, token) => !!db && !!await db.walletReadSession.findFirst({ where: { tokenHash: bodyDigest(Buffer.from(token)), wallet, audience: walletAudience, expiresAt: { gt: new Date() } }, select: { tokenHash: true } }), watchWallet: accountWatch ? (wallet, onChange) => accountWatch.watchWallet(wallet, onChange) : undefined, liveHealth: () => ({ helius: accountWatch?.health() ?? { configured: false, connected: false, subscriptionCount: 0, lastNotificationUnix: null, reconnects: 0, fallbackMode: true }, clients: realtime.counts() }), operations, quoteAtBudget: (record, budget, now, strategy) => scannerQuotes.quote(record, budget, now, strategy), sizeAnalysis: (group,budgets,slippage,strategy,compare) => sizing.analyze(group,budgets,slippage,strategy,compare), intelligence: intelligence && analytics ? { history: (group, window, maximum) => intelligence.history(group, window, maximum), report: body => analytics.report(body), classify: (operator, body) => analytics.classify(operator, body) } : undefined })).listen(port, localExecution || publicRoutes ? "127.0.0.1" : undefined, () => {
   process.stdout.write(`paritypilot-backend listening on ${port} (${service.health.store}, operator auth ${auth ? "configured" : "disabled"})\n`);
 });
 
@@ -193,6 +230,7 @@ if (process.env.CATALOG_REFRESH === "1") {
   // Keep market quotes inside their five-second freshness window for the scanner.
   scheduledTasks.push(setInterval(() => { void refresh(); }, 5_000));
   void refresh();
+  accountWatch?.start(() => { streamRefreshRequested = true; void refresh(); });
 }
 
 if (publicRoutes && operations) {
@@ -217,7 +255,7 @@ async function stop() {
     process.exit(1);
   }, 25_000).unref();
   const closed = new Promise<void>(resolve => server.close(() => resolve()));
-  await Promise.allSettled([closed, refreshInFlight, ...secondaryInFlight.values()]);
+  await Promise.allSettled([closed, refreshInFlight, accountWatch?.stop(), ...secondaryInFlight.values()]);
   try { await db?.$disconnect(); }
   finally { clearTimeout(deadline); }
 }
