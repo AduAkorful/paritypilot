@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test --test-concurrency=1 src/operators.test.ts src/catalog/*.test.ts src/execution/*.test.ts src/operator-auth/*.test.ts src/portfolio/*.test.ts src/wallet-auth/*.test.ts src/settlement/*.test.ts src/notifications/*.test.ts src/operations/*.test.ts src/intelligence/*.test.ts src/partner/*.test.ts",
+    "test": "tsx --test --test-concurrency=1 test/operators.test.ts test/catalog/*.test.ts test/execution/*.test.ts test/operator-auth/*.test.ts test/portfolio/*.test.ts test/wallet-auth/*.test.ts test/settlement/*.test.ts test/notifications/*.test.ts test/operations/*.test.ts test/intelligence/*.test.ts test/partner/*.test.ts",
     "build": "DATABASE_URL=${DATABASE_URL:-postgresql://parity:parity@localhost:5432/paritypilot} prisma generate && tsc --noEmit",
     "prisma:generate": "prisma generate",
     "replay:quotes": "tsx src/intelligence/replay.ts",

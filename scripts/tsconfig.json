@@ -1,4 +1,21 @@
 {
-  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "strict": true, "skipLibCheck": true, "noEmit": true, "types": ["node"] },
-  "include": ["protocol-proof.ts", "manual-first-leg.ts", "quote-validation.ts", "quote-state-validation.ts", "proof/**/*.ts"]
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "protocol-proof.ts",
+    "manual-first-leg.ts",
+    "quote-validation.ts",
+    "quote-state-validation.ts",
+    "proof/**/*.ts",
+    "test/**/*.ts"
+  ]
 }

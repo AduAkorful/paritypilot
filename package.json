@@ -17,7 +17,7 @@
     "catalog:frontend": "NEXT_PUBLIC_BACKEND_URL=http://localhost:4191 pnpm --filter frontend exec next dev --webpack -p 3191",
     "receipt": "node --env-file=.env.catalog --import tsx scripts/reconcile-wallet.ts",
     "typecheck:proof": "tsc -p scripts/tsconfig.json",
-    "test:proof": "tsx --test scripts/proof/*.test.ts",
+    "test:proof": "tsx --test scripts/test/proof/*.test.ts",
     "proof:check": "node --env-file=.env.catalog --import tsx scripts/protocol-proof.ts --check"
   },
   "dependencies": {
