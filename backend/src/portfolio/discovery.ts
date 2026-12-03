@@ -7,7 +7,7 @@ export const PORTFOLIO_RPC_TIMEOUT_MS = 5_000;
 const chain = { open: (network: NetworkConfig) => openReadClient(network, PORTFOLIO_RPC_TIMEOUT_MS), inventory: readWalletTokenInventory };
 export class WalletMarketDirectory {
   constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly reads = chain) {}
-  async discover(wallet: string, cursor = "", pageSize = 50): Promise<WalletMarketDiscovery> {
+  async discover(wallet: string, cursor = "", pageSize = 50, browserScope?: string): Promise<WalletMarketDiscovery> {
     const { client } = this.reads.open(this.network);
     const records = await this.catalog.list();
     const index = new Map<string, { market: string; group: string; legIndex: number; label: string; groupName: string; approvalStatus: ApprovalStatus; yesMint: string; noMint: string }>();
@@ -20,10 +20,10 @@ export class WalletMarketDirectory {
       SELECT market, array_agg(DISTINCT source) AS sources FROM (
         SELECT "market" AS market, 'recorded_activity' AS source FROM "WalletReceipt" WHERE "wallet" = ${wallet}
         UNION ALL
-        SELECT "market", 'tracked_claim' AS source FROM "TrackedClaimAttempt" WHERE "wallet" = ${wallet}
+        SELECT "market", 'tracked_claim' AS source FROM "TrackedClaimAttempt" WHERE "wallet" = ${wallet} AND (${browserScope === undefined} OR "browserScope" = ${browserScope ?? null})
         UNION ALL
         SELECT leg->>'market' AS market, 'tracked_basket' AS source FROM "TrackedBasketPlan" p
-        CROSS JOIN LATERAL jsonb_array_elements(p."legs"::jsonb) leg WHERE p."wallet" = ${wallet}
+        CROSS JOIN LATERAL jsonb_array_elements(p."legs"::jsonb) leg WHERE p."wallet" = ${wallet} AND (${browserScope === undefined} OR p."browserScope" = ${browserScope ?? null})
       ) owned WHERE market COLLATE "C" > ${cursor} COLLATE "C" GROUP BY market ORDER BY market COLLATE "C" LIMIT ${pageSize + 1}`;
     const markets = new Map(tracked.map(row => [row.market, { market: row.market, sources: [...row.sources] }]));
     let inventory: Awaited<ReturnType<typeof readWalletTokenInventory>> | null = null;

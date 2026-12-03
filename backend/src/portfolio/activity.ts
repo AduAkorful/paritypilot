@@ -43,7 +43,7 @@ function collapse(key: TransactionKey, receipts: WalletReceipt[]): WalletActivit
   };
 }
 
-export async function readWalletActivity(db: PrismaClient, collateralMint: string, wallet: string, encoded?: string): Promise<WalletActivity> {
+export async function readWalletActivity(db: PrismaClient, collateralMint: string, wallet: string, encoded?: string, browserScope?: string): Promise<WalletActivity> {
   const cursor = readCursor(encoded, wallet);
   return db.$transaction(async tx => {
     const keys = await tx.$queryRaw<TransactionKey[]>`
@@ -65,8 +65,8 @@ export async function readWalletActivity(db: PrismaClient, collateralMint: strin
       grouped.set(receipt.signature, group);
     }
     const [trades, claims] = await Promise.all([
-      tx.trackedExecutionAttempt.findMany({ where: { wallet, state: { in: OPEN_ATTEMPT_STATES } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1 }),
-      tx.trackedClaimAttempt.findMany({ where: { wallet, state: { in: OPEN_ATTEMPT_STATES } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1 }),
+      tx.trackedExecutionAttempt.findMany({ where: { wallet, ...(browserScope ? { plan: { browserScope } } : {}), state: { in: OPEN_ATTEMPT_STATES } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1 }),
+      tx.trackedClaimAttempt.findMany({ where: { wallet, browserScope, state: { in: OPEN_ATTEMPT_STATES } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: PAGE_SIZE + 1 }),
     ]);
     return {
       wallet, entries: page.map(key => collapse(key, grouped.get(key.signature)!)),

@@ -9,6 +9,7 @@ import {
 import { assertDevnetSendAllowed, openReadClient, readSettlementMonitoringSnapshot, readWalletOutcomeBalances, type NetworkConfig } from "@paritypilot/protocol";
 import { PORTFOLIO_RPC_TIMEOUT_MS, type WalletMarketDirectory } from "./discovery.js";
 import { PortfolioLedger } from "./service.js";
+import type { CatalogService } from "../catalog/service.js";
 
 const MARKET_PAGE = 8;
 const BASKET_PAGE = 25;
@@ -23,10 +24,11 @@ function attributedLots(ledger: Ledger, mint: string): NonNullable<PortfolioHold
   const buckets = new Map<string | null, { quantity: bigint; cost: bigint | null }>();
   for (const lot of ledger.lots) {
     if (lot.mint !== mint) continue;
-    const value = buckets.get(lot.basketId ?? null) ?? { quantity: 0n, cost: 0n };
+    const id = lot.basketId ?? null;
+    const value = buckets.get(id) ?? { quantity: 0n, cost: 0n };
     value.quantity += lot.quantity.amount;
     value.cost = value.cost === null || !lot.remainingCost ? null : value.cost + lot.remainingCost.amount;
-    buckets.set(lot.basketId ?? null, value);
+    buckets.set(id, value);
   }
   return [...buckets].map(([basketId, value]) => ({
     basketId, quantity: wire({ amount: value.quantity, decimals: 6, symbol: "OUTCOME" })!,
@@ -46,13 +48,13 @@ function recordedDispositions(ledger: Ledger | null, balancesMatched: boolean) {
 export class WalletPositionOverview {
   private readonly ledger: PortfolioLedger;
 
-  constructor(private readonly db: PrismaClient, private readonly directory: WalletMarketDirectory, private readonly network: NetworkConfig) {
+  constructor(private readonly db: PrismaClient, private readonly directory: WalletMarketDirectory, private readonly network: NetworkConfig, private readonly catalog: CatalogService) {
     this.ledger = new PortfolioLedger(db, network.collateralMint);
   }
 
-  async read(wallet: string, marketCursor?: string, basketCursor?: string): Promise<WalletPositions> {
+  async read(wallet: string, marketCursor?: string, basketCursor?: string, browserScope?: string): Promise<WalletPositions> {
     const [directory, baskets] = await Promise.all([
-      this.directory.discover(wallet, marketCursor, MARKET_PAGE), this.baskets(wallet, basketCursor),
+      this.directory.discover(wallet, marketCursor, MARKET_PAGE, browserScope), this.baskets(wallet, basketCursor, browserScope),
     ]);
     const { client, connection } = openReadClient(this.network, PORTFOLIO_RPC_TIMEOUT_MS);
     // Confirm transport just once when wallet-wide enumeration failed.
@@ -67,7 +69,7 @@ export class WalletPositionOverview {
     const markets: PortfolioPosition[] = [];
     for (let start = 0; start < directory.markets.length; start += 3) {
       const chunk = directory.markets.slice(start, start + 3);
-      markets.push(...await Promise.all(chunk.map(row => this.position(client, wallet, row, liveReads))));
+      markets.push(...await Promise.all(chunk.map(row => this.position(client, wallet, row, liveReads, browserScope))));
     }
     return {
       wallet, asOfUnix: Math.floor(Date.now() / 1000), markets, nextMarketCursor: directory.nextCursor, ...baskets,
@@ -79,13 +81,17 @@ export class WalletPositionOverview {
     };
   }
 
-  private async baskets(wallet: string, cursor?: string) {
+  private async baskets(wallet: string, cursor?: string, browserScope?: string) {
     const plans = await this.db.trackedBasketPlan.findMany({
-      where: { wallet, ...(cursor ? { id: { gt: cursor } } : {}) },
+      where: { wallet, browserScope, ...(cursor ? { id: { gt: cursor } } : {}) },
       orderBy: { id: "asc" }, take: BASKET_PAGE + 1,
-      select: { id: true, groupAddress: true, budgetMicro: true },
+      select: { id: true, groupAddress: true, budgetMicro: true, strategy: true, createdAt: true },
     });
     const page = plans.slice(0, BASKET_PAGE);
+    const groupNames = new Map(await Promise.all([...new Set(page.map(plan => plan.groupAddress))].map(async address => {
+      const record = await this.catalog.get(address);
+      return [address, record?.name.trim() || null] as const;
+    })));
     const records = await this.db.manualBasket.findMany({ where: { wallet, id: { in: page.map(plan => plan.id) } } });
     const byId = new Map(records.map(record => [record.id, record]));
     const baskets = page.map((plan): PortfolioBasket => {
@@ -94,22 +100,26 @@ export class WalletPositionOverview {
         try {
           const basket = JSON.parse(record.state) as ManualBasket;
           if (basket.id === plan.id && basket.wallet === wallet && basket.legs.length === 3) {
-            return { ...plan, version: record.version, basket, status: manualBasketStatus(basket) };
+            return { id: plan.id, groupAddress: plan.groupAddress, budgetMicro: plan.budgetMicro, ...(plan.strategy === "yes" ? { strategy: "yes" as const } : {}),
+              groupName: groupNames.get(plan.groupAddress) ?? null, createdAtUnix: Math.floor(plan.createdAt.getTime() / 1000),
+              version: record.version, basket, status: manualBasketStatus(basket) };
           }
         } catch { /* Preserve the plan when its workflow state is unavailable. */ }
       }
-      return { ...plan, version: null, basket: null, status: "unavailable" };
+      return { id: plan.id, groupAddress: plan.groupAddress, budgetMicro: plan.budgetMicro, ...(plan.strategy === "yes" ? { strategy: "yes" as const } : {}),
+        groupName: groupNames.get(plan.groupAddress) ?? null, createdAtUnix: Math.floor(plan.createdAt.getTime() / 1000),
+        version: null, basket: null, status: "unavailable" };
     });
     return { baskets, nextBasketCursor: plans.length > BASKET_PAGE ? page.at(-1)!.id : null };
   }
 
-  private async position(client: ReturnType<typeof openReadClient>["client"], wallet: string, row: DirectoryRow, liveReads: boolean): Promise<PortfolioPosition> {
+  private async position(client: ReturnType<typeof openReadClient>["client"], wallet: string, row: DirectoryRow, liveReads: boolean, browserScope?: string): Promise<PortfolioPosition> {
     const market = new PublicKey(row.market), owner = new PublicKey(wallet);
     const yes = client.yesMint(market).toBase58(), no = client.noMint(market).toBase58();
     const [ledger, latestClaim, reservation] = await Promise.all([
-      this.ledger.read(wallet, row.market).catch(() => null),
+      this.ledger.read(wallet, row.market, browserScope).catch(() => null),
       this.db.trackedClaimAttempt.findFirst({
-        where: { wallet, market: row.market }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        where: { wallet, market: row.market, browserScope }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: { id: true, signature: true, state: true, finalizedSlot: true },
       }),
       this.db.manualExecutionReservation.findUnique({ where: { wallet_market: { wallet, market: row.market } }, select: { attemptId: true } }),

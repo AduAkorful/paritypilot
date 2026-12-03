@@ -5,7 +5,7 @@ import { PortfolioLedger } from "./service.js";
 
 export class WalletPortfolioService {
   constructor(private readonly db: PrismaClient, private readonly network: NetworkConfig, private readonly reads = { open: openReadClient, page: readWalletHistoryPage, receipt: readWalletReceipt }) {}
-  async readBatch(walletText: string, marketText: string, mode: "older" | "recent") {
+  async readBatch(walletText: string, marketText: string, mode: "older" | "recent", browserScope?: string) {
     const observedAtUnix = Math.floor(Date.now() / 1000);
     const wallet = new PublicKey(walletText), market = new PublicKey(marketText);
     const { client } = this.reads.open(this.network);
@@ -27,7 +27,7 @@ export class WalletPortfolioService {
       const changed = await this.db.walletHistoryProgress.updateMany({ where: { ...identity, version: stored?.version ?? 0 }, data: { state: JSON.stringify(page.state), version: { increment: 1 } } });
       if (changed.count !== 1) throw new Error("History changed in another request; retry this batch.");
     }
-    const projection = await ledger.read(walletText, marketText);
+    const projection = await ledger.read(walletText, marketText, browserScope);
     // These observations can predate receipts ingested above. Such values remain unavailable.
     const holdings = await ledger.holdings(walletText, marketText, page.observations);
     return {

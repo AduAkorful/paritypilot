@@ -63,10 +63,10 @@ export class PortfolioLedger {
     const sameSlot = new Set(legs.map(l => l.no.slot)).size === 1;
     return calculateBasketExposure(legs.map((leg, index) => ({ market: leg.market, noTokens: sameSlot ? holdings[index]!.quantity : null, remainingCost: sameSlot ? holdings[index]!.remainingCost : null })) as Parameters<typeof calculateBasketExposure>[0]);
   }
-  async read(wallet: string, market: string) {
+  async read(wallet: string, market: string, browserScope?: string) {
     const rows = await this.db.walletReceipt.findMany({ where: { wallet, market } });
     const receipts = rows.map(row => decodeStoredReceipt(row, this.collateralMint));
-    const bindings = await this.db.trackedExecutionAttempt.findMany({ where: { wallet, market, state: "reconciled", kind: "buy" } });
+    const bindings = await this.db.trackedExecutionAttempt.findMany({ where: { wallet, market, state: "reconciled", kind: "buy", ...(browserScope ? { plan: { browserScope } } : {}) } });
     const attributions = bindings.filter(a => rows.some(r => r.signature === a.signature)).map(a => {
       const row = rows.find(r => r.signature === a.signature)!;
       if (row.payloadHash !== a.receiptHash) throw new Error("Attribution receipt checksum mismatch");

@@ -38,6 +38,10 @@ export type PortfolioBasket = {
   id: string;
   groupAddress: string;
   budgetMicro: string;
+  strategy?: "yes" | "no";
+  /** Optional for compatibility with older authenticated Positions responses. */
+  groupName?: string | null;
+  createdAtUnix?: number | null;
   version: number;
   basket: ManualBasket;
   status: ReturnType<typeof manualBasketStatus>;
@@ -45,6 +49,10 @@ export type PortfolioBasket = {
   id: string;
   groupAddress: string;
   budgetMicro: string;
+  strategy?: "yes" | "no";
+  /** Optional for compatibility with older authenticated Positions responses. */
+  groupName?: string | null;
+  createdAtUnix?: number | null;
   version: null;
   basket: null;
   status: "unavailable";

@@ -6,12 +6,15 @@ import { once } from "node:events";
 import { PrismaClient } from "@prisma/client";
 import { Keypair } from "@solana/web3.js";
 import { walletReadMessage, type WalletReadChallenge } from "@paritypilot/domain";
+import { WALLET_READ_SESSION_MS, walletReadSessionMessage } from "@paritypilot/domain/wallet-read";
 import { bodyDigest } from "../operator-auth/auth.js";
 import { WalletReadAuth } from "./auth.js";
 import { walletRoutes } from "./http.js";
 import { createCatalogHandler } from "../server.js";
 import { CatalogService } from "../catalog/service.js";
 import { MemoryCatalogStore } from "../catalog/store.js";
+import { basketRoutes } from "../execution/http.js";
+import type { BasketTrackingService } from "../execution/tracking.js";
 
 const url = process.env.PARITY_TEST_DATABASE_URL;
 function signature(key: Keypair, c: WalletReadChallenge, message = walletReadMessage(c)) {
@@ -53,4 +56,51 @@ test("HTTP portfolio endpoint never trusts wallet headers or a client body walle
   const response=await fetch(origin+'/wallet/portfolio',{method:"POST",headers:{"x-wallet-public-key":wallet,"x-wallet-challenge":c.id,"x-wallet-signature":signature(key,c)},body});
   assert.equal(response.status,200); assert.equal(seen,wallet); assert.equal((await response.json()).wallet,wallet);
  } finally { server.close();await once(server,"close");await db.walletReadChallenge.deleteMany({where:{wallet}});await db.$disconnect(); }
+});
+
+test("wallet session spans read purposes and refuses mutations, another wallet or audience, and expired or revoked tokens", { skip: !url }, async () => {
+  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const key = Keypair.generate(), wallet = key.publicKey.toBase58(), other = Keypair.generate().publicKey.toBase58();
+  const audience = "https://portfolio.example";
+  let time = new Date();
+  const clock = () => time;
+  const auth = new WalletReadAuth(db, audience, clock);
+  const portfolio = walletRoutes(auth, async () => null, {
+    discover: async () => null, exit: async () => null, positions: async wallet => ({ wallet }),
+  });
+  const baskets = basketRoutes(new WalletReadAuth(db, audience, clock, "baskets"), {
+    list: async (wallet: string) => ({ wallet }),
+  } as BasketTrackingService);
+  const open = { action: "open_read_session" }, path = "/wallet/portfolio";
+  const bytes = (body: unknown) => Buffer.from(JSON.stringify(body));
+  try {
+    const challenge = await auth.issue(wallet, bodyDigest(bytes(open)));
+    const proof = { "x-wallet-public-key": wallet, "x-wallet-challenge": challenge.id, "x-wallet-signature": signature(key, challenge, walletReadSessionMessage(challenge)) };
+    assert.equal((await portfolio(path, open, bytes(open), { ...proof, "x-wallet-signature": signature(key, challenge) })).status, 403);
+    const session = await portfolio(path, open, bytes(open), proof);
+    assert.equal(session.status, 200);
+    const { token } = session.body as { token: string };
+    assert.equal((await portfolio(path, open, bytes(open), proof)).status, 403);
+    const headers = { "x-wallet-public-key": wallet, "x-wallet-read-session": token };
+    const positions = { action: "positions" };
+    assert.deepEqual(await portfolio(path, positions, bytes(positions), headers), { status: 200, body: { wallet } });
+    assert.equal((await portfolio(path, positions, bytes(positions), { ...headers, "x-wallet-public-key": other })).status, 403);
+    const list = { action: "list" };
+    assert.deepEqual(await baskets("/wallet/baskets", list, bytes(list), headers), { status: 200, body: { wallet } });
+    for (const action of ["create", "stop", "prepare_devnet_leg", "reconcile"]) {
+      const body = { action };
+      assert.equal((await baskets("/wallet/baskets", body, bytes(body), headers)).status, 403);
+    }
+    assert.equal(await new WalletReadAuth(db, "https://another.example", clock).authorize({ wallet, id: "", signature: "", readToken: token, body: bytes(positions) }), null);
+    const close = { action: "close_read_session" };
+    assert.equal((await portfolio(path, close, bytes(close), headers)).status, 200);
+    assert.equal((await portfolio(path, positions, bytes(positions), headers)).status, 403);
+    const expired = await auth.createReadSession(wallet);
+    time = new Date(time.getTime() + WALLET_READ_SESSION_MS);
+    assert.equal((await portfolio(path, positions, bytes(positions), { ...headers, "x-wallet-read-session": expired.token })).status, 403);
+  } finally {
+    await db.walletReadChallenge.deleteMany({ where: { wallet } });
+    await db.walletReadSession.deleteMany({ where: { wallet } });
+    await db.$disconnect();
+  }
 });

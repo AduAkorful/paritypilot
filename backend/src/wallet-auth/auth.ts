@@ -3,6 +3,7 @@ import { PublicKey } from "@solana/web3.js";
 import type { PrismaClient } from "@prisma/client";
 import { walletReadMessage, type WalletReadChallenge, walletBasketMessage, walletSettlementMessage, walletClaimMessage, walletNotificationMessage, walletAlertPreferenceMessage } from "@paritypilot/domain";
 import { bodyDigest, validAudience } from "../operator-auth/auth.js";
+import { WALLET_READ_SESSION_MS, walletReadSessionMessage } from "@paritypilot/domain/wallet-read";
 
 export class WalletReadAuth {
   constructor(private readonly db: PrismaClient, private readonly audience: string, private readonly clock: () => Date = () => new Date(), private readonly purpose: "portfolio" | "baskets" | "settlement" | "claims" | "notifications" | "alert-settings" = "portfolio", private readonly onAuthorized?: (wallet: string) => void) {
@@ -21,7 +22,22 @@ export class WalletReadAuth {
     else await this.db.walletAlertPreferenceChallenge.create({ data });
     return c;
   }
-  async authorize(input: { wallet: string; id: string; signature: string; body: Uint8Array }): Promise<string | null> {
+  async createReadSession(wallet: string) {
+    const token = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(this.clock().getTime() + WALLET_READ_SESSION_MS);
+    await this.db.walletReadSession.create({ data: { tokenHash: bodyDigest(Buffer.from(token)), wallet, audience: this.audience, expiresAt } });
+    return { token, wallet, expiresAt: expiresAt.toISOString() };
+  }
+
+  async authorize(input: { wallet: string; id: string; signature: string; body: Uint8Array; readToken?: string; sessionProof?: boolean; revokeSession?: boolean }): Promise<string | null> {
+    if (input.readToken && !input.sessionProof) {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(input.readToken)) return null;
+      const where = { tokenHash: bodyDigest(Buffer.from(input.readToken)), wallet: input.wallet, audience: this.audience, expiresAt: { gt: this.clock() } };
+      if (input.revokeSession) return (await this.db.walletReadSession.deleteMany({ where })).count === 1 ? input.wallet : null;
+      if (!await this.db.walletReadSession.findFirst({ where, select: { tokenHash: true } })) return null;
+      this.onAuthorized?.(input.wallet);
+      return input.wallet;
+    }
     if (!/^[A-Za-z0-9_-]{43}$/.test(input.id) || !/^[A-Za-z0-9+/]{86}==$/.test(input.signature)) return null;
     let publicKey: PublicKey;
     try { publicKey = new PublicKey(input.wallet); if (publicKey.toBase58() !== input.wallet || !PublicKey.isOnCurve(publicKey.toBytes())) return null; } catch { return null; }
@@ -30,7 +46,8 @@ export class WalletReadAuth {
     if (!row || row.consumedAt || row.wallet !== input.wallet || row.audience !== this.audience || row.bodyHash !== bodyDigest(input.body) || row.expiresAt <= this.clock()) return null;
     const c: WalletReadChallenge = { id: row.id, wallet: row.wallet, bodyHash: row.bodyHash, audience: row.audience, cluster: "devnet", expiresAt: row.expiresAt.toISOString() };
     const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(publicKey.toBytes())]), format: "der", type: "spki" });
-    if (!verify(null, Buffer.from(this.purpose === "portfolio" ? walletReadMessage(c) : this.purpose === "baskets" ? walletBasketMessage(c) : this.purpose === "settlement" ? walletSettlementMessage(c) : this.purpose === "claims" ? walletClaimMessage(c) : this.purpose === "notifications" ? walletNotificationMessage(c) : walletAlertPreferenceMessage(c)), key, Buffer.from(input.signature, "base64"))) return null;
+    if (input.sessionProof && this.purpose !== "portfolio") return null;
+    if (!verify(null, Buffer.from(input.sessionProof ? walletReadSessionMessage(c) : this.purpose === "portfolio" ? walletReadMessage(c) : this.purpose === "baskets" ? walletBasketMessage(c) : this.purpose === "settlement" ? walletSettlementMessage(c) : this.purpose === "claims" ? walletClaimMessage(c) : this.purpose === "notifications" ? walletNotificationMessage(c) : walletAlertPreferenceMessage(c)), key, Buffer.from(input.signature, "base64"))) return null;
     const consume = { where: { id: c.id, consumedAt: null, expiresAt: { gt: this.clock() } }, data: { consumedAt: this.clock() } };
     const used = this.purpose === "portfolio" ? await this.db.walletReadChallenge.updateMany(consume) : this.purpose === "baskets" ? await this.db.walletBasketChallenge.updateMany(consume) : this.purpose === "settlement" ? await this.db.walletSettlementChallenge.updateMany(consume) : this.purpose === "claims" ? await this.db.walletClaimChallenge.updateMany(consume) : this.purpose === "notifications" ? await this.db.walletNotificationChallenge.updateMany(consume) : await this.db.walletAlertPreferenceChallenge.updateMany(consume);
     if (used.count !== 1) return null;
