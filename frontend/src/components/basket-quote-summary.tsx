@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 import { musdc, signedMusdc, surplusTone } from "@/lib/money";
 
-export function BasketQuoteSummary({ spend, payout, protectedSurplus, optimisticSurplus, expiresAt }: {
+export function BasketQuoteSummary({ spend, payout, protectedSurplus, optimisticSurplus, expiresAt, status }: {
   spend?: string | null; payout?: string | null; protectedSurplus?: string | null; optimisticSurplus?: string | null;
-  expiresAt: number | null;
+  expiresAt: number | null; status?: string;
 }) {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
@@ -19,22 +19,24 @@ export function BasketQuoteSummary({ spend, payout, protectedSurplus, optimistic
     };
   }, [expiresAt]);
   const seconds = expiresAt === null || now === null ? null : Math.ceil((expiresAt * 1000 - now) / 1000);
+  const unavailable = status ?? (seconds !== null && seconds <= 0 ? "Quote expired. Waiting for a fresh price." : undefined);
   const amount = (value: string | null | undefined, signed = false) => {
+    if (unavailable) return "Unavailable";
     const display = signed ? signedMusdc(value) : musdc(value);
     return display === null ? "Unavailable" : `${display} mUSDC`;
   };
-  if (seconds !== null && seconds <= 0) return <p className="text-sm text-held">Quote expired.</p>;
   return (
-    <div className="mt-3 space-y-2">
-      <dl className="grid grid-cols-2 gap-2 text-sm">
-        <div><dt>Spend</dt><dd>{amount(spend)}</dd></div>
-        <div><dt>Lowest payout</dt><dd>{amount(payout)}</dd></div>
-        <div><dt>Protected surplus</dt><dd className={surplusTone(protectedSurplus)}>{amount(protectedSurplus, true)}</dd></div>
-        <div><dt>Optimistic surplus</dt><dd>{amount(optimisticSurplus, true)}</dd></div>
+    <div className="mt-4 space-y-2">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-4 text-sm sm:grid-cols-4">
+        <div><dt className="text-muted">Protected surplus</dt><dd className={`mt-1 font-mono ${surplusTone(unavailable ? null : protectedSurplus)}`}>{amount(protectedSurplus, true)}</dd></div>
+        <div><dt className="text-muted">Optimistic surplus</dt><dd className="mt-1 font-mono">{amount(optimisticSurplus, true)}</dd></div>
+        <div><dt className="text-muted">Spend</dt><dd className="mt-1 font-mono">{amount(spend)}</dd></div>
+        <div><dt className="text-muted">Lowest payout</dt><dd className="mt-1 font-mono">{amount(payout)}</dd></div>
       </dl>
       <p className="text-xs text-muted">Lowest payout assumes all three legs meet their minimum fills and the market resolves normally.</p>
+      <p className="text-xs text-muted">Quoted protocol fees are included in the spend and payout figures.</p>
       <p className="text-xs text-muted">SOL fee and account rent · Measured before signing</p>
-      {expiresAt !== null ? <p className="text-xs text-muted">Quote expires {seconds === null ? <time dateTime={new Date(expiresAt * 1000).toISOString()}>{new Date(expiresAt * 1000).toISOString().slice(11, 19)} UTC</time> : `in ${seconds}s`}</p> : null}
+      {unavailable ? <p className="text-xs text-muted">{unavailable}</p> : expiresAt !== null ? <p className="text-xs text-muted">Quote expires {seconds === null ? <time dateTime={new Date(expiresAt * 1000).toISOString()}>{new Date(expiresAt * 1000).toISOString().slice(11, 19)} UTC</time> : `in ${seconds}s`}</p> : null}
     </div>
   );
 }

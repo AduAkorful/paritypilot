@@ -1,12 +1,12 @@
 import { PublicKey } from "@solana/web3.js";
-import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, type MarketHistoryWindow, type ScannerCatalog, type ScannerHistory, type ScannerMarket, type ScannerRow, type ScannerSizing, type Strategy } from "@paritypilot/domain";
+import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, type HistoricalClosePrices, type MarketHistoryWindow, type ScannerCatalog, type ScannerHistory, type ScannerMarket, type ScannerRow, type ScannerSizing, type Strategy } from "@paritypilot/domain";
 import { backendOrigin } from "../backend-origin";
 import { quoteFreshness } from "../wallet/quote-freshness";
 
 type Options = { backend: string; signal?: AbortSignal };
 
 export class ScannerRequestError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly retryAfterMs = 0) { super(message); }
 }
 
 async function read(options: Options, path: string): Promise<unknown> {
@@ -18,7 +18,9 @@ async function read(options: Options, path: string): Promise<unknown> {
   });
   if (!response.ok) {
     const details = body && typeof body === "object" && "error" in body ? body.error : null;
-    throw new ScannerRequestError(response.status, typeof details === "string" ? details : "Market data is unavailable.");
+    const retryAfter = Number(response.headers.get("retry-after"));
+    throw new ScannerRequestError(response.status, typeof details === "string" ? details : "Market data is unavailable.",
+      Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 300) * 1000 : 0);
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new ScannerRequestError(502, "Market data response is invalid.");
   return body;
@@ -34,10 +36,10 @@ function budgetParam(budget: bigint) {
   return budget.toString();
 }
 
-export async function readScannerCatalog(options: Options & { budgetMicro?: bigint }): Promise<ScannerCatalog> {
+export async function readScannerCatalog(options: Options & { budgetMicro?: bigint; strategy?: Strategy | "both" }): Promise<ScannerCatalog> {
   const budget = budgetParam(options.budgetMicro ?? DEFAULT_BUDGET_MICRO);
-  const result = await read(options, `/catalog?budget=${budget}`) as ScannerCatalog;
-  if (result.requestedBudgetMicro !== budget || !Array.isArray(result.groups) || !Array.isArray(result.protectedRanking) ||
+  const result = await read(options, `/catalog?budget=${budget}${options.strategy ? `&strategy=${options.strategy}` : ""}`) as ScannerCatalog;
+  if ((options.strategy && result.requestedStrategy !== options.strategy) || result.requestedBudgetMicro !== budget || !Array.isArray(result.groups) || !Array.isArray(result.protectedRanking) ||
       !Array.isArray(result.executableRanking) || !["current", "stale", "unavailable"].includes(result.connection) ||
       !Number.isSafeInteger(result.asOfUnix) || result.groups.some(row => row.budgetMicro !== null && row.budgetMicro !== budget)) {
     throw new ScannerRequestError(502, "Catalog response did not match the requested budget.");
@@ -70,6 +72,18 @@ export async function readScannerHistory(options: Options & { group: string; win
   return result;
 }
 
+export async function readLastRecordedPrices(options: Options & { group: string }): Promise<HistoricalClosePrices> {
+  const result = await read(options, `${marketPath(options.group)}/last-recorded-prices`) as HistoricalClosePrices;
+  const price = result.price;
+  if (result.groupAddress !== options.group || !Number.isSafeInteger(result.cutoffUnix) ||
+      (price !== null && (!Number.isSafeInteger(price.observedAtUnix) || !/^\d+$/.test(price.slot) ||
+        !Array.isArray(price.outcomeLabels) || price.outcomeLabels.length !== 3 || !Array.isArray(price.yesPrices) || price.yesPrices.length !== 3 ||
+        price.yesPrices.some(value => !Number.isFinite(value) || value < 0 || value > 1)))) {
+    throw new ScannerRequestError(502, "Historical prices did not match the selected market.");
+  }
+  return result;
+}
+
 export async function readBasketSizing(options: Options & {
   group: string; budgetsMicro: readonly bigint[]; slippageBps: number; strategy: Strategy; compare?: boolean;
 }): Promise<ScannerSizing> {
@@ -83,9 +97,13 @@ export async function readBasketSizing(options: Options & {
   if (options.compare) query.set("compare", "1");
   for (const budget of budgets) query.append("budget", budget);
   const result = await read(options, `${marketPath(options.group)}/size-analysis?${query}`) as ScannerSizing;
+  const requestedScenariosMatch = Array.isArray(result.scenarios) && result.scenarios.length === budgets.length &&
+    result.scenarios.every((scenario, index) => scenario.budgetMicro === budgets[index] && scenario.strategy === strategy);
+  const benchmarkBudgets = [...new Set([...budgets, "5000000", "10000000", "25000000"])];
+  const benchmarkScenariosMatch = Array.isArray(result.scenarios) && result.scenarios.length === benchmarkBudgets.length &&
+    result.scenarios.every((scenario, index) => scenario.budgetMicro === benchmarkBudgets[index] && scenario.strategy === strategy);
   if (result.groupAddress !== options.group || result.strategy !== strategy || result.slippageBps !== slippageBps ||
-      !Array.isArray(result.scenarios) || result.scenarios.length !== budgets.length ||
-      result.scenarios.some((scenario, i) => scenario.budgetMicro !== budgets[i] || scenario.strategy !== strategy)) {
+      (!requestedScenariosMatch && !benchmarkScenariosMatch)) {
     throw new ScannerRequestError(502, "Sizing response did not match the requested strategy and budgets.");
   }
   if (options.compare) {

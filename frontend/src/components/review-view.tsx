@@ -1,17 +1,18 @@
 "use client";
 
 import Link from "next/link";
+import { WalletDialogButton } from "@/components/wallet-dialog";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { markQuoteExpiry, useQuoteClock } from "@/lib/quote-clock";
 import { useLiveWallet } from "@/lib/live-session";
-import { DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, MAX_BUDGET_MICRO, minimumFillExposure, type Scenario, type ScannerMarket } from "@paritypilot/domain";
+import { calculateStrategyPayouts, DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, MAX_BUDGET_MICRO, minimumFillExposure, type Scenario, type ScannerMarket } from "@paritypilot/domain";
 import { BasketQuoteSummary } from "@/components/basket-quote-summary";
 import { ExposureTable } from "@/components/basket-exposure";
 import { Shell } from "@/components/shell";
 import { backendUrl } from "@/lib/backend";
 import { useActionScope } from "@/lib/action-scope";
-import { useLoad } from "@/lib/load";
+import { useLoad, usePollingLoad } from "@/lib/load";
 import { musdc } from "@/lib/money";
 import { trackManualBasket } from "@/wallet/basket-client";
 import { readMarketAvailability } from "@/wallet/market-availability";
@@ -30,13 +31,14 @@ function ReviewForm() {
   const beginAction = useActionScope();
   const params = useSearchParams();
   const group = params.get("group");
+  const strategy = params.get("strategy") === "yes" ? "yes" : "no";
   const budgetRaw = params.get("budget");
   const budget = budgetRaw && /^\d+$/.test(budgetRaw) ? BigInt(budgetRaw) : DEFAULT_BUDGET_MICRO;
-  const budgetOk = budget >= 3n && budget <= MAX_BUDGET_MICRO;
+  const budgetOk = (budgetRaw === null || /^\d+$/.test(budgetRaw)) && budget >= 3n && budget <= MAX_BUDGET_MICRO;
   const configured = backendUrl();
   const { wallet, matches } = useLiveWallet();
   const router = useRouter();
-  const terms = wallet.session ? `${wallet.session.kind}:${wallet.session.publicKey}:${group}:${budget}` : null;
+  const terms = wallet.session ? `${wallet.session.kind}:${wallet.session.publicKey}:${group}:${budget}:${strategy}` : null;
   const [acceptedTerms, setAcceptedTerms] = useState<string | null>(() => {
     try { return typeof window !== "undefined" && terms && sessionStorage.getItem(`paritypilot.manual-risk.${terms}`) === "accepted" ? terms : null; }
     catch { return null; }
@@ -44,15 +46,20 @@ function ReviewForm() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [quoteNonce, setQuoteNonce] = useState(0);
+  const [yesAcceptance, setYesAcceptance] = useState<string | null>(null);
   const accepted = terms !== null && acceptedTerms === terms;
-  const market = useLoad(configured.ok && group ? group : null, (signal) => {
+  const market = usePollingLoad(configured.ok && group ? group : null, (signal) => {
     if (!configured.ok || !group) return Promise.reject(new Error("Choose a market from the board."));
     return readScannerMarket({ backend: configured.origin, group, budgetMicro: budgetOk ? budget : undefined, signal });
-  });
-  const sizing = useLoad(configured.ok && group && budgetOk && accepted ? `${group}:${budget}:${quoteNonce}` : null, (signal) => {
+  }, 0, 12_000);
+  const reviewed = market.data;
+  const riskVersion = reviewed?.review.resolutionModel === "exactly_one_yes_all_no_on_cancellation" ? reviewed.decisionVersion : undefined;
+  const yesTerms = terms && riskVersion !== undefined ? `${terms}:${riskVersion}` : null;
+  const acceptsCancellation = strategy === "no" || (yesTerms !== null && yesTerms === yesAcceptance);
+  const sizing = usePollingLoad(configured.ok && group && budgetOk && accepted && acceptsCancellation ? `${group}:${budget}:${strategy}` : null, (signal) => {
     if (!configured.ok || !group) return Promise.reject(new Error("Choose a market from the board."));
-    return readBasketSizing({ backend: configured.origin, group, budgetsMicro: [budget], slippageBps: DEFAULT_SLIPPAGE_BPS, strategy: "no", signal }).then(markQuoteExpiry);
-  });
+    return readBasketSizing({ backend: configured.origin, group, budgetsMicro: [budget], slippageBps: DEFAULT_SLIPPAGE_BPS, strategy, signal }).then(markQuoteExpiry);
+  }, quoteNonce, 7_000);
   const permission = useLoad(configured.ok && group ? group : null, async signal => {
     if (!configured.ok || !group) return false;
     if (process.env.NEXT_PUBLIC_HOSTED_DEVNET_EXECUTION === "1") {
@@ -62,37 +69,40 @@ function ReviewForm() {
     return response.ok && (await response.json()).manualTrade === true;
   });
   const canBuy = permission.phase === "ready" && permission.data;
-  const row = market.phase === "ready" ? market.data : null;
-  const quote = sizing.phase === "ready" ? sizing.data : null;
-  const scenario = quote?.scenarios[0] ?? null;
+  const row = market.data;
+  const quote = sizing.data;
+  const scenario = quote?.scenarios.find(item => item.budgetMicro === budget.toString() && item.strategy === strategy) ?? null;
+  const scannerNoQualifies = strategy === "no" && row?.quoteFresh === true && row.quoteEligible && row.budgetMicro === budget.toString() &&
+    /^\d+$/.test(row.protectedSurplusMicro ?? "") && BigInt(row.protectedSurplusMicro!) > 0n;
   const clockExpired = useQuoteClock(quote?.validUntilUnix ?? null);
   const expired = Boolean(quote?.expired) || clockExpired;
   const fundsReady = (wallet.balances?.solLamports ?? 0n) > 0n &&
     (wallet.balances?.musdcMicro ?? 0n) >= BigInt(scenario?.inputMicro ?? budget.toString());
-  const canRecord = canBuy && fundsReady && accepted && scenario?.status === "estimate" && /^[1-9][0-9]*$/.test(scenario.protectedSurplusMicro ?? "") && !expired && !busy;
+  const hasPositiveEstimate = scenario?.status === "estimate" && /^[1-9][0-9]*$/.test(scenario.protectedSurplusMicro ?? "");
+  const canRecord = canBuy && fundsReady && accepted && acceptsCancellation && (hasPositiveEstimate || scannerNoQualifies) && !busy;
 
   const record = async () => {
-    if (!canRecord || !row || !configured.ok || !wallet.session || !quote || Date.now() >= quote.validUntilUnix * 1000) return;
+    if (!canRecord || !row || !configured.ok || !wallet.session) return;
     setBusy(true);
     setError(null);
     const signal = beginAction();
     const publicKey = wallet.session.publicKey;
     const kind = wallet.session.kind;
     try {
-      const requestId = rememberRequest(publicKey, row.groupAddress, budget.toString());
+      const requestId = rememberRequest(publicKey, row.groupAddress, `${budget}:${strategy}:${riskVersion ?? ""}`);
       const created = await trackManualBasket({
         backend: configured.origin,
         wallet: publicKey,
         signal,
-        isCurrent: matches(publicKey, kind),
+        isCurrent: matches(publicKey, kind), browser: kind !== "guest",
         sign: wallet.signBasketMessage,
       }, {
         requestId,
         groupAddress: row.groupAddress,
         budgetMicro: budget,
-        acknowledgeManualRisk: true,
+        acknowledgeManualRisk: true, strategy, yesRiskReviewVersion: strategy === "yes" ? riskVersion : undefined,
       });
-      sessionStorage.removeItem(requestKey(publicKey, row.groupAddress, budget.toString()));
+      sessionStorage.removeItem(requestKey(publicKey, row.groupAddress, `${budget}:${strategy}:${riskVersion ?? ""}`));
       router.push(`/progress?id=${created.id}&group=${row.groupAddress}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The basket was not recorded.");
@@ -102,28 +112,47 @@ function ReviewForm() {
 
   return (
     <Shell current="Review" step="rehearse" group={row ? { address: row.groupAddress, name: row.name, budget } : null}>
-      <div className="panel mx-auto w-full max-w-md rounded-[28px] px-6 py-6">
-        <p className="text-sm text-held">{canBuy ? "Recording a basket opens the per-leg approvals." : "This market is available for quote review."}</p>
+      <div className="panel mx-auto w-full max-w-3xl rounded-[28px] px-6 py-6 sm:px-8 sm:py-8">
+        <p className="text-sm text-rule">{strategy.toUpperCase()} basket review · Devnet</p>
+        <h1 className="mt-2 text-3xl font-medium tracking-tight">{row?.name ?? "Review your basket"}</h1>
+        <p className="mt-2 text-sm leading-6 text-muted">Review how the basket will be executed. Your wallet asks for approval when you sign a transaction.</p>
+        <div className="mt-6">
+        <h2 className="text-sm font-medium">Execution options</h2>
+        <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+          <div className="rounded-xl border border-line p-3"><p className="font-medium">One transaction approval</p><p className="mt-1 text-muted">Available on the basket screen when the market and wallet setup support it.</p></div>
+          <div className="rounded-xl border border-rule/50 p-3"><p className="font-medium">Approve each leg separately</p><p className="mt-1 text-muted">Each leg is signed and reconciled before the next. An incomplete basket can leave exposure.</p></div>
+        </div>
+        </div>
+        <p className="mt-4 text-sm text-held">{canBuy ? "Creating the basket opens the per-leg preparations." : "This market is available for quote review."}</p>
         {!group || !budgetOk ? (
           <>
-            <h1 className="mt-4 text-3xl font-medium tracking-tight">Choose a market first</h1>
+            <h2 className="mt-4 text-xl font-medium">Choose a market first</h2>
             <Link href="/scanner" className={`${action} inline-block text-center`}>Open the scanner</Link>
           </>
         ) : !configured.ok ? <p className="mt-4 text-sm text-muted">{configured.reason}</p> : !wallet.session ? (
           <>
-            <h1 className="mt-4 text-3xl font-medium tracking-tight">Choose a Devnet wallet</h1>
-            <p className="mt-3 text-sm leading-6 text-muted">Create a Guest wallet or connect Phantom to review a sequential basket. Your selected budget is {musdc(budget)} mUSDC.</p>
-            <Link href={`/wallet?from=${encodeURIComponent(`/review?group=${group}&budget=${budget.toString()}`)}`} className={`${action} inline-block text-center`}>Open wallet options</Link>
+            <h2 className="mt-4 text-xl font-medium">Choose a Devnet wallet</h2>
+            <p className="mt-3 text-sm leading-6 text-muted">Create a Guest wallet or connect a Solana wallet to review a basket. Your selected budget is {musdc(budget)} mUSDC.</p>
+            <WalletDialogButton className={`${action} inline-block text-center`}>Connect wallet</WalletDialogButton>
           </>
         ) : (
           <>
-            <h1 className="mt-4 text-3xl font-medium tracking-tight">Approve {row?.outcomeLabels[0] ?? "the first leg"} only</h1>
-            <p className="mt-6 text-sm text-muted">You spend at most</p>
-            {expired ? <p className="mt-1 font-mono text-4xl text-held">Quote expired</p> : <p className="mt-1 break-all font-mono text-4xl tracking-tight sm:text-5xl">{musdc(budget)}</p>}
-            {market.phase === "error" || sizing.phase === "error" ? <p className="mt-4 text-sm text-held">{market.phase === "error" ? market.message : sizing.phase === "error" ? sizing.message : ""}</p> : null}
-            {scenario && quote && row && !expired ? <Quote row={row} scenario={scenario} expiresAt={quote.validUntilUnix} /> : null}
-            {canBuy && wallet.session && !fundsReady ? <Link className="mt-3 inline-block text-sm text-rule"
-              href={`/wallet?from=${encodeURIComponent(`/review?group=${group}&budget=${budget}`)}`}>Check SOL and mUSDC funding</Link> : null}
+            <h2 className="mt-6 text-xl font-medium">Your selected budget</h2>
+            <p className="mt-2 text-sm text-muted">Maximum across all three legs · mUSDC</p>
+            <p className="mt-1 break-all font-mono text-4xl tracking-tight sm:text-5xl">{musdc(budget)}</p>
+            {market.error && !row ? <p role="status" className="mt-4 text-sm text-held">{market.error} Retrying automatically.</p> : null}
+            {accepted && acceptsCancellation ? <BasketQuoteSummary spend={scenario?.inputMicro} payout={scenario?.protectedPayoutMicro} protectedSurplus={scenario?.protectedSurplusMicro}
+              optimisticSurplus={scenario?.optimisticSurplusMicro} expiresAt={expired ? null : quote?.validUntilUnix ?? null}
+              status={expired ? "Quote expired. A fresh transaction quote is prepared again before any funds move." : !quote ? sizing.error ?? (scenario?.reason ?? "Waiting for a quote.") : undefined} /> : null}
+            {scannerNoQualifies && !scenario ? <p className="mt-3 rounded-xl border border-rule/40 p-3 text-sm text-muted">The current scanner quote is positive at this budget. Detailed sizing is catching up. A new transaction quote is checked before any funds move.</p> : null}
+            {sizing.refreshing && !expired ? <p role="status" className="mt-2 text-xs text-muted">Refreshing the live quote…</p> : null}
+            {scenario && row && !expired ? <Quote row={row} scenario={scenario} /> : null}
+            {row ? <p className="mt-3 text-sm text-muted">Cancellation rules · {row.review.cancellationRules}</p> : null}
+            {canBuy && wallet.session && !fundsReady ? <WalletDialogButton className="mt-3 inline-block text-sm text-rule">Check SOL and mUSDC funding</WalletDialogButton> : null}
+            {strategy === "yes" ? <label className="mt-6 flex items-start gap-3 text-sm text-held">
+              <input type="checkbox" className="mt-1" disabled={yesTerms === null} checked={acceptsCancellation} onChange={event => setYesAcceptance(event.target.checked ? yesTerms : null)} />
+              <span>If this market is cancelled, your YES basket pays 0 mUSDC. I understand I can lose the full amount spent.{yesTerms === null ? " YES entry requires a current review that verifies these rules." : ""}</span>
+            </label> : null}
             <label className="mt-6 flex items-start gap-3 text-sm text-muted">
               <input type="checkbox" checked={accepted} onChange={(event) => {
                 const checked = event.target.checked;
@@ -137,12 +166,11 @@ function ReviewForm() {
               }} className="mt-1" />
               <span>I understand these trades execute separately. An incomplete basket can leave me exposed to losses.</span>
             </label>
-            {expired ? <button type="button" className={action} onClick={() => setQuoteNonce((value) => value + 1)}>Refresh quote</button> : (
-              <button type="button" className={canRecord ? action : quiet} disabled={!canRecord} onClick={() => void record()}>
-                {busy ? "Recording the basket" : "Record basket"}
-              </button>
-            )}
-            {accepted ? <p className="mt-3 text-xs text-muted">Each leg needs its own approval after the previous one reconciles.</p> : null}
+            <button type="button" className={canRecord ? action : quiet} disabled={!canRecord} onClick={() => void record()}>
+              {busy ? "Creating basket…" : "Create basket"}
+            </button>
+            {expired || sizing.error || !scenario ? <button type="button" className="mt-3 w-full text-sm text-rule" onClick={() => setQuoteNonce(value => value + 1)}>Refresh quote now</button> : null}
+            <p className="mt-3 text-xs leading-5 text-muted">Creating the basket records your intent only. A fresh transaction quote is prepared for your review before each leg can move funds.</p>
             {error ? <p className="mt-3 text-sm text-held">{error}</p> : null}
           </>
         )}
@@ -151,13 +179,15 @@ function ReviewForm() {
   );
 }
 
-function Quote({ row, scenario, expiresAt }: { row: ScannerMarket; scenario: Scenario; expiresAt: number }) {
-  if (scenario.status !== "estimate" || !scenario.allocations) {
-    return <p className="mt-4 text-sm text-muted">{scenario.reason ?? "This quote is unavailable. Nothing here is zero."}</p>;
-  }
+function Quote({ row, scenario }: { row: ScannerMarket; scenario: Scenario }) {
+  if (scenario.status !== "estimate" || !scenario.allocations) return null;
   const partial = new Set(row.legAddresses).size === 3 && row.legAddresses.length === 3 && scenario.allocations.length === 3 &&
     scenario.allocations.every(leg => /^\d+$/.test(leg.inputMicro) && /^\d+$/.test(leg.minimumOutputMicro))
-      ? minimumFillExposure(scenario.allocations.map((leg, index) => ({ ...leg, market: row.legAddresses[index]! }))) : [];
+      ? minimumFillExposure(scenario.allocations.map((leg, index) => ({ ...leg, market: row.legAddresses[index]! })), scenario.strategy) : [];
+  const normal = partial.length === 2 ? calculateStrategyPayouts(scenario.allocations.map((leg, index) => ({
+    market: row.legAddresses[index]!, yesTokens: scenario.strategy === "yes" ? BigInt(leg.minimumOutputMicro) : null,
+    noTokens: scenario.strategy === "no" ? BigInt(leg.minimumOutputMicro) : null,
+  })), scenario.strategy) : null;
   return (
     <>
       <ol className="mt-6">
@@ -167,17 +197,20 @@ function Quote({ row, scenario, expiresAt }: { row: ScannerMarket; scenario: Sce
               <span className="min-w-0 truncate"><span className="font-mono text-[11px]">{index + 1}</span> {row.outcomeLabels[index]}</span>
               <span className="shrink-0 font-mono">{musdc(leg.inputMicro) ?? "—"}</span>
             </div>
-            <p className="mt-1 text-xs">{index === 0 ? "This signature" : "After the previous leg reconciles"}</p>
+            <p className="mt-1 text-xs">{index === 0 ? "First planned leg" : "After the previous leg reconciles"}</p>
           </li>
         ))}
       </ol>
-      <BasketQuoteSummary spend={scenario.inputMicro} payout={scenario.protectedPayoutMicro} protectedSurplus={scenario.protectedSurplusMicro}
-        optimisticSurplus={scenario.optimisticSurplusMicro} expiresAt={expiresAt} />
-      <details className="mt-4 text-sm">
-        <summary className="cursor-pointer">If you stop before all three legs fill</summary>
+      {normal ? <dl className="mt-4 space-y-2 text-sm" aria-label="Normal settlement payouts">
+        {normal.outcomes.map((outcome, index) => <div key={outcome.winningMarket} className="flex justify-between gap-4">
+          <dt>If {row.outcomeLabels[index]} wins</dt><dd>{musdc(outcome.estimatedPayoutMicro)} mUSDC</dd>
+        </div>)}
+      </dl> : null}
+      <section className="mt-5 rounded-xl border border-held/40 p-4 text-sm">
+        <h2 className="font-medium">If fewer than three legs fill</h2>
+        <p className="mt-2 text-muted">These examples use the minimum quoted fills and normal resolution. The result depends on which outcome wins.</p>
         {partial.map((exposure, index) => <ExposureTable key={index} title={index === 0 ? "After the first minimum fill" : "After two minimum fills"} labels={row.outcomeLabels} exposure={exposure} />)}
-      </details>
-      <p className="mt-3 text-sm text-muted">Cancellation rules · {row.review.cancellationRules}</p>
+      </section>
     </>
   );
 }
