@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import { InboxView } from "@/components/inbox-view";
-import { Suspense } from "react";
 
 export const metadata: Metadata = { title: "Alerts" };
 
-export default function Page() {
-  return <Suspense fallback={<p role="status">Loading alerts.</p>}><InboxView /></Suspense>;
+export default async function Page({ searchParams }: { searchParams: Promise<{ tab?: string | string[]; budget?: string | string[] }> }) {
+  const params = await searchParams;
+  const tab = params.tab === "settings" ? "settings" : "notices";
+  const budget = typeof params.budget === "string" ? params.budget : null;
+  return <InboxView initialTab={tab} requestedBudget={budget} />;
 }

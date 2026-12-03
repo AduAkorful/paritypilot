@@ -1,6 +1,6 @@
-import { PublicKey } from "@solana/web3.js";
 import { QUOTE_MAX_AGE_SECONDS, SETTLEMENT_MAX_AGE_SECONDS, type PortfolioPosition, type WalletExitEstimate, type WalletMarketDiscovery, type WalletActivity, type WalletPositions } from "@paritypilot/domain";
 import { requestPortfolioAction } from "./portfolio-auth";
+import { requireSolanaAddress } from "@/lib/solana-address";
 
 type Session = Omit<Parameters<typeof requestPortfolioAction>[0], "body"> & { isCurrent: () => boolean };
 
@@ -41,8 +41,7 @@ export function positionObservationIsCurrent(position: PortfolioPosition, nowUni
 }
 
 function canonicalAddress(value: string) {
-  if (new PublicKey(value).toBase58() !== value) throw new Error("Expected a canonical Solana address.");
-  return value;
+  return requireSolanaAddress(value);
 }
 
 export async function discoverWalletMarkets(session: Session, cursor?: string): Promise<WalletMarketDiscovery> {

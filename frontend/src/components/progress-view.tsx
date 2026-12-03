@@ -132,7 +132,7 @@ function BasketBody({ inspection, market, labels, cancellation, lifecycle, onCha
 
   const executeAtomic = async (selling = false) => {
     if (!(selling ? canPrepareExit : canPrepareAtomic) || !configured.ok || !wallet.session || !market || busy) return;
-    const authorization = wallet.executionAuthorization(wallet.session, configured.origin, beginAction());
+    const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, beginAction());
     setBusy(true);
     setError(null);
     try {
@@ -160,7 +160,7 @@ function BasketBody({ inspection, market, labels, cancellation, lifecycle, onCha
     setError(null);
     const signal = beginAction();
     try {
-      const authorization = wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
       const next = await prepareDevnetLeg(authorization.basket, inspection.id, inspection.version, leg, inspection.strategy);
       if (!market || market.groupAddress !== inspection.groupAddress || next.preview.groupAddress !== market.groupAddress ||
           next.preview.marketAddress !== inspection.basket.legs[leg].address || next.preview.creatorAuthority !== market.review.authority) {
@@ -180,7 +180,7 @@ function BasketBody({ inspection, market, labels, cancellation, lifecycle, onCha
     setError(null);
     const signal = beginAction();
     try {
-      const authorization = wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
       await authorizeDevnetLeg(authorization.basket, prepared, authorization.isCurrent, authorization.signTransaction);
       setPrepared(null);
       onChange();

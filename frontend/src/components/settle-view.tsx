@@ -71,7 +71,7 @@ function Claim({ result, target, onChange }: { result: WalletSettlement; target:
     setError(null);
     const signal = beginAction();
     try {
-      const authorization = wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
       setPrepared(await prepareDevnetClaim(authorization.claims, target));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The claim was not prepared.");
@@ -84,7 +84,7 @@ function Claim({ result, target, onChange }: { result: WalletSettlement; target:
     setBusy(true);
     const signal = beginAction();
     try {
-      const authorization = wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
       await authorizeDevnetClaim(authorization.claims, prepared, authorization.isCurrent, authorization.signTransaction);
       setPrepared(null);
       onChange();
@@ -102,7 +102,7 @@ function Claim({ result, target, onChange }: { result: WalletSettlement; target:
     setBusy(true);
     const signal = beginAction();
     try {
-      const authorization = wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
       await reconcileDevnetClaim(authorization.claims, attempt.id);
       onChange();
     } catch (cause) {

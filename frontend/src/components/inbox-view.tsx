@@ -2,26 +2,27 @@
 
 import Link from "next/link";
 import { WalletDialogButton } from "@/components/wallet-dialog";
-import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { MAX_BUDGET_MICRO, PRESET_BUDGETS_MICRO, validOpportunityBudget, type AlertSettings } from "@paritypilot/domain";
-import { PublicKey } from "@solana/web3.js";
 import { Shell } from "@/components/shell";
 import { useLiveWallet } from "@/lib/live-session";
 import { backendUrl } from "@/lib/backend";
 import { usePurpose } from "@/lib/purpose";
 import { useActionScope } from "@/lib/action-scope";
 import { readBudget } from "@/lib/rows";
+import { isSolanaAddress } from "@/lib/solana-address";
 import { acknowledgeInboxItems, readAlertPreferences, readWalletInbox, saveAlertPreferences, updatePushSubscription } from "@/wallet/inbox-client";
 
-export function InboxView() {
+export function InboxView({ initialTab = "notices", requestedBudget = null }: {
+  initialTab?: "notices" | "settings";
+  requestedBudget?: string | null;
+}) {
   const { wallet } = useLiveWallet();
-  return <InboxSession key={`${wallet.session?.kind}:${wallet.session?.publicKey}`} />;
+  return <InboxSession key={`${wallet.session?.kind}:${wallet.session?.publicKey}`} initialTab={initialTab} requestedBudget={requestedBudget} />;
 }
 
-function InboxSession() {
-  const params = useSearchParams();
-  const [tab, setTab] = useState<"notices" | "settings">(params.get("tab") === "settings" ? "settings" : "notices");
+function InboxSession({ initialTab, requestedBudget: rawRequestedBudget }: { initialTab: "notices" | "settings"; requestedBudget: string | null }) {
+  const [tab, setTab] = useState<"notices" | "settings">(initialTab);
   const { wallet, matches } = useLiveWallet();
   const beginAction = useActionScope();
   const [cursor, setCursor] = useState<string>();
@@ -38,8 +39,7 @@ function InboxSession() {
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
-  const requestedMicro = params.get("budget");
-  const requestedBudget = params.get("tab") === "settings" && validOpportunityBudget(requestedMicro) ? requestedMicro : null;
+  const requestedBudget = initialTab === "settings" && validOpportunityBudget(rawRequestedBudget) ? rawRequestedBudget : null;
   const savedSettings = alerts.state.phase === "ready" ? alerts.state.data : null;
   const base = draft ?? savedSettings;
   const chosenBudget = budgetDraft !== undefined ? budgetDraft : requestedBudget ?? base?.opportunityBudgetMicro ?? null;
@@ -261,7 +261,7 @@ function noticeDestination(href: string) {
     const budget = url.searchParams.get("budget");
     const strategy = url.searchParams.get("strategy");
     try {
-      if (new PublicKey(group).toBase58() !== group || !validOpportunityBudget(budget) ||
+      if (!isSolanaAddress(group) || !validOpportunityBudget(budget) ||
           [...url.searchParams.keys()].some(key => key !== "budget" && key !== "strategy") ||
           url.searchParams.getAll("budget").length !== 1 || url.searchParams.getAll("strategy").length > 1 ||
           (strategy !== null && strategy !== "yes" && strategy !== "no")) return "/inbox";

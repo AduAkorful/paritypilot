@@ -1,7 +1,7 @@
-import { PublicKey } from "@solana/web3.js";
 import { manualBasketStatus, validTrackingBudget, type TrackedBasket, type TrackedBasketInspection, type TrackedBasketList } from "@paritypilot/domain";
 import type { ManualLegPreview } from "@paritypilot/protocol";
 import { requestBasketTracking } from "./basket-auth";
+import { isSolanaAddress } from "@/lib/solana-address";
 
 type Session = Omit<Parameters<typeof requestBasketTracking>[0], "body"> & { isCurrent: () => boolean };
 type FirstLegPreview = ManualLegPreview & { id: string; version: number; executionEnabled: false };
@@ -37,7 +37,7 @@ export async function trackManualBasket(session: Session, input: {
   requestId: string; groupAddress: string; budgetMicro: bigint; acknowledgeManualRisk: true; strategy?: "yes" | "no"; yesRiskReviewVersion?: number;
 }): Promise<TrackedBasket> {
   const { requestId, groupAddress, budgetMicro, acknowledgeManualRisk } = input;
-  if (new PublicKey(groupAddress).toBase58() !== groupAddress || !validTrackingBudget(budgetMicro.toString()) || acknowledgeManualRisk !== true) {
+  if (!isSolanaAddress(groupAddress) || !validTrackingBudget(budgetMicro.toString()) || acknowledgeManualRisk !== true) {
     throw new Error("A valid market, budget, and manual risk acknowledgement are required.");
   }
   const result = await readBasket(session, {

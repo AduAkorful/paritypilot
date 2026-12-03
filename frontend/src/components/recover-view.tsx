@@ -62,7 +62,7 @@ export function RecoverView() {
     setBusy(true);
     setError(null);
     try {
-      const authorization = wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
       if (leg !== undefined) {
         const prepared = await prepareReduction(authorization.basket, inspection.id, inspection.version, leg);
         if (prepared.preview.marketAddress !== inspection.basket.legs[leg].address ||

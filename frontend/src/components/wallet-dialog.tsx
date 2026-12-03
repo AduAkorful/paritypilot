@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useAppWallet } from "@/components/providers";
 import { musdc, sol } from "@/lib/money";
 
@@ -12,13 +12,17 @@ export function WalletDialogButton({ children, className, initialOpen = false, n
   children: React.ReactNode; className?: string; initialOpen?: boolean; next?: string; continueWhenConnected?: boolean;
 }) {
   const wallet = useAppWallet();
+  const refreshWalletOptions = wallet.refreshWalletOptions;
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
-  const open = () => { if (dialog.current && !dialog.current.open) dialog.current.showModal(); };
+  const open = useCallback(() => {
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
+    void refreshWalletOptions();
+  }, [refreshWalletOptions]);
   useEffect(() => {
     if (initialOpen) open();
-  }, [initialOpen]);
+  }, [initialOpen, open]);
   const budgetText = next ? new URL(next, "http://127.0.0.1").searchParams.get("budget") : null;
   const budget = budgetText && /^\d+$/.test(budgetText) ? BigInt(budgetText) : null;
   return <>
@@ -45,7 +49,7 @@ export function WalletDialogButton({ children, className, initialOpen = false, n
         {wallet.session?.connectionState === "connected" && next ? <button type="button" onClick={() => { dialog.current?.close(); router.push(next); }} className={`${action} mt-5`}>{next.startsWith("/review?") ? "Continue to review" : "Continue"}</button> : null}
         <section className="mt-5 border-t border-line pt-4" aria-label="Available wallets">
           <h3 className="text-sm font-medium">{wallet.session ? "Switch wallet" : "Detected wallets"}</h3>
-          {wallet.walletOptions.length ? <ul className="mt-2 space-y-2">
+          {wallet.walletOptionsLoading ? <p role="status" className="mt-2 text-sm text-muted">Looking for connected wallets…</p> : wallet.walletOptions.length ? <ul className="mt-2 space-y-2">
             {wallet.walletOptions.map(option => {
               const active = wallet.session?.walletName === option.name;
               return <li key={option.id}><button type="button" disabled={active || wallet.connectingWallet} aria-label={active ? `${option.name} connected` : `Connect ${option.name}`} onClick={() => void wallet.connectWallet(option)} className="flex w-full items-center justify-between gap-4 rounded-xl border border-line px-4 py-3 text-left text-sm enabled:hover:border-rule disabled:opacity-60">

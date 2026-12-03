@@ -1,19 +1,13 @@
 import { Keypair } from "@solana/web3.js";
+import { ACTIVE_WALLET_KEY, GUEST_STORAGE_KEY, rememberActiveWallet } from "./guest-storage";
+import type { GuestStore } from "./guest-storage";
+export { ACTIVE_WALLET_KEY, GUEST_STORAGE_KEY, readActiveWallet, rememberActiveWallet } from "./guest-storage";
+export type { ActiveWallet, GuestStore } from "./guest-storage";
 
 export type GuestIdentity = {
   publicKey: string;
   secretKey: Uint8Array;
 };
-
-export type GuestStore = {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-};
-
-export const GUEST_STORAGE_KEY = "paritypilot.guest.v1";
-export const ACTIVE_WALLET_KEY = "paritypilot.wallet.active";
-export type ActiveWallet = "guest" | "phantom" | `standard:${string}`;
 
 export function createGuestIdentity(): GuestIdentity {
   const keypair = Keypair.generate();
@@ -29,7 +23,7 @@ export function saveGuest(store: GuestStore, identity: GuestIdentity): void {
     GUEST_STORAGE_KEY,
     JSON.stringify({ v: 1, publicKey: identity.publicKey, secretKey: Array.from(identity.secretKey) }),
   );
-  store.setItem(ACTIVE_WALLET_KEY, "guest");
+  rememberActiveWallet(store, "guest");
 }
 
 export function loadGuest(store: GuestStore): GuestIdentity | null {
@@ -53,13 +47,4 @@ export function loadGuest(store: GuestStore): GuestIdentity | null {
 export function forgetGuest(store: GuestStore): void {
   store.removeItem(GUEST_STORAGE_KEY);
   if (store.getItem(ACTIVE_WALLET_KEY) === "guest") store.removeItem(ACTIVE_WALLET_KEY);
-}
-
-export function rememberActiveWallet(store: GuestStore, kind: ActiveWallet): void {
-  store.setItem(ACTIVE_WALLET_KEY, kind);
-}
-
-export function readActiveWallet(store: GuestStore): ActiveWallet | null {
-  const value = store.getItem(ACTIVE_WALLET_KEY);
-  return value === "guest" || value === "phantom" || value?.startsWith("standard:") ? value as ActiveWallet : null;
 }

@@ -28,16 +28,17 @@ export function PositionsView() {
 function PositionPages() {
   const { wallet } = useLiveWallet();
   const configured = backendUrl();
+  const backendOrigin = configured.ok ? configured.origin : null;
   const [marketCursor, setMarketCursor] = useState<string>();
   const [basketCursor, setBasketCursor] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const positions = usePurpose("portfolio", `positions:${refresh}:${marketCursor ?? ""}:${basketCursor ?? ""}`,
     session => readWalletPositions(session, { marketCursor, basketCursor }));
   useEffect(() => {
-    const session = wallet.session && configured.ok ? readSession(configured.origin, wallet.session.publicKey) : null;
-    if (!session || !configured.ok || !wallet.session) return;
-    return listenForWalletChanges({ backend: configured.origin, wallet: wallet.session.publicKey, token: session.token, onChange: () => setRefresh(value => value + 1) });
-  }, [wallet.session, configured.ok]);
+    const session = wallet.session && backendOrigin ? readSession(backendOrigin, wallet.session.publicKey) : null;
+    if (!session || !backendOrigin || !wallet.session) return;
+    return listenForWalletChanges({ backend: backendOrigin, wallet: wallet.session.publicKey, token: session.token, onChange: () => setRefresh(value => value + 1) });
+  }, [wallet.session, backendOrigin]);
   useEffect(() => {
     const refreshVisible = () => { if (document.visibilityState === "visible") setRefresh(value => value + 1); };
     const timer = window.setInterval(refreshVisible, 30_000);

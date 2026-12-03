@@ -11,28 +11,16 @@ import {
   type SeparatedBalances,
   type WalletSession,
 } from "@paritypilot/domain/wallet";
-import { Connection, PublicKey } from "@solana/web3.js";
-import { DEVNET_MUSDC_MINT, PREDICT_PROGRAM_ID, assertDevnetSendAllowed, type NetworkConfig } from "@paritypilot/protocol/network";
-import { readOwnerBalances } from "@paritypilot/protocol/balances";
-import {
-  createGuestIdentity,
-  forgetGuest,
-  loadGuest,
-  readActiveWallet,
-  rememberActiveWallet,
-  saveGuest,
-  type GuestStore,
-} from "./guest";
-import { fundingAllowed, requestGuestFunds, type FaucetReport } from "./funding";
+import type { NetworkConfig } from "@paritypilot/protocol/network";
+import { readActiveWallet, rememberActiveWallet, type GuestStore } from "./guest-storage";
+import type { FaucetReport } from "./funding";
 import { ALERT_PREFERENCE_AUTH_PREFIX } from "@paritypilot/domain/wallet-alert-preferences";
 import { NOTIFICATION_AUTH_PREFIX } from "@paritypilot/domain/wallet-notifications";
 import { CLAIM_AUTH_PREFIX, SETTLEMENT_AUTH_PREFIX } from "@paritypilot/domain/wallet-settlement";
 import { BASKET_AUTH_PREFIX } from "@paritypilot/domain/wallet-basket";
-import { signGuestRead, signGuestBasket, signGuestSettlement, signGuestClaim, signGuestNotifications, signGuestAlertPreferences, signGuestOperator } from "./read-auth";
-import { bindWalletExecution } from "./execution-authorization";
-import { describeConnectError, type BrowserWalletProvider } from "./phantom";
-import { getWallets } from "@wallet-standard/app";
-import { installedWalletOptions, resolveInstalledWallet, type WalletOption } from "./standard-wallet";
+import type { bindWalletExecution } from "./execution-authorization";
+import type { BrowserWalletProvider } from "./phantom";
+import type { WalletOption } from "./standard-wallet";
 import { backendUrl } from "../lib/backend";
 import { revokeReadSession } from "./read-session";
 
@@ -48,6 +36,8 @@ export type WalletView = {
   status: string | null;
   pendingCount: number;
   walletOptions: WalletOption[];
+  walletOptionsLoading: boolean;
+  refreshWalletOptions: () => Promise<void>;
   connectingWallet: boolean;
   createGuest: () => Promise<void>;
   connectWallet: (option: WalletOption) => Promise<void>;
@@ -61,17 +51,18 @@ export type WalletView = {
   signNotificationMessage: (message: string) => Promise<Uint8Array>;
   signAlertSettingsMessage: (message: string) => Promise<Uint8Array>;
   signOperatorMessage: (message: string) => Promise<Uint8Array>;
-  executionAuthorization: (session: WalletSession, backend: string, signal: AbortSignal) => ReturnType<typeof bindWalletExecution>;
+  executionAuthorization: (session: WalletSession, backend: string, signal: AbortSignal) => Promise<ReturnType<typeof bindWalletExecution>>;
 };
 
-const walletMessagePurposes = {
-  portfolio: { prefix: "ParityPilot wallet read authorization v1\nPurpose: Read portfolio and activity only\n", sign: signGuestRead },
-  baskets: { prefix: BASKET_AUTH_PREFIX, sign: signGuestBasket },
-  settlement: { prefix: SETTLEMENT_AUTH_PREFIX, sign: signGuestSettlement },
-  claims: { prefix: CLAIM_AUTH_PREFIX, sign: signGuestClaim },
-  notifications: { prefix: NOTIFICATION_AUTH_PREFIX, sign: signGuestNotifications },
-  "alert-settings": { prefix: ALERT_PREFERENCE_AUTH_PREFIX, sign: signGuestAlertPreferences },
-};
+const walletMessagePrefixes = {
+  portfolio: "ParityPilot wallet read authorization v1\nPurpose: Read portfolio and activity only\n",
+  baskets: BASKET_AUTH_PREFIX,
+  settlement: SETTLEMENT_AUTH_PREFIX,
+  claims: CLAIM_AUTH_PREFIX,
+  notifications: NOTIFICATION_AUTH_PREFIX,
+  "alert-settings": ALERT_PREFERENCE_AUTH_PREFIX,
+} as const;
+type WalletMessagePurpose = keyof typeof walletMessagePrefixes;
 
 function walletConnectionState(provider: BrowserWalletProvider): WalletSession["connectionState"] {
   return provider.supportsDevnet?.() === false ? "wrong_network" : "connected";
@@ -86,30 +77,38 @@ function browserStore(): GuestStore {
   return localStorage;
 }
 
-function publicNetwork(): NetworkConfig {
-  return {
+async function loadPublicNetwork(): Promise<NetworkConfig> {
+  const networkModule = await import("@paritypilot/protocol/network");
+  const network: NetworkConfig = {
     cluster: process.env.NEXT_PUBLIC_SOLANA_CLUSTER ?? "devnet",
     rpcUrl: process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com",
-    programId: process.env.NEXT_PUBLIC_PREDICT_PROGRAM_ID ?? PREDICT_PROGRAM_ID,
-    collateralMint: process.env.NEXT_PUBLIC_PREDICT_COLLATERAL_MINT ?? DEVNET_MUSDC_MINT,
+    programId: process.env.NEXT_PUBLIC_PREDICT_PROGRAM_ID ?? networkModule.PREDICT_PROGRAM_ID,
+    collateralMint: process.env.NEXT_PUBLIC_PREDICT_COLLATERAL_MINT ?? networkModule.DEVNET_MUSDC_MINT,
   };
+  networkModule.assertDevnetSendAllowed(network);
+  return network;
+}
+
+async function signGuestPurpose(purpose: WalletMessagePurpose, secret: Uint8Array, message: string): Promise<Uint8Array> {
+  const signer = await import("./read-auth");
+  switch (purpose) {
+    case "portfolio": return signer.signGuestRead(secret, message);
+    case "baskets": return signer.signGuestBasket(secret, message);
+    case "settlement": return signer.signGuestSettlement(secret, message);
+    case "claims": return signer.signGuestClaim(secret, message);
+    case "notifications": return signer.signGuestNotifications(secret, message);
+    case "alert-settings": return signer.signGuestAlertPreferences(secret, message);
+  }
 }
 
 export function useWallet(): WalletView {
-  const network = publicNetwork();
-  let networkRefusal: string | null = null;
-  try {
-    assertDevnetSendAllowed(network);
-  } catch (error) {
-    networkRefusal = error instanceof Error ? error.message : "This screen is locked to devnet.";
-  }
-
   const sessionRef = useRef<WalletSession | null>(null);
   const secretRef = useRef<Uint8Array | null>(null);
   const providerRef = useRef<BrowserWalletProvider | null>(null);
   const connectingRef = useRef(false);
   const busyRef = useRef(false);
   const [session, setSession] = useState<WalletSession | null>(null);
+  const [networkRefusal, setNetworkRefusal] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingWalletAction[]>([]);
   const [balances, setBalances] = useState<SeparatedBalances | null>(null);
   const [balanceError, setBalanceError] = useState<string | null>(null);
@@ -119,6 +118,8 @@ export function useWallet(): WalletView {
   const [nowUnix, setNowUnix] = useState(0);
   const [status, setStatus] = useState<string | null>(null);
   const [walletOptions, setWalletOptions] = useState<WalletOption[]>([]);
+  const [walletOptionsLoading, setWalletOptionsLoading] = useState(false);
+  const optionsLoadingRef = useRef(false);
   const [connectingWallet, setConnectingWallet] = useState(false);
 
   const adopt = useCallback((next: WalletSession | null) => {
@@ -136,9 +137,22 @@ export function useWallet(): WalletView {
 
   const readBalances = useCallback(
     async (publicKey: string) => {
-      if (networkRefusal || !network.rpcUrl) return;
+      if (networkRefusal) return;
       setBalanceError(null);
+      let network: NetworkConfig;
       try {
+        network = await loadPublicNetwork();
+        setNetworkRefusal(null);
+      } catch (error) {
+        setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet.");
+        if (sessionRef.current?.publicKey === publicKey) setBalanceError("Devnet configuration is unavailable.");
+        return;
+      }
+      if (!network.rpcUrl) return;
+      try {
+        const [{ Connection, PublicKey }, { readOwnerBalances }] = await Promise.all([
+          import("@solana/web3.js"), import("@paritypilot/protocol/balances"),
+        ]);
         const connection = new Connection(network.rpcUrl, "confirmed");
         const read = await readOwnerBalances(connection, new PublicKey(publicKey), new PublicKey(network.collateralMint));
         if (sessionRef.current?.publicKey === publicKey) setBalances(read);
@@ -146,7 +160,7 @@ export function useWallet(): WalletView {
         if (sessionRef.current?.publicKey === publicKey) setBalanceError("Devnet balances could not be read.");
       }
     },
-    [network.collateralMint, network.rpcUrl, networkRefusal],
+    [networkRefusal],
   );
 
   const refreshBalances = useCallback(async () => {
@@ -158,13 +172,18 @@ export function useWallet(): WalletView {
     if (!session || session.kind !== "guest" || networkRefusal || busyRef.current) return;
     const now = Math.floor(Date.now() / 1000);
     setNowUnix(now);
-    if (!fundingAllowed({ inFlight: fundingInFlight, retryAfterUnix, nowUnix: now })) return;
+    if (!canRequestFunds({ inFlight: fundingInFlight, retryAfterUnix, nowUnix: now })) return;
     busyRef.current = true;
     setFundingInFlight(true);
     try {
+      await loadPublicNetwork();
+      setNetworkRefusal(null);
+      const { requestGuestFunds } = await import("./funding");
       const report = await requestGuestFunds(session.publicKey);
       setFunding(report);
       if (report.retryAfterSeconds !== null) setRetryAfterUnix(now + report.retryAfterSeconds);
+    } catch (error) {
+      setNetworkRefusal(error instanceof Error ? error.message : "Devnet test funds could not be requested.");
     } finally {
       busyRef.current = false;
       setFundingInFlight(false);
@@ -177,6 +196,10 @@ export function useWallet(): WalletView {
     busyRef.current = true;
     setFundingInFlight(true);
     try {
+      try { await loadPublicNetwork(); setNetworkRefusal(null); }
+      catch (error) { setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet."); return; }
+      const { createGuestIdentity, loadGuest, saveGuest } = await import("./guest");
+      const { requestGuestFunds } = await import("./funding");
       const restoredGuest = loadGuest(browserStore());
       const identity = restoredGuest ?? createGuestIdentity();
       if (restoredGuest) rememberActiveWallet(browserStore(), "guest");
@@ -199,15 +222,33 @@ export function useWallet(): WalletView {
     }
   }, [adopt, networkRefusal, readBalances]);
 
+  const refreshWalletOptions = useCallback(async () => {
+    if (optionsLoadingRef.current) return;
+    optionsLoadingRef.current = true;
+    setWalletOptionsLoading(true);
+    try {
+      const { installedWalletOptions } = await import("./standard-wallet");
+      setWalletOptions(installedWalletOptions());
+    } catch {
+      setStatus("Wallet extensions could not be detected in this browser.");
+    } finally {
+      optionsLoadingRef.current = false;
+      setWalletOptionsLoading(false);
+    }
+  }, []);
+
   const connectWallet = useCallback(async (option: WalletOption) => {
     if (networkRefusal) return;
     if (connectingRef.current) return;
-    const provider = resolveInstalledWallet(option.id);
-    if (!provider) { setStatus(`${option.name} is no longer available in this browser.`); return; }
     connectingRef.current = true;
     setConnectingWallet(true);
     const previous = sessionRef.current;
     try {
+      await loadPublicNetwork();
+      setNetworkRefusal(null);
+      const { resolveInstalledWallet } = await import("./standard-wallet");
+      const provider = resolveInstalledWallet(option.id);
+      if (!provider) { setStatus(`${option.name} is no longer available in this browser.`); return; }
       const connected = await provider.connect();
       if (sessionRef.current !== previous) return;
       providerRef.current = provider;
@@ -216,7 +257,11 @@ export function useWallet(): WalletView {
       adopt(externalSession(connected.publicKey.toBase58(), option, provider));
       setStatus(null);
     } catch (error) {
-      setStatus(describeConnectError(error));
+      if (error instanceof Error && /Devnet|network|program|collateral/i.test(error.message)) setNetworkRefusal(error.message);
+      else {
+        const { describeConnectError } = await import("./phantom");
+        setStatus(describeConnectError(error));
+      }
     } finally {
       connectingRef.current = false;
       setConnectingWallet(false);
@@ -242,17 +287,19 @@ export function useWallet(): WalletView {
     }
   }, [adopt]);
 
-  const signPurposeMessage = useCallback(async (message: string, purpose: keyof typeof walletMessagePurposes, expected?: WalletSession) => {
+  const signPurposeMessage = useCallback(async (message: string, purpose: WalletMessagePurpose, expected?: WalletSession) => {
     const current = sessionRef.current;
-    const { prefix, sign } = walletMessagePurposes[purpose];
+    const prefix = walletMessagePrefixes[purpose];
     if (!current || current.connectionState !== "connected" || (expected !== undefined && current !== expected) || networkRefusal ||
         !message.startsWith(prefix) || !message.includes(`\nWallet: ${current.publicKey}\n`)) {
       throw new Error("Connect the wallet again before verifying ownership.");
     }
+    try { await loadPublicNetwork(); setNetworkRefusal(null); }
+    catch (error) { setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet."); throw error; }
     let signature: Uint8Array;
     if (current.kind === "guest") {
       if (!secretRef.current) throw new Error("Guest wallet is unavailable.");
-      signature = await sign(secretRef.current, message);
+      signature = await signGuestPurpose(purpose, secretRef.current, message);
     } else {
       const provider = providerRef.current;
       if (!provider?.signMessage || provider.publicKey?.toBase58() !== current.publicKey) throw new Error("This wallet cannot sign a read message.");
@@ -277,9 +324,12 @@ export function useWallet(): WalletView {
     if (!current || current.connectionState !== "connected" || networkRefusal || !message.startsWith(prefix) || !message.includes(`\nOperator: ${current.publicKey}\n`)) {
       throw new Error("Connect the operator wallet again before signing.");
     }
+    try { await loadPublicNetwork(); setNetworkRefusal(null); }
+    catch (error) { setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet."); throw error; }
     let signature: Uint8Array;
     if (current.kind === "guest") {
       if (!secretRef.current) throw new Error("Guest wallet is unavailable.");
+      const { signGuestOperator } = await import("./read-auth");
       signature = await signGuestOperator(secretRef.current, message);
     } else {
       const provider = providerRef.current;
@@ -291,20 +341,29 @@ export function useWallet(): WalletView {
     return signature;
   }, [networkRefusal]);
 
-  const executionAuthorization = useCallback((expected: WalletSession, backend: string, signal: AbortSignal) =>
-    bindWalletExecution({
-      session: expected, backend, signal, hosted: process.env.NEXT_PUBLIC_HOSTED_DEVNET_EXECUTION === "1",
-      network: { cluster: network.cluster, rpcUrl: network.rpcUrl, programId: network.programId, collateralMint: network.collateralMint },
+  const executionAuthorization = useCallback(async (expected: WalletSession, backend: string, signal: AbortSignal) => {
+    let network: NetworkConfig;
+    try { network = await loadPublicNetwork(); setNetworkRefusal(null); }
+    catch (error) { setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet."); throw error; }
+    const [{ bindWalletExecution }, { Connection }] = await Promise.all([
+      import("./execution-authorization"), import("@solana/web3.js"),
+    ]);
+    return bindWalletExecution({
+      session: expected, backend, signal, hosted: process.env.NEXT_PUBLIC_HOSTED_DEVNET_EXECUTION === "1", network,
       currentSession: () => sessionRef.current,
       guestSecret: () => secretRef.current,
       browserProvider: () => providerRef.current,
       readGenesisHash: () => new Connection(network.rpcUrl, "confirmed").getGenesisHash(),
       signPurpose: signPurposeMessage,
-    }), [network.cluster, network.rpcUrl, network.programId, network.collateralMint, signPurposeMessage]);
+    });
+  }, [signPurposeMessage]);
 
   const forget = useCallback(async () => {
     const current = sessionRef.current, provider = providerRef.current;
-    if (current?.kind === "guest") forgetGuest(browserStore());
+    if (current?.kind === "guest") {
+      const { forgetGuest } = await import("./guest");
+      forgetGuest(browserStore());
+    }
     if (current && current.kind !== "guest") browserStore().removeItem("paritypilot.wallet.active");
     secretRef.current = null;
     providerRef.current = null;
@@ -321,16 +380,6 @@ export function useWallet(): WalletView {
     return () => clearTimeout(timer);
   }, [retryAfterUnix]);
 
-  useEffect(() => {
-    const registry = getWallets();
-    const sync = () => setWalletOptions(installedWalletOptions());
-    const offRegister = registry.on("register", sync);
-    const offUnregister = registry.on("unregister", sync);
-    queueMicrotask(sync);
-    window.addEventListener("focus", sync);
-    return () => { offRegister(); offUnregister(); window.removeEventListener("focus", sync); };
-  }, []);
-
   const storedWallet = typeof window === "undefined" ? null : readActiveWallet(browserStore());
   const storedOption = walletOptions.find(option => option.id === storedWallet);
   const storedWalletName = storedOption?.name;
@@ -341,6 +390,7 @@ export function useWallet(): WalletView {
     async function restore() {
       if (!canRestore()) return;
       if (storedWallet === "guest") {
+        const { loadGuest } = await import("./guest");
         const loaded = loadGuest(browserStore());
         if (loaded) {
           secretRef.current = loaded.secretKey;
@@ -349,6 +399,7 @@ export function useWallet(): WalletView {
         return;
       }
       if (!storedWallet) return;
+      const { resolveInstalledWallet } = await import("./standard-wallet");
       const provider = resolveInstalledWallet(storedWallet);
       if (!provider) return;
       try {
@@ -422,6 +473,8 @@ export function useWallet(): WalletView {
     status,
     pendingCount: pending.length,
     walletOptions,
+    walletOptionsLoading,
+    refreshWalletOptions,
     connectingWallet,
     createGuest,
     connectWallet,

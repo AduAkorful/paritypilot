@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+.market-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 18rem;
+}
+
 @source "./**/*.{ts,tsx}";
 @source "../components/**/*.{ts,tsx}";
 @source "../lib/**/*.{ts,tsx}";
