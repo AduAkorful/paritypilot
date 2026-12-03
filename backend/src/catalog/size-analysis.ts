@@ -2,7 +2,8 @@ import { PublicKey } from "@solana/web3.js";
 import { bestTestedScenario, classifyGroup, QUOTE_MAX_AGE_SECONDS, REGULAR_CUTOFF_SECONDS, SCANNER_MAX_AGE_SECONDS, type ObservedGroup, type ScannerSizing, type Strategy } from "@paritypilot/domain";
 import { analyzeMarketSizes, assertDevnetSendAllowed, openReadClient, readQuoteGroup, type NetworkConfig } from "@paritypilot/protocol";
 import { CatalogRequestError, type CatalogService } from "./service.js";
-type ChainReader = (address: string) => Promise<{ group: ObservedGroup; markets: (object | null)[] }>;
+export type SizeSnapshot = { group: ObservedGroup; markets: (object | null)[] };
+type ChainReader = (address: string) => Promise<SizeSnapshot>;
 export class SizeAnalysisService {
   private readonly read: ChainReader;
   constructor(private readonly catalog: CatalogService, private readonly network: NetworkConfig, reader?: ChainReader, private readonly now=()=>Math.floor(Date.now()/1000)) {
@@ -14,11 +15,11 @@ export class SizeAnalysisService {
       return row;
     });
   }
-  async analyze(address:string, budgets:bigint[], slippageBps:number, strategy:Strategy, compare = false): Promise<ScannerSizing> {
+  async analyze(address:string, budgets:bigint[], slippageBps:number, strategy:Strategy, compare = false, snapshot?: SizeSnapshot): Promise<ScannerSizing> {
     try { if(new PublicKey(address).toBase58()!==address)throw Error(); } catch { throw new CatalogRequestError("Canonical group address required.",400); }
     const approved=await this.catalog.get(address), audit=approved?await this.catalog.approvals(address):[];
     if(!approved || approved.approvalStatus!=="approved" || !approved.approvedFingerprint || !audit.some(a=>a.newStatus==="approved"&&a.fingerprint===approved.approvedFingerprint&&a.reviewEvidence))throw new CatalogRequestError("Reviewed approved market required.",404);
-    const row=await this.read(address), now=this.now();
+    const row=snapshot ?? await this.read(address), now=this.now();
     if(row.group.groupAddress!==address)throw new CatalogRequestError("Market identity mismatch.",503);
     const decision=classifyGroup(row.group,{programId:this.network.programId,collateralMint:this.network.collateralMint,nowUnix:now,source:approved.source,approval:approved.approvalStatus,approvedFingerprint:approved.approvedFingerprint,quoteValidated:false,chainHalted:this.catalog.health.tradingSuspended});
     const age = now - row.group.observedAtUnix;

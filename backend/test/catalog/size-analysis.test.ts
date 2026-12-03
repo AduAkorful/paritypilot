@@ -31,7 +31,8 @@ test("size analysis uses actual fee-aware helper and requires fresh reviewed mar
  await f.approve();const yes=await f.service.analyze(f.address,[5000000n,10000000n],100,"yes");assert.equal(yes.executionEnabled,false);assert.equal(yes.simulated,false);assert.equal(yes.scenarios.length,3);assert.equal(yes.scenarios[0]?.coverage,"bounded_equal_quantity");assert.ok(yes.scenarios[0]?.allocations?.every(l=>BigInt(l.minimumOutputMicro)<=BigInt(l.expectedOutputMicro)));
  const no=await f.service.analyze(f.address,[5000000n,10000000n],100,"no");assert.equal(no.scenarios.length,3);assert.ok(no.scenarios.every(s=>s.status==="estimate" && BigInt(s.inputMicro!)<=BigInt(s.budgetMicro)));assert.equal(no.scenarios[0]?.budgetMicro,"5000000");
  const stricter=await f.service.analyze(f.address,[5000000n],0,"yes");assert.ok(BigInt(stricter.scenarios[0]!.baseline!.protectedPayoutMicro)>=BigInt(yes.scenarios[0]!.baseline!.protectedPayoutMicro));
- f.advance(6);await assert.rejects(f.service.analyze(f.address,[5000000n],100,"yes"),/expired/);
+ f.advance(6);const expiredDisplay=await f.service.analyze(f.address,[5000000n],100,"yes");
+ assert.equal(expiredDisplay.validUntilUnix,100000+5);assert.ok(expiredDisplay.validUntilUnix<100006);
 });
 test("market identity changes, revoked approval, and unbounded slippage fail closed",async()=>{
  const f=await fixture();await f.approve();await assert.rejects(f.service.analyze(f.address,[5000000n],101,"yes"),/Slippage/);
@@ -96,4 +97,63 @@ test("paired sizing uses one reviewed observation and keeps the primary response
   assert.deepEqual(paired.comparison?.scenarios.map(s => [s.strategy, s.budgetMicro]), [["yes", "5000000"], ["yes", "25000000"]]);
   assert.equal(paired.executionEnabled, false);
   assert.equal((await f.service.analyze(f.address, [5_000_000n], 100, "no")).comparison, undefined);
+});
+
+test("combined market sizing returns the exact supplied group and leg snapshot", async () => {
+  const f = await fixture();
+  const observed = await f.reader();
+  const { ScannerQuotes } = await import("../../src/catalog/scanner-quotes.js");
+  const { routeCatalog } = await import("../../src/catalog/http.js");
+  const scanner = new ScannerQuotes();
+  scanner.replace([observed]);
+  await f.approve();
+  f.catalog.noteAttempt(f.group.observedAtUnix, false, null);
+
+  let receivedSnapshot: unknown;
+  const response = await routeCatalog({
+    method: "GET", path: `/catalog/${f.address}/size-view`, body: {}, operator: null, cluster: "devnet", service: f.catalog,
+    isOperator: () => false, nowUnix: f.group.observedAtUnix, refresh: async () => {}, budgetMicro: 5_000_000n,
+    quoteAtBudget: (record, budget, now, strategy) => scanner.quote(record, budget, now, strategy),
+    marketSnapshot: () => observed,
+    sizeAnalysis: (group, budgets, slippage, strategy, compare, snapshot) => {
+      receivedSnapshot = snapshot;
+      return f.service.analyze(group, budgets, slippage, strategy, compare, snapshot);
+    },
+    sizeView: { budgetMicro: 5_000_000n, slippageBps: 100, strategy: "yes", compare: true },
+  });
+  assert.equal(response.status, 200);
+  const body = response.body as { market: { slot: string; observedAtUnix: number; quoteValidUntilUnix: number | null; strategy?: string }; sizing: { slot: string; observedAtUnix: number; validUntilUnix: number; strategy: string; comparison?: unknown } };
+  assert.equal(receivedSnapshot, observed);
+  assert.equal(f.calls(), 1, "combined analysis must not issue a second chain read");
+  assert.equal(body.market.strategy, "yes");
+  assert.equal(body.market.slot, body.sizing.slot);
+  assert.equal(body.market.observedAtUnix, body.sizing.observedAtUnix);
+  assert.equal(body.market.quoteValidUntilUnix, body.sizing.validUntilUnix);
+  assert.equal(body.sizing.strategy, "yes");
+  assert.ok(body.sizing.comparison);
+});
+
+test("past-market price batch preserves request order and rejects duplicate groups", async () => {
+  const groups = [key(), key()];
+  const calls: string[] = [];
+  const server = createServer(createCatalogHandler({
+    service: new CatalogService(new MemoryCatalogStore(), network, "memory"), cluster: "devnet", auth: null, isOperator: () => false,
+    refresh: async () => {},
+    intelligence: {
+      history: async () => null,
+      lastRecordedPrices: async group => { calls.push(group); return { groupAddress: group, cutoffUnix: 100, price: null }; },
+      report: async () => null, classify: async () => null,
+    },
+  }));
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const bound = server.address(); if (!bound || typeof bound === "string") throw Error();
+  const origin = `http://127.0.0.1:${bound.port}/catalog/last-recorded-prices`;
+  try {
+    const result = await fetch(`${origin}?group=${groups[0]}&group=${groups[1]}`);
+    assert.equal(result.status, 200);
+    const body = await result.json() as { prices: Array<{ groupAddress: string }> };
+    assert.deepEqual(body.prices.map(item => item.groupAddress), groups);
+    assert.deepEqual(calls, groups);
+    assert.equal((await fetch(`${origin}?group=${groups[0]}&group=${groups[0]}`)).status, 400);
+  } finally { server.close(); await once(server, "close"); }
 });

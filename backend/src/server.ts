@@ -7,6 +7,7 @@ import type { CatalogRecord } from "./catalog/store.js";
 import { routeCatalog } from "./catalog/http.js";
 import { MAX_BUDGET_MICRO, type GroupQuote, type Strategy } from "@paritypilot/domain";
 import { historyWindow } from "./intelligence/history.js";
+import type { SizeSnapshot } from "./catalog/size-analysis.js";
 import { OperatorAuth } from "./operator-auth/auth.js";
 import type { RealtimeHub } from "./realtime/hub.js";
 
@@ -25,7 +26,8 @@ export function createCatalogHandler(options: {
   refresh: () => Promise<void>;
   intelligence?: { history: (group: string, window: "24h" | "7d" | "30d", maximum: number) => Promise<unknown>; lastRecordedPrices?: (group: string) => Promise<unknown>; report: (body: Record<string, unknown>) => Promise<unknown>; classify: (operator: string, body: Record<string, unknown>) => Promise<unknown> };
   quoteAtBudget?: (record: CatalogRecord, budget: bigint, nowUnix: number, strategy?: "yes" | "no") => GroupQuote | null;
-  sizeAnalysis?: (group: string, budgets: bigint[], slippageBps: number, strategy: Strategy, compare?: boolean) => Promise<unknown>;
+  sizeAnalysis?: (group: string, budgets: bigint[], slippageBps: number, strategy: Strategy, compare?: boolean, snapshot?: SizeSnapshot) => Promise<unknown>;
+  marketSnapshot?: (group: string) => SizeSnapshot | null;
   operations?: { inspect: () => Promise<unknown>; pruneExpired: () => Promise<unknown> };
   walletRoute?: (path: string, body: unknown, bytes: Uint8Array, headers: IncomingMessage["headers"]) => Promise<{ status: number; body: unknown }>;
   realtime?: RealtimeHub;
@@ -59,7 +61,9 @@ export function createCatalogHandler(options: {
         const now = Date.now();
         for (const [key, entry] of publicCostRate) if (entry.until <= now) publicCostRate.delete(key);
         const entry = publicCostRate.get(clientIp) ?? { count: 0, until: now + 60_000 };
-        entry.count += /\/(size-analysis|history)$/.test(url.pathname) ? 5 : 1;
+        const batchPriceCost = url.pathname === "/catalog/last-recorded-prices"
+          ? Math.max(1, Math.ceil(url.searchParams.getAll("group").length / 10)) : 0;
+        entry.count += /\/(size-analysis|size-view|history)$/.test(url.pathname) ? 5 : batchPriceCost || 1;
         if (entry.count > 60 || (!publicCostRate.has(clientIp) && publicCostRate.size >= 1000)) {
           response.setHeader("retry-after", "60"); send(429, { error: "Market request limit reached." }); return;
         }
@@ -185,6 +189,30 @@ export function createCatalogHandler(options: {
         }
         return;
       }
+      const sizeViewPath = url.pathname.match(/^\/catalog\/([^/]+)\/size-view$/);
+      if (method === "GET" && sizeViewPath) {
+        if (!options.sizeAnalysis || !options.marketSnapshot) { send(503, { error: "Combined market sizing is unavailable." }); return; }
+        const allowed = new Set(["budget", "slippageBps", "strategy", "compare"]);
+        if ([...url.searchParams.keys()].some(key => !allowed.has(key)) || url.searchParams.getAll("budget").length !== 1 ||
+            url.searchParams.getAll("slippageBps").length !== 1 || url.searchParams.getAll("strategy").length !== 1 ||
+            url.searchParams.getAll("compare").length > 1 || (url.searchParams.has("compare") && url.searchParams.get("compare") !== "1")) {
+          send(400, { error: "Invalid combined sizing parameters." }); return;
+        }
+        const budget = url.searchParams.get("budget")!, slippage = url.searchParams.get("slippageBps")!, strategy = url.searchParams.get("strategy");
+        if (!/^(?:[3-9]|[1-9][0-9]{1,7}|100000000)$/.test(budget) || !/^(?:[0-9]|[1-9][0-9]|100)$/.test(slippage) || (strategy !== "yes" && strategy !== "no")) {
+          send(400, { error: "Invalid budget, slippage or strategy." }); return;
+        }
+        if (analysisActive) { send(503, { error: "Analysis is busy; retry shortly." }); return; }
+        analysisActive = true;
+        try {
+          const result = await routeCatalog({ method, path: url.pathname, body, operator: null, cluster: options.cluster, service: options.service,
+            isOperator: options.isOperator, nowUnix: Math.floor(Date.now() / 1000), refresh: options.refresh,
+            budgetMicro: BigInt(budget), quoteAtBudget: options.quoteAtBudget, sizeAnalysis: options.sizeAnalysis,
+            marketSnapshot: options.marketSnapshot, sizeView: { budgetMicro: BigInt(budget), slippageBps: Number(slippage), strategy, compare: url.searchParams.has("compare") } });
+          send(result.status, result.body);
+        } finally { analysisActive = false; }
+        return;
+      }
       const analysis = url.pathname.match(/^\/catalog\/([^/]+)\/size-analysis$/);
       if (method === "GET" && analysis) {
         if (!options.sizeAnalysis) { send(503,{error:"Size analysis unavailable."}); return; }
@@ -203,6 +231,24 @@ export function createCatalogHandler(options: {
         if ([...url.searchParams.keys()].some(k => !["window", "points"].includes(k)) || ["window", "points"].some(k=>url.searchParams.getAll(k).length>1)) { send(400, { error: "Unknown or duplicate history parameter." }); return; }
         const window = historyWindow(url.searchParams.get("window") ?? undefined), maximum = Number(url.searchParams.get("points") ?? 360);
         send(200, await options.intelligence.history(decodeURIComponent(history[1]!), window, maximum)); return;
+      }
+      if (method === "GET" && url.pathname === "/catalog/last-recorded-prices") {
+        const groups = url.searchParams.getAll("group");
+        if (!options.intelligence?.lastRecordedPrices) { send(503, { error: "Market history unavailable." }); return; }
+        let valid = groups.length > 0 && groups.length <= 100 && new Set(groups).size === groups.length;
+        if (valid) valid = groups.every(group => {
+          try { return new PublicKey(group).toBase58() === group; } catch { return false; }
+        });
+        if (!valid || [...url.searchParams.keys()].some(key => key !== "group")) { send(400, { error: "Choose one to 100 unique canonical market addresses." }); return; }
+        const prices: unknown[] = new Array(groups.length);
+        let cursor = 0;
+        await Promise.all(Array.from({ length: Math.min(8, groups.length) }, async () => {
+          while (cursor < groups.length) {
+            const index = cursor++;
+            prices[index] = await options.intelligence!.lastRecordedPrices!(groups[index]!);
+          }
+        }));
+        send(200, { prices }); return;
       }
       const lastPrices = url.pathname.match(/^\/catalog\/([^/]+)\/last-recorded-prices$/);
       if (method === "GET" && lastPrices) {
@@ -235,19 +281,20 @@ export function createCatalogHandler(options: {
         const budgets = url.searchParams.getAll("budget");
         const strategies = url.searchParams.getAll("strategy");
         const side = strategies[0];
-        if ([...url.searchParams.keys()].some(key => key !== "budget" && !(key === "strategy" && url.pathname === "/catalog")) ||
-            strategies.length > 1 || (side !== undefined && side !== "yes" && side !== "no" && side !== "both") ||
+        if ([...url.searchParams.keys()].some(key => key !== "budget" && !(key === "strategy" && (url.pathname === "/catalog" || url.pathname.startsWith("/catalog/") && side !== "both"))) ||
+            strategies.length > 1 || (side !== undefined && side !== "yes" && side !== "no" && (url.pathname === "/catalog" ? side !== "both" : true)) ||
             budgets.length !== 1 || !/^[1-9][0-9]{0,8}$/.test(budgets[0]!) ||
             BigInt(budgets[0]!) < 3n || BigInt(budgets[0]!) > MAX_BUDGET_MICRO) {
           send(400, { error: "Choose one valid basket budget and strategy." });
           return;
         }
-        catalogStrategy = side;
+        catalogStrategy = side as "yes" | "no" | "both" | undefined;
         budgetMicro = BigInt(budgets[0]!);
       }
       const result = await routeCatalog({ method, path: url.pathname, body, operator, cluster: options.cluster, service: options.service,
         isOperator: options.isOperator, nowUnix: Math.floor(Date.now() / 1000), refresh: options.refresh,
         budgetMicro, strategy: catalogStrategy, controlledGroupAddress: options.controlledGroupAddress, quoteAtBudget: options.quoteAtBudget,
+        sizeAnalysis: options.sizeAnalysis, marketSnapshot: options.marketSnapshot,
       });
       send(result.status, result.body);
     } catch (error) {

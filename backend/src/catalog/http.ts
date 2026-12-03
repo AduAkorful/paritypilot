@@ -1,7 +1,8 @@
-import type { ApprovalStatus, SourceClassification, GroupQuote, ScannerCatalog, ScannerMarket, ScannerRow } from "@paritypilot/domain";
+import type { ApprovalStatus, SourceClassification, GroupQuote, ScannerCatalog, ScannerMarket, ScannerRow, ScannerSizing, Strategy } from "@paritypilot/domain";
 import { DEFAULT_BUDGET_MICRO, QUOTE_MAX_AGE_SECONDS, REGULAR_CUTOFF_SECONDS, SCANNER_MAX_AGE_SECONDS, UNRESOLVED_WINNING_LEG, rankFreshQuotes } from "@paritypilot/domain";
 import { CatalogRequestError, type CatalogService } from "./service.js";
 import type { CatalogRecord } from "./store.js";
+import type { SizeSnapshot } from "./size-analysis.js";
 
 export type CatalogResponse = { status: number; body: unknown };
 
@@ -19,6 +20,9 @@ export async function routeCatalog(input: {
   strategy?: "yes" | "no" | "both";
   controlledGroupAddress?: string;
   quoteAtBudget?: (record: CatalogRecord, budget: bigint, nowUnix: number, strategy?: "yes" | "no") => GroupQuote | null;
+  sizeAnalysis?: (group: string, budgets: bigint[], slippageBps: number, strategy: Strategy, compare?: boolean, snapshot?: SizeSnapshot) => Promise<unknown>;
+  marketSnapshot?: (group: string) => SizeSnapshot | null;
+  sizeView?: { budgetMicro: bigint; slippageBps: number; strategy: Strategy; compare: boolean };
 }): Promise<CatalogResponse> {
   const { method, path } = input;
   if (method === "GET" && path === "/health") {
@@ -70,6 +74,39 @@ export async function routeCatalog(input: {
       executableRanking: [], protectedRanking, groups: rows,
     };
     return { status: 200, body };
+  }
+  const sizeView = path.match(/^\/catalog\/([^/]+)\/size-view$/);
+  if (method === "GET" && sizeView) {
+    if (!input.sizeAnalysis || !input.marketSnapshot || !input.sizeView) return { status: 503, body: { error: "Combined market sizing is unavailable." } };
+    const address = decodeURIComponent(sizeView[1]!);
+    const record = await input.service.get(address);
+    if (!record || !isPublicRecord(record)) return { status: 404, body: { error: "Group is not in the reviewed catalog." } };
+    const audit = await input.service.approvals(address);
+    const review = [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence)?.reviewEvidence;
+    if (!review) return { status: 404, body: { error: "Group review is incomplete." } };
+    const snapshot = input.marketSnapshot(address);
+    const quote = input.quoteAtBudget?.(record, input.sizeView.budgetMicro, input.nowUnix, input.sizeView.strategy === "yes" ? "yes" : "no") ?? null;
+    const market: ScannerMarket = { ...present(record, input.nowUnix, input.service, quote), review, decisionVersion: record.decisionVersion };
+    if (!snapshot || !record.observation || snapshot.group.groupAddress !== address || snapshot.group.slot !== record.observation.slot ||
+        snapshot.group.observedAtUnix !== record.observation.observedAtUnix) {
+      return { status: 200, body: { market, sizing: null, sizingError: "Market observation is refreshing. A current size is not available yet." } };
+    }
+    try {
+      const sizingResult = await input.sizeAnalysis(address, [input.sizeView.budgetMicro], input.sizeView.slippageBps, input.sizeView.strategy,
+        input.sizeView.compare, snapshot);
+      if (!sizingResult || typeof sizingResult !== "object" || Array.isArray(sizingResult)) {
+        return { status: 502, body: { error: "Sizing response is invalid." } };
+      }
+      const sizing = sizingResult as ScannerSizing;
+      if (sizing.slot !== snapshot.group.slot || sizing.observedAtUnix !== snapshot.group.observedAtUnix ||
+          market.slot !== sizing.slot || market.observedAtUnix !== sizing.observedAtUnix || market.quoteValidUntilUnix !== sizing.validUntilUnix) {
+        return { status: 409, body: { error: "Market observation changed during sizing. Retry for a coherent quote." } };
+      }
+      return { status: 200, body: { market, sizing } };
+    } catch (error) {
+      if (error instanceof CatalogRequestError) return { status: 200, body: { market, sizing: null, sizingError: error.message } };
+      throw error;
+    }
   }
   if (method === "POST" && path === "/catalog/review-queue") {
     const denied = requireOperator(input);
@@ -148,9 +185,11 @@ export async function routeCatalog(input: {
     const review = [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence)?.reviewEvidence;
     if (!review) return { status: 404, body: { ok: false, error: "Group review is incomplete." } };
     const budget = input.budgetMicro ?? DEFAULT_BUDGET_MICRO;
+    const strategy = input.strategy === "yes" ? "yes" : "no";
     const previous = storedQuote(record);
-    const quote = previous?.budgetMicro === budget.toString() ? previous
-      : input.quoteAtBudget?.(record, budget, input.nowUnix) ?? null;
+    const previousMatches = previous?.budgetMicro === budget.toString() &&
+      (strategy === "yes" ? previous.strategy === "yes" : previous.strategy === undefined || previous.strategy === "no");
+    const quote = previousMatches ? previous : input.quoteAtBudget?.(record, budget, input.nowUnix, strategy) ?? null;
     const body: ScannerMarket = { ...present(record, input.nowUnix, input.service, quote), review, decisionVersion: record.decisionVersion };
     return { status: 200, body };
   }
