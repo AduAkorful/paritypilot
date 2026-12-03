@@ -8,6 +8,7 @@ import { PrismaClient } from "@prisma/client";
 import { walletAlertPreferenceMessage, walletNotificationMessage, type ObservedGroup } from "@paritypilot/domain";
 import { WalletReadAuth } from "../wallet-auth/auth.js";
 import { bodyDigest } from "../operator-auth/auth.js";
+import { reviewQuoteFixture } from "../catalog/quote-fixture.js";
 import { CatalogService } from "../catalog/service.js";
 import { MemoryCatalogStore } from "../catalog/store.js";
 import { createCatalogHandler } from "../server.js";
@@ -47,14 +48,70 @@ test("settings require their own one-use signed action and are scoped to signer"
  const pk=createPrivateKey({key:Buffer.concat([Buffer.from("302e020100300506032b657004220420","hex"),Buffer.from(signer.secretKey.subarray(0,32))]),format:"der",type:"pkcs8"});
  async function proof(body:object,purpose:"settings"|"notifications"="settings") {const bytes=Buffer.from(JSON.stringify(body)),c=await(purpose==="settings"?auth:notificationAuth).issue(wallet,bodyDigest(bytes));return {bytes,headers:{"x-wallet-public-key":wallet,"x-wallet-challenge":c.id,"x-wallet-signature":sign(null,Buffer.from(purpose==="settings"?walletAlertPreferenceMessage(c):walletNotificationMessage(c)),pk).toString("base64")}};}
  const post=(p:Awaited<ReturnType<typeof proof>>)=>fetch(origin+"/wallet/alert-settings",{method:"POST",headers:p.headers,body:p.bytes});
- try{
+  const priorPushHosts=process.env.PUSH_ALLOWED_HOSTS;
+  try{
   assert.equal((await fetch(origin+"/wallet/alert-settings")).status,405);assert.equal((await fetch(origin+"/wallet/alert-settings",{method:"POST",body:'{"action":"read"}'})).status,403);
   assert.equal((await post(await proof({action:"read"},"notifications"))).status,403);
-  const read=await post(await proof({action:"read"}));assert.deepEqual(await read.json(),{wallet,cutoffAlerts:true,qualityAlerts:true});
+  const read=await post(await proof({action:"read"}));assert.deepEqual(await read.json(),{wallet,cutoffAlerts:true,qualityAlerts:true,opportunityBudgetMicro:null,minimumSurplusMicro:null,browserPushEnabled:false});
   const p=await proof({action:"update",cutoffAlerts:false,qualityAlerts:true});
   assert.equal((await post({...p,bytes:Buffer.from('{"action":"update","cutoffAlerts":true,"qualityAlerts":true}')})).status,403);
   assert.equal((await post(p)).status,200);assert.equal((await post(p)).status,403);
-  assert.deepEqual(await service.read(wallet),{wallet,cutoffAlerts:false,qualityAlerts:true});assert.deepEqual(await service.read(other),{wallet:other,cutoffAlerts:true,qualityAlerts:true});
+  assert.deepEqual(await service.read(wallet),{wallet,cutoffAlerts:false,qualityAlerts:true,opportunityBudgetMicro:null,minimumSurplusMicro:null,browserPushEnabled:false});assert.deepEqual(await service.read(other),{wallet:other,cutoffAlerts:true,qualityAlerts:true,opportunityBudgetMicro:null,minimumSurplusMicro:null,browserPushEnabled:false});
   assert.equal((await post(await proof({action:"update",cutoffAlerts:true,qualityAlerts:true,wallet:other}))).status,400);
- }finally{server.close();await once(server,"close");await db.walletAlertPreference.deleteMany({where:{wallet:{in:[wallet,other]}}});await db.walletAlertPreferenceChallenge.deleteMany({where:{wallet}});await db.walletNotificationChallenge.deleteMany({where:{wallet}});await db.$disconnect();}
+  for (const budget of ["2", "100000001", "075000000", 75000000]) {
+    const response = await post(await proof({ action: "update", cutoffAlerts: false, qualityAlerts: true, opportunityBudgetMicro: budget, minimumSurplusMicro: "1" }));
+    assert.equal(response.status, 400);
+  }
+  for (const budget of ["75375001", "100000000"]) {
+    const response = await post(await proof({ action: "update", cutoffAlerts: false, qualityAlerts: true, opportunityBudgetMicro: budget, minimumSurplusMicro: "50000" }));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).opportunityBudgetMicro, budget);
+  }
+  await service.write(wallet, false, true);
+  process.env.PUSH_ALLOWED_HOSTS="push.example.test";
+  const subscription={action:"push_subscribe",endpoint:"https://push.example.test/send/opaque",p256dh:"A".repeat(88),auth:"B".repeat(24)};
+  const subscribed=await post(await proof(subscription));assert.equal(subscribed.status,200);
+  assert.deepEqual(await service.read(wallet),{wallet,cutoffAlerts:false,qualityAlerts:true,opportunityBudgetMicro:null,minimumSurplusMicro:null,browserPushEnabled:true});
+  assert.equal((await post(await proof({action:"push_unsubscribe",endpoint:subscription.endpoint}))).status,200);
+  assert.equal((await post(await proof({...subscription,endpoint:"https://untrusted.example/send/opaque"}))).status,400);
+ }finally{if(priorPushHosts===undefined)delete process.env.PUSH_ALLOWED_HOSTS;else process.env.PUSH_ALLOWED_HOSTS=priorPushHosts;server.close();await once(server,"close");await db.walletPushSubscription.deleteMany({where:{wallet:{in:[wallet,other]}}});await db.walletAlertPreference.deleteMany({where:{wallet:{in:[wallet,other]}}});await db.walletAlertPreferenceChallenge.deleteMany({where:{wallet}});await db.walletNotificationChallenge.deleteMany({where:{wallet}});await db.$disconnect();}
+});
+
+test("opportunity alerts price and link the exact custom budget", { skip: !url }, async () => {
+  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const wallet = key(), groupAddress = key(), now = 100000;
+  const budget = 75_375_001n;
+  const catalog = new CatalogService(new MemoryCatalogStore(), { programId: "program", collateralMint: "mint" }, "memory");
+  const group: ObservedGroup = {
+    groupAddress, programId: "program", authority: key(), groupId: "1", name: "Alert fixture",
+    startUnix: now - 100, endUnix: now + 3600, resolved: false, winningLeg: 255, slot: "42", observedAtUnix: now,
+    legs: [0, 1, 2].map(i => ({ address: key(), groupAddress, collateralMint: "mint", endUnix: now + 3600, resolved: false, label: `Leg ${i}` })),
+  };
+  try {
+    const quote = reviewQuoteFixture(group);
+    await catalog.applyRead([group], now, false, [quote]);
+    await catalog.decide({
+      groupAddress, status: "approved", actor: "fixture", nowUnix: now,
+      rulesNote: "Fixture rules", riskNote: "Test only", reviewEvidence: {
+        authority: group.authority, deadlineUnix: group.endUnix, outcomes: group.legs.map(leg => ({ legAddress: leg.address, definition: leg.label })),
+        normalResolution: "One fixture wins", settlementEvidence: "Fixture", cancellationRules: "Fixture cancellation", rulesSource: "https://example.com/fixture",
+      },
+    });
+    await new AlertPreferences(db).write(wallet, true, true, budget.toString(), "50000");
+    const seen: bigint[] = [];
+    const runner = new TrackedMarketAlerts(db, catalog, (_record, requestedBudget) => {
+      if (requestedBudget !== budget) return null;
+      seen.push(requestedBudget);
+      return { ...quote.quote, budgetMicro: requestedBudget.toString(), quotedAtUnix: now, observationSlot: group.slot,
+        eligible: true, protectedSurplusMicro: "50000", reason: null };
+    });
+    await runner.run(now);
+    assert.ok(seen.length > 0 && seen.every(amount => amount === budget));
+    assert.equal((await db.walletNotification.findFirst({ where: { wallet } }))?.href, `/size/${groupAddress}?budget=${budget}&strategy=no`);
+  } finally {
+    await db.walletNotification.deleteMany({ where: { href: { startsWith: `/size/${groupAddress}?` } } });
+    await db.opportunityAlertState.deleteMany({ where: { groupAddress } });
+    await db.walletAlertPreference.deleteMany({ where: { wallet } });
+    await db.$disconnect();
+  }
 });

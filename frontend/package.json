@@ -15,7 +15,12 @@
     "@fontsource/ibm-plex-sans": "5.3.0",
     "@paritypilot/domain": "workspace:*",
     "@paritypilot/protocol": "workspace:*",
+    "@solana/wallet-standard-chains": "^1.1.2",
+    "@solana/wallet-standard-features": "^1.5.0",
     "@solana/web3.js": "1.98.4",
+    "@wallet-standard/app": "^1.1.1",
+    "@wallet-standard/base": "^1.1.1",
+    "@wallet-standard/features": "^1.1.1",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0"
