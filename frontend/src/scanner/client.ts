@@ -1,7 +1,7 @@
-import { PublicKey } from "@solana/web3.js";
 import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, type HistoricalClosePrices, type MarketHistoryWindow, type ScannerCatalog, type ScannerHistory, type ScannerMarket, type ScannerRow, type ScannerSizing, type Strategy } from "@paritypilot/domain";
 import { backendOrigin } from "../backend-origin";
 import { quoteFreshness } from "../wallet/quote-freshness";
+import { performanceApi, reportPerformance } from "@/lib/performance";
 
 type Options = { backend: string; signal?: AbortSignal };
 
@@ -11,7 +11,9 @@ export class ScannerRequestError extends Error {
 
 async function read(options: Options, path: string): Promise<unknown> {
   const endpoint = new URL(path, backendOrigin(options.backend));
+  const started = typeof performance !== "undefined" ? performance.now() : 0;
   const response = await fetch(endpoint, { cache: "no-store", redirect: "error", signal: options.signal });
+  if (started > 0) reportPerformance("API", performance.now() - started, performanceApi(endpoint.pathname));
   const body: unknown = await response.json().catch(error => {
     if (options.signal?.aborted) throw error;
     return null;
@@ -27,8 +29,8 @@ async function read(options: Options, path: string): Promise<unknown> {
 }
 
 function marketPath(address: string) {
-  if (new PublicKey(address).toBase58() !== address) throw new Error("A canonical Solana group address is required.");
-  return `/catalog/${address}`;
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) throw new Error("A canonical Solana group address is required.");
+  return `/catalog/${encodeURIComponent(address)}`;
 }
 
 function budgetParam(budget: bigint) {
@@ -47,10 +49,14 @@ export async function readScannerCatalog(options: Options & { budgetMicro?: bigi
   return result;
 }
 
-export async function readScannerMarket(options: Options & { group: string; budgetMicro?: bigint }): Promise<ScannerMarket> {
+export async function readScannerMarket(options: Options & { group: string; budgetMicro?: bigint; strategy?: Strategy }): Promise<ScannerMarket> {
   const path = marketPath(options.group);
-  const result = await read(options, options.budgetMicro === undefined ? path : `${path}?budget=${budgetParam(options.budgetMicro)}`) as ScannerMarket;
+  const query = new URLSearchParams();
+  if (options.budgetMicro !== undefined) query.set("budget", budgetParam(options.budgetMicro));
+  if (options.strategy !== undefined) query.set("strategy", options.strategy);
+  const result = await read(options, query.size ? `${path}?${query}` : path) as ScannerMarket;
   if (result.groupAddress !== options.group || !result.review || result.review.authority !== result.authority ||
+      (options.strategy !== undefined && result.strategy !== undefined && result.strategy !== options.strategy) ||
       !Array.isArray(result.legAddresses) || !Array.isArray(result.outcomeLabels) || !Array.isArray(result.reasons)) {
     throw new ScannerRequestError(502, "Market response did not match the selected group.");
   }
@@ -115,6 +121,44 @@ export async function readBasketSizing(options: Options & {
     }
   }
   return result;
+}
+
+export type ScannerSizeView = { market: ScannerMarket; sizing: ScannerSizing | null; sizingError?: string };
+
+/** Market and sizing data from one backend observation, including the same slot and expiry. */
+export async function readBasketSizingView(options: Options & {
+  group: string; budgetMicro: bigint; slippageBps: number; strategy: Strategy; compare?: boolean;
+}): Promise<ScannerSizeView> {
+  const { group, budgetMicro, slippageBps, strategy } = options;
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 100) throw new Error("Choose a supported slippage limit.");
+  const query = new URLSearchParams({ budget: budgetParam(budgetMicro), slippageBps: slippageBps.toString(), strategy });
+  if (options.compare) query.set("compare", "1");
+  const result = await read(options, `${marketPath(group)}/size-view?${query}`) as ScannerSizeView;
+  if (!result.market || !Object.hasOwn(result, "sizing") || result.market.groupAddress !== group || !result.market.review || result.market.review.authority !== result.market.authority ||
+      (result.sizing !== null && (result.sizing.groupAddress !== group || result.sizing.strategy !== strategy || result.sizing.slippageBps !== slippageBps ||
+        result.market.slot !== result.sizing.slot || result.market.observedAtUnix !== result.sizing.observedAtUnix ||
+        result.market.quoteValidUntilUnix !== result.sizing.validUntilUnix || !Array.isArray(result.sizing.scenarios)))) {
+    throw new ScannerRequestError(502, "Market and sizing response did not share the requested observation.");
+  }
+  return result;
+}
+
+export async function readLastRecordedPricesBatch(options: Options & { groups: readonly string[] }): Promise<HistoricalClosePrices[]> {
+  const groups = [...new Set(options.groups)];
+  if (groups.length > 100 || groups.some(group => !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(group))) {
+    throw new Error("Choose up to 100 canonical markets for historical prices.");
+  }
+  if (!groups.length) return [];
+  const query = new URLSearchParams();
+  groups.forEach(group => query.append("group", group));
+  const result = await read(options, `/catalog/last-recorded-prices?${query}`) as { prices?: HistoricalClosePrices[] };
+  if (!Array.isArray(result.prices) || result.prices.length !== groups.length ||
+      result.prices.some((item, index) => item.groupAddress !== groups[index] || !Number.isSafeInteger(item.cutoffUnix) ||
+        (item.price !== null && (!Number.isSafeInteger(item.price.observedAtUnix) || !/^\d+$/.test(item.price.slot) ||
+          item.price.outcomeLabels.length !== 3 || item.price.yesPrices.length !== 3 || item.price.yesPrices.some(value => !Number.isFinite(value) || value < 0 || value > 1))))) {
+    throw new ScannerRequestError(502, "Historical prices did not match the requested markets.");
+  }
+  return result.prices;
 }
 
 /** Re-evaluate freshness while a response is displayed or after a tab regains focus. */

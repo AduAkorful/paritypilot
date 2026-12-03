@@ -1,24 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useClockMs } from "@/lib/quote-clock";
 import { musdc, signedMusdc, surplusTone } from "@/lib/money";
 
 export function BasketQuoteSummary({ spend, payout, protectedSurplus, optimisticSurplus, expiresAt, status }: {
   spend?: string | null; payout?: string | null; protectedSurplus?: string | null; optimisticSurplus?: string | null;
   expiresAt: number | null; status?: string;
 }) {
-  const [now, setNow] = useState<number | null>(null);
-  useEffect(() => {
-    if (expiresAt === null) return;
-    const update = () => setNow(Date.now());
-    const timer = window.setInterval(update, 250);
-    window.addEventListener("focus", update);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", update);
-    };
-  }, [expiresAt]);
-  const seconds = expiresAt === null || now === null ? null : Math.ceil((expiresAt * 1000 - now) / 1000);
+  const now = useClockMs();
+  const seconds = expiresAt === null || now === 0 ? null : Math.ceil((expiresAt * 1000 - now) / 1000);
   const unavailable = status ?? (seconds !== null && seconds <= 0 ? "Quote expired. Waiting for a fresh price." : undefined);
   const amount = (value: string | null | undefined, signed = false) => {
     if (unavailable) return "Unavailable";

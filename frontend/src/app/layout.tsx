@@ -8,8 +8,6 @@ import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import "./globals.css";
 
-export const dynamic = "force-dynamic";
-
 export const metadata: Metadata = {
   title: { default: "ParityPilot", template: "%s · ParityPilot" },
   description: "Read a three-outcome basket on devnet. A click here does not send a transaction unless you approve that leg.",

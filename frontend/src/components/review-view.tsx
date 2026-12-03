@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { WalletDialogButton } from "@/components/wallet-dialog";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { markQuoteExpiry, useQuoteClock } from "@/lib/quote-clock";
 import { useLiveWallet } from "@/lib/live-session";
 import { calculateStrategyPayouts, DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, MAX_BUDGET_MICRO, minimumFillExposure, type Scenario, type ScannerMarket } from "@paritypilot/domain";
@@ -12,22 +12,23 @@ import { ExposureTable } from "@/components/basket-exposure";
 import { Shell } from "@/components/shell";
 import { backendUrl } from "@/lib/backend";
 import { useActionScope } from "@/lib/action-scope";
-import { useLoad, usePollingLoad } from "@/lib/load";
+import { listenForMarketChanges } from "@/lib/live-events";
+import { useLoad, usePollingLoad, type SeededLoad } from "@/lib/load";
 import { musdc } from "@/lib/money";
 import { trackManualBasket } from "@/wallet/basket-client";
 import { readMarketAvailability } from "@/wallet/market-availability";
-import { readBasketSizing, readScannerMarket } from "@/scanner/client";
+import { readBasketSizingView, readScannerMarket } from "@/scanner/client";
 
 const action = "mt-4 w-full rounded-2xl bg-ink px-4 py-3.5 text-sm font-medium text-paper";
 const quiet = "mt-4 w-full rounded-2xl border border-line px-4 py-3.5 text-sm text-muted";
 
-export function ReviewView() {
+export function ReviewView({ initialMarket }: { initialMarket: ScannerMarket | null }) {
   const params = useSearchParams();
   const { wallet } = useLiveWallet();
-  return <ReviewForm key={`${params}:${wallet.session?.kind}:${wallet.session?.publicKey}`} />;
+  return <ReviewForm key={`${params}:${wallet.session?.kind}:${wallet.session?.publicKey}`} initialMarket={initialMarket} />;
 }
 
-function ReviewForm() {
+function ReviewForm({ initialMarket }: { initialMarket: ScannerMarket | null }) {
   const beginAction = useActionScope();
   const params = useSearchParams();
   const group = params.get("group");
@@ -48,18 +49,26 @@ function ReviewForm() {
   const [quoteNonce, setQuoteNonce] = useState(0);
   const [yesAcceptance, setYesAcceptance] = useState<string | null>(null);
   const accepted = terms !== null && acceptedTerms === terms;
-  const market = usePollingLoad(configured.ok && group ? group : null, (signal) => {
+  const marketKey = group ?? "";
+  const marketSeed: SeededLoad<ScannerMarket> | undefined = initialMarket && group === initialMarket.groupAddress ? { key: marketKey, data: initialMarket } : undefined;
+  const market = usePollingLoad(configured.ok && group ? marketKey : null, (signal) => {
     if (!configured.ok || !group) return Promise.reject(new Error("Choose a market from the board."));
     return readScannerMarket({ backend: configured.origin, group, budgetMicro: budgetOk ? budget : undefined, signal });
-  }, 0, 12_000);
+  }, 0, 12_000, marketSeed);
   const reviewed = market.data;
   const riskVersion = reviewed?.review.resolutionModel === "exactly_one_yes_all_no_on_cancellation" ? reviewed.decisionVersion : undefined;
   const yesTerms = terms && riskVersion !== undefined ? `${terms}:${riskVersion}` : null;
   const acceptsCancellation = strategy === "no" || (yesTerms !== null && yesTerms === yesAcceptance);
-  const sizing = usePollingLoad(configured.ok && group && budgetOk && accepted && acceptsCancellation ? `${group}:${budget}:${strategy}` : null, (signal) => {
+  const sizingKey = `${group}:${budget}:${strategy}`;
+  const sizing = usePollingLoad(configured.ok && group && budgetOk && accepted && acceptsCancellation ? sizingKey : null, (signal) => {
     if (!configured.ok || !group) return Promise.reject(new Error("Choose a market from the board."));
-    return readBasketSizing({ backend: configured.origin, group, budgetsMicro: [budget], slippageBps: DEFAULT_SLIPPAGE_BPS, strategy, signal }).then(markQuoteExpiry);
-  }, quoteNonce, 7_000);
+    return readBasketSizingView({ backend: configured.origin, group, budgetMicro: budget, slippageBps: DEFAULT_SLIPPAGE_BPS, strategy, compare: true, signal })
+      .then(view => ({ ...view, sizing: view.sizing ? markQuoteExpiry(view.sizing) : null }));
+  }, quoteNonce, 4_000);
+  useEffect(() => {
+    if (!group) return;
+    return listenForMarketChanges(() => setQuoteNonce(value => value + 1), group);
+  }, [group]);
   const permission = useLoad(configured.ok && group ? group : null, async signal => {
     if (!configured.ok || !group) return false;
     if (process.env.NEXT_PUBLIC_HOSTED_DEVNET_EXECUTION === "1") {
@@ -69,8 +78,8 @@ function ReviewForm() {
     return response.ok && (await response.json()).manualTrade === true;
   });
   const canBuy = permission.phase === "ready" && permission.data;
-  const row = market.data;
-  const quote = sizing.data;
+  const row = sizing.data?.market ?? market.data;
+  const quote = sizing.data?.sizing;
   const scenario = quote?.scenarios.find(item => item.budgetMicro === budget.toString() && item.strategy === strategy) ?? null;
   const scannerNoQualifies = strategy === "no" && row?.quoteFresh === true && row.quoteEligible && row.budgetMicro === budget.toString() &&
     /^\d+$/.test(row.protectedSurplusMicro ?? "") && BigInt(row.protectedSurplusMicro!) > 0n;

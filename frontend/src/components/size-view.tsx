@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { WalletDialogButton } from "@/components/wallet-dialog";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { markQuoteExpiry, useQuoteClock } from "@/lib/quote-clock";
 import { calculateStrategyPayouts, DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, MAX_BUDGET_MICRO, PRESET_BUDGETS_MICRO, type Scenario, type ScannerMarket } from "@paritypilot/domain";
 import { BasketQuoteSummary } from "@/components/basket-quote-summary";
@@ -13,7 +13,8 @@ import { backendUrl } from "@/lib/backend";
 import { usePollingLoad } from "@/lib/load";
 import { musdc, signedMusdc } from "@/lib/money";
 import { quoteHeld, readBudget, reasonLine } from "@/lib/rows";
-import { readBasketSizing, readScannerMarket } from "@/scanner/client";
+import { listenForMarketChanges } from "@/lib/live-events";
+import { readBasketSizingView, type ScannerSizeView } from "@/scanner/client";
 
 const budgetReasons = {
   empty: "Enter an amount.",
@@ -24,7 +25,7 @@ const budgetReasons = {
   cap: `Sizing stops at ${musdc(MAX_BUDGET_MICRO)} mUSDC.`,
 };
 
-export function SizeView({ group }: { group: string }) {
+export function SizeView({ group, initial }: { group: string; initial: { key: string; data: ScannerSizeView } | null }) {
   const router = useRouter();
   const params = useSearchParams();
   const strategy = params.get("strategy") === "yes" ? "yes" : "no";
@@ -35,18 +36,16 @@ export function SizeView({ group }: { group: string }) {
   const [reason, setReason] = useState<string | null>(null);
   const [quoteNonce, setQuoteNonce] = useState(0);
   const budget = "micro" in requested ? requested.micro : null;
-  const market = usePollingLoad(configured.ok && budget !== null ? `${group}` : null, (signal) => {
-    if (!configured.ok) return Promise.reject(new Error(configured.reason));
-    return readScannerMarket({ backend: configured.origin, group, budgetMicro: budget ?? undefined, signal });
-  }, quoteNonce, 12_000);
-  const row = market.data;
-  const canSize = Boolean(row && row.approvalStatus === "approved" && row.integrityOk && row.lifecycle === "active");
-  const sizing = usePollingLoad(configured.ok && canSize && budget !== null ? `${group}:${budget}:${strategy}` : null, (signal) => {
+  const sizingKey = `${group}:${budget ?? "invalid"}:${strategy}`;
+  const view = usePollingLoad(configured.ok && budget !== null ? sizingKey : null, signal => {
     if (!configured.ok || budget === null) return Promise.reject(new Error("The size is not available."));
-    const budgetsMicro = [...new Set([budget, ...PRESET_BUDGETS_MICRO])];
-    return readBasketSizing({ backend: configured.origin, group, budgetsMicro, slippageBps: DEFAULT_SLIPPAGE_BPS, strategy, compare: true, signal }).then(markQuoteExpiry);
-  }, quoteNonce, 7_000);
-  const quote = sizing.data;
+    return readBasketSizingView({ backend: configured.origin, group, budgetMicro: budget, slippageBps: DEFAULT_SLIPPAGE_BPS, strategy, compare: true, signal });
+  }, quoteNonce, 4_000, initial?.key === sizingKey ? initial : undefined);
+  useEffect(() => group ? listenForMarketChanges(() => setQuoteNonce(value => value + 1), group) : undefined, [group]);
+  const row = view.data?.market ?? null;
+  const canSize = Boolean(row && row.approvalStatus === "approved" && row.integrityOk && row.lifecycle === "active");
+  const quote = view.data?.sizing ? markQuoteExpiry(view.data.sizing) : null;
+  const sizing = { data: quote, loading: view.loading, refreshing: view.refreshing, error: view.error ?? view.data?.sizingError ?? null };
   const scenario = quote?.scenarios.find(item => item.budgetMicro === budget?.toString() && item.strategy === strategy) ?? null;
   const benchmarkScenarios = quote?.scenarios.filter(item => PRESET_BUDGETS_MICRO.some(preset => preset.toString() === item.budgetMicro)) ?? [];
   const clockExpired = useQuoteClock(quote?.validUntilUnix ?? null);
@@ -63,8 +62,8 @@ export function SizeView({ group }: { group: string }) {
   return (
     <Shell current="Market" step={positive ? "size" : "board"} group={shellGroup}>
       {!configured.ok ? <p className="max-w-xl text-sm text-muted">{configured.reason}</p> : null}
-      {market.loading ? <p className="text-sm text-muted">Reading the market.</p> : null}
-      {market.error && !row ? <p role="status" className="max-w-xl text-sm text-held">{market.error} Retrying automatically.</p> : null}
+      {view.loading && !row ? <p className="text-sm text-muted">Reading the market and sizing the basket.</p> : null}
+      {(view.error || view.data?.sizingError) && !row ? <p role="status" className="max-w-xl text-sm text-held">{view.error ?? view.data?.sizingError} Retrying automatically.</p> : null}
       {"error" in requested ? <p className="text-sm text-held">{requested.error}</p> : null}
       {row && !canSize && quoteHeld(row) ? <Held name={row.name} body={reasonLine(row)} /> : null}
       {row && !canSize && !quoteHeld(row) ? <Held name={row.name} body={reasonLine(row)} figure="—" /> : null}
