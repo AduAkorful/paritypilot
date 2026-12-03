@@ -8,10 +8,11 @@ import {
 } from "@paritypilot/domain";
 import { marketState, minOutput, quoteSwap } from "./pm-amm-helpers.js";
 
-export function tryQuoteUsdcToNo(
+export function tryQuoteOutcomeBuy(
   market: object,
   inputMicro: bigint,
   nowUnix: number,
+  strategy: "yes" | "no",
 ): { yesPrice: number; expectedOutputMicro: bigint; minimumOutputMicro: bigint; feeMicro: bigint } | null {
   if (inputMicro < 0n || inputMicro > BigInt(Number.MAX_SAFE_INTEGER)) return null;
   try {
@@ -19,9 +20,9 @@ export function tryQuoteUsdcToNo(
     const amountIn = Number(inputMicro);
     const state = marketState(account, nowUnix);
     if (!Number.isFinite(state.lEff) || state.lEff <= 0 || account.totalLpShares.isZero()) return null;
-    const quoted = quoteSwap(account, "usdcToNo", amountIn, nowUnix);
+    const quoted = quoteSwap(account, strategy === "yes" ? "usdcToYes" : "usdcToNo", amountIn, nowUnix);
     const price = state.price;
-    if (!Number.isFinite(quoted.out) || !Number.isFinite(quoted.fee) || !Number.isInteger(quoted.out)) return null;
+    if (!Number.isSafeInteger(quoted.out) || !Number.isSafeInteger(quoted.fee) || quoted.out < 0 || quoted.fee < 0) return null;
     if (!Number.isFinite(price)) return null;
     return {
       yesPrice: price,
@@ -32,6 +33,10 @@ export function tryQuoteUsdcToNo(
   } catch {
     return null;
   }
+}
+
+export function tryQuoteUsdcToNo(market: object, inputMicro: bigint, nowUnix: number) {
+  return tryQuoteOutcomeBuy(market, inputMicro, nowUnix, "no");
 }
 
 /** Quote three legs with quoteSwap after accrual. This is not a simulation. */

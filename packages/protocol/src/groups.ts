@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import type { MarketAccount, PmAmmClient } from "@pm-amm/sdk";
 import type { ObservedGroup } from "@paritypilot/domain";
-import { Connection, PublicKey, type AccountInfo } from "@solana/web3.js";
+import { Connection, PublicKey, type AccountInfo, type ConnectionConfig } from "@solana/web3.js";
 import { mapGroupAccount } from "./group-map.js";
 import { type NetworkConfig, assertDevnetSendAllowed } from "./network.js";
 
@@ -21,9 +21,21 @@ const { PmAmmClient: PmAmmClientRuntime } = createRequire(import.meta.url)("@pm-
 
 export { decodeAccountName, mapGroupAccount } from "./group-map.js";
 
+export type QuoteAccountSnapshot = {
+  format: "predict-account-v1";
+  programId: string;
+  groupAddress: string;
+  marketAddresses: string[];
+  slot: string;
+  observedAtUnix: number;
+  groupData: string;
+  marketData: string[];
+};
+
 export type CatalogReadRow = {
   group: ObservedGroup;
   markets: (object | null)[];
+  quoteSnapshot?: QuoteAccountSnapshot;
 };
 
 export async function readCatalogRows(
@@ -74,14 +86,26 @@ export function openReadClient(config: NetworkConfig, timeoutMs?: number): { con
   if (!config.rpcUrl) {
     throw new Error("Refusing a catalog read without an RPC URL.");
   }
-  const connection = new Connection(config.rpcUrl, timeoutMs === undefined ? "confirmed" : {
+  if (config.wsUrl) {
+    let valid = false;
+    try {
+      const ws = new URL(config.wsUrl);
+      valid = !!ws.host && (ws.protocol === "wss:" || ws.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(ws.hostname));
+    } catch { /* Invalid private endpoint. */ }
+    if (!valid) throw new Error("Refusing a catalog read with an invalid WebSocket URL.");
+  }
+  const connectionOptions: ConnectionConfig = {
     commitment: "confirmed",
-    disableRetryOnRateLimit: true,
-    fetchMiddleware: (url, init, request) => {
-      const timeout = AbortSignal.timeout(timeoutMs);
-      request(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
-    },
-  });
+    ...(config.wsUrl ? { wsEndpoint: config.wsUrl } : {}),
+    ...(timeoutMs === undefined ? {} : {
+      disableRetryOnRateLimit: true,
+      fetchMiddleware: (url, init, request) => {
+        const timeout = AbortSignal.timeout(timeoutMs);
+        request(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
+      },
+    }),
+  };
+  const connection = new Connection(config.rpcUrl, connectionOptions);
   const client = PmAmmClientRuntime.readOnly(
     connection,
     new PublicKey(config.programId),
@@ -103,12 +127,14 @@ async function readLegMarkets(client: PmAmmClient, legs: PublicKey[]): Promise<(
 }
 
 /** Re-read the group and its three legs together before publishing a sized quote. */
-export async function readQuoteGroup(client: PmAmmClient, address: PublicKey, now: () => number): Promise<CatalogReadRow | null> {
+export async function readQuoteGroup(client: PmAmmClient, address: PublicKey, now: () => number, commitment: "confirmed" | "finalized" = "confirmed"): Promise<CatalogReadRow | null> {
   const group = await client.fetchGroup(address);
   if (!group || group.legCount !== 3) return null;
   const keys = group.legs.slice(0, group.legCount);
+  const { context, value } = await client.connection.getMultipleAccountsInfoAndContext([address, ...keys], { commitment });
+  // Age starts when the coherent group-and-leg response has arrived, not before
+  // the RPC round trip consumes the quote's entire short freshness window.
   const observedAtUnix = now();
-  const { context, value } = await client.connection.getMultipleAccountsInfoAndContext([address, ...keys], { commitment: "confirmed" });
   const groupInfo = value[0];
   if (!groupInfo?.owner.equals(client.programId)) return null;
   const current = client.program.coder.accounts.decode("groupMarket", groupInfo.data) as typeof group;
@@ -124,6 +150,12 @@ export async function readQuoteGroup(client: PmAmmClient, address: PublicKey, no
       markets, observedAtUnix, slot: String(context.slot),
     }),
     markets,
+    quoteSnapshot: {
+      format: "predict-account-v1", programId: client.programId.toBase58(), groupAddress: address.toBase58(),
+      marketAddresses: keys.map(String), slot: String(context.slot), observedAtUnix,
+      groupData: groupInfo.data.toString("base64"),
+      marketData: value.slice(1).map(info => info!.data.toString("base64")),
+    },
   };
 }
 
@@ -134,4 +166,30 @@ function decodeQuoteMarket(client: PmAmmClient, address: PublicKey, info: Accoun
     return account.yesMint.equals(client.yesMint(address)) && account.noMint.equals(client.noMint(address)) &&
       account.vault.equals(client.marketVault(address)) ? account : null;
   } catch { return null; }
+}
+
+
+/** Decode the coherent account batch captured by readQuoteGroup without contacting RPC. */
+export function decodeQuoteSnapshot(client: PmAmmClient, snapshot: QuoteAccountSnapshot): CatalogReadRow {
+  if (snapshot.format !== "predict-account-v1" || snapshot.programId !== client.programId.toBase58() ||
+      !/^\d+$/.test(snapshot.slot) || !Number.isSafeInteger(snapshot.observedAtUnix) || snapshot.observedAtUnix < 0 ||
+      snapshot.marketAddresses.length !== 3 || new Set(snapshot.marketAddresses).size !== 3 || snapshot.marketData.length !== 3) {
+    throw new Error("Invalid quote snapshot identity");
+  }
+  const group = client.program.coder.accounts.decode("groupMarket", Buffer.from(snapshot.groupData, "base64")) as NonNullable<Awaited<ReturnType<PmAmmClient["fetchGroup"]>>>;
+  const address = new PublicKey(snapshot.groupAddress);
+  if (!address.equals(client.groupPda(BigInt(group.groupId.toString()))) || group.legCount !== 3 ||
+      !snapshot.marketAddresses.every((market, index) => group.legs[index]?.toBase58() === market)) throw new Error("Historical group accounts disagree");
+  const markets = snapshot.marketData.map((data, index) => {
+    const key = new PublicKey(snapshot.marketAddresses[index]!);
+    const account = client.program.coder.accounts.decode("market", Buffer.from(data, "base64")) as MarketAccount;
+    if (!account.group.equals(address) || !account.authority.equals(group.authority) ||
+        !account.collateralMint.equals(client.collateralMint) || !account.yesMint.equals(client.yesMint(key)) ||
+        !account.noMint.equals(client.noMint(key)) || !account.vault.equals(client.marketVault(key))) {
+      throw new Error("Historical market accounts disagree");
+    }
+    return account;
+  });
+  return { group: mapGroupAccount({ programId: snapshot.programId, groupAddress: snapshot.groupAddress,
+    group, markets, slot: snapshot.slot, observedAtUnix: snapshot.observedAtUnix }), markets };
 }

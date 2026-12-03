@@ -6,14 +6,14 @@ import { observeProofBalances } from "./proof-read.js";
 
 /** All three NO totals and validated markets at one finalized bank. */
 export async function readBasketNoBalances(input: {
-  client: PmAmmClient; network: NetworkConfig; wallet: PublicKey; markets: PublicKey[];
+  client: PmAmmClient; network: NetworkConfig; wallet: PublicKey; markets: PublicKey[]; strategy?: "yes" | "no";
 }): Promise<ObservedHolding[]> {
   const { client, network, wallet, markets } = input;
   if (markets.length !== 3 || new Set(markets.map(String)).size !== 3 ||
       client.programId.toBase58() !== network.programId || client.collateralMint.toBase58() !== network.collateralMint) {
     throw new Error("Invalid basket balance identity.");
   }
-  const mints = markets.map(market => client.noMint(market));
+  const mints = markets.map(market => input.strategy === "yes" ? client.yesMint(market) : client.noMint(market));
   const observed = await observeProofBalances(client.connection, network, {
     wallets: [wallet.toBase58()], mints: [network.collateralMint, ...mints.map(String)],
     requiredMints: mints.map(String), tokenAccounts: [], stateAccounts: markets.map(String),
@@ -23,7 +23,7 @@ export async function readBasketNoBalances(input: {
     const state = observed.states[market.toBase58()], mint = mints[index]!;
     if (!state) throw new Error("A basket market is missing.");
     const account = client.program.coder.accounts.decode("market", Buffer.from(state.data, "base64")) as MarketAccount;
-    if (!account.noMint.equals(mint) || !account.yesMint.equals(client.yesMint(market)) || !account.collateralMint.equals(client.collateralMint)) {
+    if (!account.noMint.equals(client.noMint(market)) || !account.yesMint.equals(client.yesMint(market)) || !account.collateralMint.equals(client.collateralMint)) {
       throw new Error("A basket market changed token identities.");
     }
     return {

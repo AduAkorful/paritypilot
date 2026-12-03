@@ -18,6 +18,7 @@ export type MarketAccountView = {
   collateralMint: { toBase58(): string };
   endTs: { toNumber(): number };
   resolved: boolean;
+  winningSide?: number;
   name: number[];
 };
 
@@ -45,6 +46,7 @@ export function mapGroupAccount(args: {
       collateralMint: market?.collateralMint.toBase58() ?? "",
       endUnix: market ? market.endTs.toNumber() : 0,
       resolved: market?.resolved ?? false,
+      ...(market?.winningSide === undefined ? {} : { winningSide: market.winningSide === 1 ? "yes" : market.winningSide === 2 ? "no" : null }),
       label: market ? decodeAccountName(market.name) : "",
     };
   });

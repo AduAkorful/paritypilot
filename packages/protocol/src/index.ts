@@ -10,17 +10,17 @@ export {
   loadPublicNetworkConfig,
 } from "./network.js";
 export type { NetworkConfig } from "./network.js";
-export type { CatalogReadRow } from "./groups.js";
-export { decodeAccountName, mapGroupAccount, openReadClient, readCatalogRows, readObservedGroups, readQuoteGroup } from "./groups.js";
+export type { CatalogReadRow, QuoteAccountSnapshot } from "./groups.js";
+export { decodeAccountName, decodeQuoteSnapshot, mapGroupAccount, openReadClient, readCatalogRows, readObservedGroups, readQuoteGroup } from "./groups.js";
 export { fetchMarkets, marketState, minOutput, quoteSwap } from "./pm-amm-helpers.js";
 export type { MarketState, SwapQuote } from "./pm-amm-helpers.js";
 export { readSettlementSnapshot } from "./settlement-read.js";
-export { readWalletReceipt, normalizeWalletReceipt } from "./receipt.js";
+export { readWalletReceipt, normalizeWalletReceipt, readAtomicCommittedReceipts, normalizeAtomicWalletReceipts } from "./receipt.js";
 export type { ReceiptMarket, ReceiptDecoder } from "./receipt.js";
 export { readWalletOutcomeBalances } from "./receipt.js";
 export { readWalletHistoryPage, emptyHistoryProgress } from "./history.js";
 export type { HistoryProgress } from "./history.js";
-export { encodeTransactionSignature, verifyManualBuyCommitment, readCommittedManualReceipt } from "./attempt.js";
+export { encodeTransactionSignature, verifyAtomicBuyCommitment, verifyManualBuyCommitment, readCommittedManualReceipt } from "./attempt.js";
 
 export { readSettlementMonitoringSnapshot } from "./settlement-read.js";
 export { observeProofBalances, normalizeProofReceipt, messageDigest } from "./proof-read.js";
@@ -29,7 +29,8 @@ export { readWalletTokenInventory } from "./inventory.js";
 export { readSimulatedExit, prepareOutcomeExit } from "./exit-quote.js";
 export { analyzeMarketSizes } from "./size-analysis.js";
 export { readLpPosition, readLpPositions } from "./lp-position.js";
-export { ManualBuyPreviewBlocked, prepareManualBuy, previewManualBuy } from "./manual-buy-preview.js";
+export type { AtomicApproval } from "./manual-buy-preview.js";
+export { prepareAtomicBasketExit, ManualBuyPreviewBlocked, composeAtomicNoTransaction, prepareAtomicManualBuy, prepareManualBuy, previewManualBuy } from "./manual-buy-preview.js";
 export type { ManualLegPreview } from "./manual-buy-preview.js";
 export { readBasketNoBalances } from "./basket-balances.js";
 export { ClaimBlocked, prepareClaim, readClaimTerms } from "./claim.js";

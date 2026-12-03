@@ -5,7 +5,7 @@ import type { BorshInstructionCoder } from "@anchor-lang/core";
 import { Keypair, PublicKey, SystemProgram, type ParsedTransactionWithMeta } from "@solana/web3.js";
 import { openReadClient } from "./groups.js";
 import { DEVNET_MUSDC_MINT, PREDICT_PROGRAM_ID } from "./network.js";
-import { normalizeWalletReceipt } from "./receipt.js";
+import { normalizeAtomicWalletReceipts, normalizeWalletReceipt } from "./receipt.js";
 const { BN } = createRequire(import.meta.url)("@anchor-lang/core");
 function fixture() {
   const { client } = openReadClient({ cluster: "devnet", rpcUrl: "https://api.devnet.solana.com", programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT });
@@ -44,6 +44,37 @@ test("missing metadata and ownership changes cannot reconcile", () => {
 test("failed transaction with token changes is refused", () => {
   const { tx, args } = fixture(); tx.meta!.err = { InstructionError: [0, "InvalidArgument"] };
   assert.throws(() => normalizeWalletReceipt(args), /Failed transaction changed tokens/);
+});
+
+test("atomic receipt decoder attributes all three output mints and sequential collateral spends", () => {
+  const { args, tx, client, wallet, no } = fixture();
+  const markets = [Keypair.generate().publicKey, Keypair.generate().publicKey, Keypair.generate().publicKey] as [PublicKey, PublicKey, PublicKey];
+  const specs = markets.map((market, i) => ({ market: market.toBase58(), yesMint: client.yesMint(market).toBase58(), noMint: client.noMint(market).toBase58(), input: String(10 + i), minimum: String(18 + i), output: String(20 + i) }));
+  const collateral = client.collateralMint;
+  const outputMints = specs.map(spec => new PublicKey(spec.noMint));
+  const tokenKeys = [Keypair.generate().publicKey, ...outputMints.map(() => Keypair.generate().publicKey)];
+  tx.transaction.message.accountKeys = [
+    { pubkey: wallet, signer: true, writable: true, source: "transaction" },
+    ...tokenKeys.map(pubkey => ({ pubkey, signer: false, writable: true, source: "transaction" as const })),
+  ];
+  const row = (accountIndex: number, mint: PublicKey, amount: string) => ({ accountIndex, mint: mint.toBase58(), owner: wallet.toBase58(), uiTokenAmount: { amount, decimals: 6, uiAmount: null } });
+  tx.meta!.preTokenBalances = [row(1, collateral, "100"), ...outputMints.map((mint, i) => row(i + 2, mint, "0"))];
+  tx.meta!.postTokenBalances = [row(1, collateral, "67"), ...outputMints.map((mint, i) => row(i + 2, mint, String(20 + i)))];
+  tx.transaction.message.instructions = markets.map((market, i) => ({ programId: client.programId, accounts: [wallet, market, collateral, new PublicKey(specs[i]!.yesMint), outputMints[i]!], data: `swap-${i}` }));
+  const receiptArgs = { ...args, markets: specs.map(({ market, yesMint, noMint }) => ({ market, yesMint, noMint })) as [typeof args.market, typeof args.market, typeof args.market], decode: (data: string) => {
+    const index = Number(data.slice(-1)); return { name: "swap", data: { direction: { usdcToNo: {} }, amountIn: String(10 + index), minOutput: String(18 + index) } };
+  } };
+  const receipts = normalizeAtomicWalletReceipts(receiptArgs);
+  assert.deepEqual(receipts.map(receipt => receipt.trade?.collateralMicro), ["10", "11", "12"]);
+  assert.deepEqual(receipts.map(receipt => receipt.trade?.quantityMicro), ["20", "21", "22"]);
+  assert.deepEqual(receipts.map(receipt => receipt.walletFeeLamports), ["5000", "0", "0"]);
+  assert.deepEqual(receipts.map(receipt => receipt.balances.find(balance => balance.mint === collateral.toBase58())?.preMicro), ["100", "90", "79"]);
+  assert.deepEqual(receipts.map(receipt => receipt.balances.find(balance => balance.mint === collateral.toBase58())?.postMicro), ["90", "79", "67"]);
+  tx.meta!.err = { InstructionError: [1, "Custom"] };
+  tx.meta!.postTokenBalances = tx.meta!.preTokenBalances!.map(row => ({ ...row, uiTokenAmount: { ...row.uiTokenAmount } }));
+  const failed = normalizeAtomicWalletReceipts(receiptArgs);
+  assert.ok(failed.every(receipt => receipt.outcome === "failed" && receipt.trade === null));
+  assert.deepEqual(failed.map(receipt => receipt.walletFeeLamports), ["5000", "0", "0"]);
 });
 
 test("missing finalized transaction remains unknown and is never called failed", async () => {

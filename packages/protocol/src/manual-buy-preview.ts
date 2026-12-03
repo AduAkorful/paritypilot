@@ -1,12 +1,20 @@
 import type { GroupMarketAccount, MarketAccount, PmAmmClient } from "@pm-amm/sdk";
 import { AccountLayout, MintLayout, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { ComputeBudgetProgram, PACKET_DATA_SIZE, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, Transaction, VersionedTransaction, type AccountInfo } from "@solana/web3.js";
-import { QUOTE_MAX_AGE_SECONDS, REGULAR_CUTOFF_SECONDS, classifyGroup, evaluateBasket, proofQuoteGapPpb, type SourceClassification } from "@paritypilot/domain";
+import { QUOTE_MAX_AGE_SECONDS, REGULAR_CUTOFF_SECONDS, classifyGroup, compareBasketSizes, evaluateBasket, proofQuoteGapPpb, type LegQuoter, type SourceClassification, type Strategy } from "@paritypilot/domain";
 import { mapGroupAccount } from "./group-map.js";
-import { tryQuoteUsdcToNo } from "./leg-quote.js";
+import { minOutput, quoteSwap } from "./pm-amm-helpers.js";
+import { tryQuoteOutcomeBuy } from "./leg-quote.js";
 import { assertDevnetSendAllowed, type NetworkConfig } from "./network.js";
 
 export class ManualBuyPreviewBlocked extends Error {}
+
+export type AtomicApproval = {
+  transaction: VersionedTransaction;
+  legs: readonly { inputMicro: string; minimumOutputMicro: string }[];
+  networkFeeLamports: string;
+  accountRentLamports: string;
+};
 
 type PreviewInput = {
   client: PmAmmClient;
@@ -17,9 +25,37 @@ type PreviewInput = {
   fingerprint: string;
   source: SourceClassification;
   budgetMicro: bigint;
+  strategy?: Strategy;
   reconciledFirstLeg?: { spent: bigint; acquired: bigint; walletNo: bigint };
   reconciledSecondLeg?: { spent: bigint; acquired: bigint; walletNo: bigint };
 };
+
+function evaluatePurchase(accounts: MarketAccount[], input: PreviewInput, nowUnix: number) {
+  const strategy = input.strategy ?? "no";
+  const quoter: LegQuoter = (leg, amount) => {
+    const quote = tryQuoteOutcomeBuy(accounts[leg]!, amount, nowUnix, strategy);
+    return quote ? { ok: true, quote: { input: amount, expectedOutput: quote.expectedOutputMicro, minimumOutput: quote.minimumOutputMicro, fee: quote.feeMicro } } : { ok: false, reason: "unquotable" };
+  };
+  const { budgetMicro, reconciledFirstLeg, reconciledSecondLeg } = input;
+  if (strategy === "no") {
+    const result = evaluateBasket(quoter, { budgetMicro, nowUnix, quotedAtUnix: nowUnix, solFeeLamports: 0n, reconciledFirstLeg, reconciledSecondLeg });
+    if (!result.ok) throw new ManualBuyPreviewBlocked(`No positive protected basket quote is available (${result.reason}).`);
+    return result;
+  }
+
+  const committed = [reconciledFirstLeg, reconciledSecondLeg].flatMap(leg => leg ? [{ input: leg.spent, expectedOutput: leg.acquired, minimumOutput: leg.acquired, fee: 0n }] : []);
+  const [result] = compareBasketSizes(() => quoter, [budgetMicro], strategy, nowUnix, nowUnix, committed);
+  if (!result?.allocations || BigInt(result.protectedSurplusMicro ?? "0") <= 0n) {
+    throw new ManualBuyPreviewBlocked("No positive protected YES basket was found. Review the held legs before continuing.");
+  }
+  return {
+    legs: result.allocations.map(leg => ({ input: BigInt(leg.inputMicro), expectedOutput: BigInt(leg.expectedOutputMicro), minimumOutput: BigInt(leg.minimumOutputMicro), fee: BigInt(leg.feeMicro) })),
+    totalSpendMicro: BigInt(result.inputMicro!),
+    protectedPayoutMicro: BigInt(result.protectedPayoutMicro!),
+    protectedSurplusMicro: BigInt(result.protectedSurplusMicro!),
+    optimisticSurplusMicro: BigInt(result.optimisticSurplusMicro!),
+  };
+}
 
 const SYSVAR_OWNER = new PublicKey("Sysvar1111111111111111111111111111111111111");
 
@@ -48,7 +84,7 @@ function checkedLamports(value: number): bigint {
   return BigInt(value);
 }
 
-/** Build and simulate one unsigned NO purchase. The caller owns rules review and basket authorization. */
+/** Build and simulate one unsigned outcome purchase. The caller owns rules review and basket authorization. */
 export async function previewManualBuy(input: PreviewInput) {
   return (await prepareManualBuy(input)).preview;
 }
@@ -69,6 +105,189 @@ export async function prepareManualBuy(input: PreviewInput) {
   throw new ManualBuyPreviewBlocked("Devnet moved before simulation could use the quote snapshot. Verify and preview again.");
 }
 
+/** Compose three already-quoted swaps into one legacy wallet transaction. Caller must simulate and verify one coherent snapshot. */
+export async function composeAtomicNoTransaction(input:{client:PmAmmClient;wallet:PublicKey;markets:[PublicKey,PublicKey,PublicKey];authorities:[PublicKey,PublicKey,PublicKey];legs:[{input:bigint;minimumOutput:bigint},{input:bigint;minimumOutput:bigint},{input:bigint;minimumOutput:bigint}];blockhash:string;missingMints?:PublicKey[];strategy?: Strategy; selling?: boolean}){
+  const {client,wallet,markets,authorities,legs}=input;
+  if(!PublicKey.isOnCurve(wallet.toBytes())||markets.some(market=>!market)||legs.some(leg=>leg.input<=0n||leg.minimumOutput<=0n||leg.input>BigInt(Number.MAX_SAFE_INTEGER)||leg.minimumOutput>BigInt(Number.MAX_SAFE_INTEGER)))throw new ManualBuyPreviewBlocked("Atomic basket terms are invalid.");
+  const swaps=await Promise.all(markets.map((market,index)=>client.ix.swap({signer:wallet,market,direction:input.selling ? (input.strategy === "yes" ? "yesToUsdc" : "noToUsdc") : (input.strategy === "yes" ? "usdcToYes" : "usdcToNo"),amountIn:legs[index]!.input,minOutput:legs[index]!.minimumOutput,creatorAuthority:authorities[index]!,collateralMint:client.collateralMint})));
+  const creates=(input.missingMints??[]).map(mint=>createAssociatedTokenAccountIdempotentInstruction(wallet,getAssociatedTokenAddressSync(mint,wallet),wallet,mint));
+  const transaction=new Transaction({feePayer:wallet,recentBlockhash:input.blockhash}).add(ComputeBudgetProgram.setComputeUnitLimit({units:1_400_000}),...creates,...swaps);
+  const message=transaction.compileMessage(),unsigned=new VersionedTransaction(message),packetBytes=unsigned.serialize().length;
+  if(message.header.numRequiredSignatures!==1||!message.accountKeys[0]?.equals(wallet)||packetBytes>PACKET_DATA_SIZE)throw new ManualBuyPreviewBlocked("The all-three-leg transaction exceeds the supported legacy wallet format.");
+  return {transaction,unsigned,packetBytes,swapCount:swaps.length,createdMints:(input.missingMints??[]).map(mint=>mint.toBase58())};
+}
+
+/** Quote, compose, simulate, and verify all three legs against one bank snapshot. */
+export async function prepareAtomicManualBuy(input: PreviewInput, approval?: AtomicApproval) {
+  return prepareAtomicBasket(input, undefined, approval);
+}
+
+export async function prepareAtomicBasketExit(input: PreviewInput, quantities: readonly { sell: bigint; wallet: bigint }[], approval?: AtomicApproval) {
+  const { preview, ...prepared } = await prepareAtomicBasket(input, quantities, approval);
+  return {
+    ...prepared, preview: { ...preview, strategy: preview.strategy, slot: preview.slot, expiresAtMs: preview.expiresAtMs, legs: preview.legs,
+    minimumProceedsMicro: preview.protectedPayoutMicro, simulatedProceedsMicro: preview.simulatedCollateralMicro,
+    networkFeeLamports: preview.networkFeeLamports, accountRentLamports: preview.accountRentLamports },
+  };
+}
+
+async function prepareAtomicBasket(input: PreviewInput, exit?: readonly { sell: bigint; wallet: bigint }[], approval?: AtomicApproval) {
+  const {client,network,wallet,groupAddress,markets,budgetMicro}=input;
+  assertDevnetSendAllowed({...network,genesisHash:await client.connection.getGenesisHash()});
+  const startedAt=Date.now(),recent=await client.connection.getLatestBlockhashAndContext("confirmed");
+  const outcomeMints=markets.flatMap(market=>[client.yesMint(market),client.noMint(market)]),mints=[client.collateralMint,...outcomeMints];
+  const atas=mints.map(mint=>getAssociatedTokenAddressSync(mint,wallet));
+  const keys=[groupAddress,...markets,SYSVAR_CLOCK_PUBKEY,wallet,...mints,...atas];
+  const snapshot=await client.connection.getMultipleAccountsInfoAndContext(keys,{commitment:"confirmed",minContextSlot:recent.context.slot});
+  const [groupInfo,...rest]=snapshot.value,marketInfos=rest.slice(0,3),clockInfo=rest[3],walletInfo=rest[4],mintInfos=rest.slice(5,12),tokenInfos=rest.slice(12);
+  if(snapshot.context.slot<recent.context.slot||!walletInfo||!walletInfo.owner.equals(SystemProgram.programId))throw new ManualBuyPreviewBlocked("Atomic wallet snapshot is unavailable.");
+  const nowUnix=chainClock(accountData(clockInfo,SYSVAR_OWNER,"Chain clock unavailable."),snapshot.context.slot);
+  const group=client.program.coder.accounts.decode("groupMarket",accountData(groupInfo,client.programId,"Invalid group account.")) as GroupMarketAccount;
+  if(group.legCount!==3||!group.legs.slice(0,3).every((market,index)=>market.equals(markets[index]!)))throw new ManualBuyPreviewBlocked("Group markets changed during atomic preparation.");
+  const accounts=marketInfos.map((info,index)=>{
+    const account=client.program.coder.accounts.decode("market",accountData(info,client.programId,"Invalid market account.")) as MarketAccount;
+    if(!account.authority.equals(group.authority)||!account.yesMint.equals(client.yesMint(markets[index]!))||!account.noMint.equals(client.noMint(markets[index]!))||!account.vault.equals(client.marketVault(markets[index]!)))throw new ManualBuyPreviewBlocked("Market identity changed during atomic preparation.");
+    return account;
+  }) as [MarketAccount,MarketAccount,MarketAccount];
+  const observed=mapGroupAccount({programId:network.programId,groupAddress:groupAddress.toBase58(),group,markets:accounts,slot:String(snapshot.context.slot),observedAtUnix:nowUnix});
+  const decision=classifyGroup(observed,{programId:network.programId,collateralMint:network.collateralMint,nowUnix,source:input.source,approval:"approved",approvedFingerprint:input.fingerprint,quoteValidated:false,chainHalted:false});
+  if(!decision.integrityOk)throw new ManualBuyPreviewBlocked("Reviewed market failed integrity or lifecycle checks.");
+  const evaluation = exit || approval ? null : evaluatePurchase(accounts, input, nowUnix);
+  if (exit && (exit.length !== 3 || exit.some(leg => leg.sell <= 0n || leg.sell > leg.wallet || leg.sell > BigInt(Number.MAX_SAFE_INTEGER)))) {
+    throw new ManualBuyPreviewBlocked("Three verified outcome quantities are required.");
+  }
+  if(!tokenInfos[0]||!tokenInfos[0]!.owner.equals(TOKEN_PROGRAM_ID))throw new ManualBuyPreviewBlocked("Collateral account is unavailable.");
+  const before = mints.map((mint, index) => {
+    const mintData = accountData(mintInfos[index], TOKEN_PROGRAM_ID, "Invalid basket mint.");
+    if (mintData.length !== MintLayout.span) throw new ManualBuyPreviewBlocked("Invalid basket mint layout.");
+    const decoded = MintLayout.decode(mintData);
+    if (decoded.decimals !== 6 || !decoded.isInitialized) throw new ManualBuyPreviewBlocked("Basket mint must be initialized with six decimals.");
+    const info = tokenInfos[index];
+    return info ? tokenAmount(accountData(info, TOKEN_PROGRAM_ID, "Invalid wallet token account."), wallet, mint) : null;
+  });
+  if (before[0] == null || (evaluation && before[0] < evaluation.totalSpendMicro)) throw new ManualBuyPreviewBlocked("Insufficient mUSDC for the complete basket.");
+  if (exit && before.some(balance => balance === null)) throw new ManualBuyPreviewBlocked("All swap token accounts must exist to estimate an exit.");
+  if (exit && exit.some((leg, i) => before[1 + i * 2 + (input.strategy === "yes" ? 0 : 1)] !== leg.wallet)) {
+    throw new ManualBuyPreviewBlocked("Basket balances changed or include unsupported token accounts.");
+  }
+  const missing = mints.filter((_, index) => !tokenInfos[index]);
+  const legs = (exit ? exit.map((leg, i) => {
+    const quote = quoteSwap(accounts[i]!, input.strategy === "yes" ? "yesToUsdc" : "noToUsdc", Number(leg.sell), nowUnix);
+    const floor = minOutput(quote);
+    if (!Number.isSafeInteger(floor) || floor <= 0) throw new ManualBuyPreviewBlocked("No positive exit floor for a basket leg.");
+    return { input: leg.sell, minimumOutput: BigInt(floor) };
+  }) : (evaluation?.legs ?? []).map(leg => ({ input: leg.input, minimumOutput: leg.minimumOutput }))) as Parameters<typeof composeAtomicNoTransaction>[0]["legs"];
+  const approvedLegs = approval?.legs.map(leg => ({ input: BigInt(leg.inputMicro), minimumOutput: BigInt(leg.minimumOutputMicro) }));
+  if (approvedLegs) {
+    if (approvedLegs.length !== 3 || approvedLegs.some((leg, i) => {
+      if (leg.input <= 0n || leg.minimumOutput <= 0n) return true;
+      if (exit && leg.input !== exit[i]?.sell) return true;
+      if (leg.input > BigInt(Number.MAX_SAFE_INTEGER)) return true;
+      const direction = exit ? (input.strategy === "yes" ? "yesToUsdc" : "noToUsdc")
+        : (input.strategy === "yes" ? "usdcToYes" : "usdcToNo");
+      const floor = minOutput(quoteSwap(accounts[i]!, direction, Number(leg.input), nowUnix));
+      return !Number.isSafeInteger(floor) || BigInt(floor) < leg.minimumOutput;
+    })) throw new ManualBuyPreviewBlocked("The approved quantities or minimum outputs could not be refreshed.");
+    if (!exit) {
+      const spend = approvedLegs.reduce((sum, leg) => sum + leg.input, 0n);
+      const floors = approvedLegs.map(leg => leg.minimumOutput).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+      const protectedPayout = input.strategy === "yes" ? floors[0]! : floors[0]! + floors[1]!;
+      if (spend > budgetMicro || protectedPayout <= spend) throw new ManualBuyPreviewBlocked("The approved trade is outside the protected budget.");
+    }
+    legs.splice(0, 3, ...approvedLegs);
+  }
+  const composed = approval ? {
+    unsigned: approval.transaction, transaction: Transaction.from(approval.transaction.serialize()),
+    packetBytes: approval.transaction.serialize().length,
+  } : await composeAtomicNoTransaction({ client, wallet, markets, authorities: accounts.map(account => account.authority) as [PublicKey, PublicKey, PublicKey],
+    legs, blockhash: recent.value.blockhash, missingMints: missing, strategy: input.strategy, selling: Boolean(exit) });
+  const [fee, simulation, baseline] = await Promise.all([
+    client.connection.getFeeForMessage(composed.unsigned.message, "confirmed"),
+    client.connection.simulateTransaction(composed.unsigned, {
+      commitment: "confirmed", minContextSlot: snapshot.context.slot, sigVerify: Boolean(approval), replaceRecentBlockhash: false,
+      accounts: { encoding: "base64", addresses: [...atas, wallet].map(String) },
+    }),
+    client.connection.getMultipleAccountsInfoAndContext(keys, { commitment: "confirmed", minContextSlot: snapshot.context.slot }),
+  ]);
+  if (simulation.value.err && simulation.value.logs?.some(line => line.includes("exceeded CUs meter"))) {
+    throw new ManualBuyPreviewBlocked(exit
+      ? "Selling these three legs in one transaction exceeds Solana's compute limit."
+      : "Buying these three legs in one transaction exceeds Solana's compute limit. You can approve each buy separately.");
+  }
+  const simulationSlot = simulation.context.slot;
+  const startingBank = simulationSlot === snapshot.context.slot ? snapshot : baseline;
+  if (simulationSlot < snapshot.context.slot || startingBank.context.slot !== simulationSlot ||
+      startingBank.value.length !== snapshot.value.length || snapshot.value.some((value, index) => {
+        if (keys[index]?.equals(SYSVAR_CLOCK_PUBKEY)) return false;
+        const current = startingBank.value[index];
+        if (!value || !current) return value !== current;
+        return !value.owner.equals(current.owner) || value.executable !== current.executable ||
+          value.lamports !== current.lamports || !value.data.equals(current.data);
+      }) || simulation.value.err || !simulation.value.accounts || simulation.value.accounts.length !== atas.length + 1 ||
+      fee.value === null || fee.context.slot < snapshot.context.slot) {
+    throw new ManualBuyPreviewBlocked("Atomic simulation did not verify against unchanged quoted accounts.");
+  }
+  const simulationUnix = chainClock(accountData(startingBank.value[4], SYSVAR_OWNER, "Simulation clock is unavailable."), simulationSlot);
+  if (simulationUnix < nowUnix || simulationUnix - nowUnix >= QUOTE_MAX_AGE_SECONDS || simulationUnix >= observed.endUnix) {
+    throw new ManualBuyPreviewBlocked("Atomic simulation missed the trading window.");
+  }
+  let accountRent = 0n;
+  const after=simulation.value.accounts.slice(0,atas.length).map((post,index)=>{
+    if(!post||post.owner!==TOKEN_PROGRAM_ID.toBase58()||!Array.isArray(post.data)||post.data[1]!=="base64")throw new ManualBuyPreviewBlocked("Atomic simulation returned invalid token accounts.");
+    const previous = tokenInfos[index];
+    const lamports = checkedLamports(post.lamports);
+    if (post.executable || (previous ? lamports !== checkedLamports(previous.lamports) : lamports <= 0n)) throw new ManualBuyPreviewBlocked("Atomic simulation returned unexpected account rent.");
+    if (!previous) accountRent += lamports;
+    return tokenAmount(Buffer.from(post.data[0],"base64"),wallet,mints[index]!);
+  });
+  const payer = simulation.value.accounts[atas.length];
+  if (!payer || payer.executable || payer.owner !== SystemProgram.programId.toBase58() ||
+      checkedLamports(walletInfo.lamports) - checkedLamports(payer.lamports) !== checkedLamports(fee.value) + accountRent) {
+    throw new ManualBuyPreviewBlocked("Atomic SOL debit differs from network fee and account rent.");
+  }
+  if (approval && (BigInt(fee.value) > BigInt(approval.networkFeeLamports) || accountRent > BigInt(approval.accountRentLamports))) {
+    throw new ManualBuyPreviewBlocked("Network fee or account rent increased. Review a new preparation.");
+  }
+  const collateralDelta = after[0]! - before[0]!;
+  const exitFloor = legs.reduce((sum, leg) => sum + leg.minimumOutput, 0n);
+  if (exit ? collateralDelta < exitFloor : -collateralDelta !== legs.reduce((sum, leg) => sum + leg.input, 0n)) {
+    throw new ManualBuyPreviewBlocked("Atomic collateral change disagrees with the quote.");
+  }
+  for (let leg = 0; leg < 3; leg++) {
+    const yes = 1 + leg * 2;
+    const selected = input.strategy === "yes" ? yes : yes + 1;
+    const other = input.strategy === "yes" ? yes + 1 : yes;
+    const outcomeDelta = after[selected]! - (before[selected] ?? 0n);
+    if ((exit ? outcomeDelta !== -legs[leg]!.input : outcomeDelta < legs[leg]!.minimumOutput) || after[other] !== (before[other] ?? 0n)) {
+      throw new ManualBuyPreviewBlocked(`Atomic leg ${leg + 1} did not match the approved outcome balances.`);
+    }
+  }
+  const cutoff=observed.endUnix-(decision.lane==="regular"?REGULAR_CUTOFF_SECONDS:0),expiresAtMs=startedAt+Math.min(QUOTE_MAX_AGE_SECONDS,cutoff-nowUnix)*1000;
+  if(simulationUnix>=cutoff || Date.now()>=expiresAtMs)throw new ManualBuyPreviewBlocked("Atomic quote expired during simulation.");
+  const approveByMs = startedAt + Math.min(30, cutoff - nowUnix) * 1000;
+  const floors = legs.map(leg => leg.minimumOutput).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  const spend = exit ? 0n : -collateralDelta;
+  const payout = exit ? exitFloor : input.strategy === "yes" ? floors[0]! : floors[0]! + floors[1]!;
+  return {
+    preview: {
+      approveByMs, strategy: input.strategy ?? "no", wallet: wallet.toBase58(), groupAddress: groupAddress.toBase58(),
+      budgetMicro: budgetMicro.toString(), observedAtUnix: nowUnix, slot: simulationSlot, expiresAtMs, cutoffUnix: cutoff,
+      spendMicro: spend.toString(), protectedPayoutMicro: payout.toString(),
+      protectedSurplusMicro: (payout - spend).toString(),
+      optimisticSurplusMicro: (evaluation?.optimisticSurplusMicro ?? payout - spend).toString(),
+      simulatedCollateralMicro: collateralDelta.toString(), networkFeeLamports: String(fee.value), accountRentLamports: accountRent.toString(),
+      legs: legs.map((leg, index) => ({
+        market: markets[index]!.toBase58(), authority: accounts[index]!.authority.toBase58(),
+        mint: (input.strategy === "yes" ? client.yesMint(markets[index]!) : client.noMint(markets[index]!)).toBase58(),
+        inputMicro: leg.input.toString(), minimumOutputMicro: leg.minimumOutput.toString(),
+      })),
+      packetBytes: composed.packetBytes, unitsConsumed: simulation.value.unitsConsumed ?? null,
+    },
+    unsignedTransaction: composed.unsigned.serialize(), transaction: composed.transaction,
+    lastValidBlockHeight: recent.value.lastValidBlockHeight, blockhashContextSlot: recent.context.slot,
+  };
+}
+
 async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
   const { client, wallet, groupAddress, markets, budgetMicro, reconciledFirstLeg, reconciledSecondLeg } = input;
   const legIndex: 0 | 1 | 2 = reconciledSecondLeg ? 2 : reconciledFirstLeg ? 1 : 0;
@@ -79,7 +298,10 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
   const atas = mints.map(mint => getAssociatedTokenAddressSync(mint, wallet));
   const recent = await connection.getLatestBlockhashAndContext("confirmed");
   const readStartedAtMs = Date.now();
-  const priorMints = markets.slice(0, legIndex).map(key => client.noMint(key));
+  const strategy = input.strategy ?? "no";
+  const selected = strategy === "yes" ? 1 : 2;
+  const other = selected === 1 ? 2 : 1;
+  const priorMints = markets.slice(0, legIndex).map(key => strategy === "yes" ? client.yesMint(key) : client.noMint(key));
   const keys = [groupAddress, ...markets, SYSVAR_CLOCK_PUBKEY, wallet, ...mints, ...atas];
   keys.push(...priorMints.map(mint => getAssociatedTokenAddressSync(mint, wallet)));
   const { context, value } = await connection.getMultipleAccountsInfoAndContext(keys, {
@@ -117,12 +339,7 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
     throw new ManualBuyPreviewBlocked("Live group failed the basket identity, lifecycle or cutoff checks.");
   }
 
-  const basket = evaluateBasket((leg, amount) => {
-    const quote = tryQuoteUsdcToNo(accounts[leg]!, amount, nowUnix);
-    if (!quote) return { ok: false, reason: "unquotable" };
-    return { ok: true, quote: { input: amount, expectedOutput: quote.expectedOutputMicro, minimumOutput: quote.minimumOutputMicro, fee: quote.feeMicro } };
-  }, { budgetMicro, quotedAtUnix: nowUnix, nowUnix, solFeeLamports: 0n, reconciledFirstLeg, reconciledSecondLeg });
-  if (!basket.ok) throw new ManualBuyPreviewBlocked(`No positive protected basket quote is available (${basket.reason}).`);
+  const basket = evaluatePurchase(accounts, input, nowUnix);
 
   accountData(walletInfo, SystemProgram.programId, "Wallet needs a funded devnet SOL account.");
   const availableLamports = checkedLamports(walletInfo!.lamports);
@@ -143,9 +360,9 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
   });
   if (before[0]!.amount < basket.totalSpendMicro - alreadySpent) throw new ManualBuyPreviewBlocked("Wallet has insufficient mUSDC for the quoted basket.");
 
-  const leg = basket.legs[legIndex];
+  const leg = basket.legs[legIndex]!;
   const swap = await client.ix.swap({
-    signer: wallet, market, direction: "usdcToNo", amountIn: leg.input, minOutput: leg.minimumOutput,
+    signer: wallet, market, direction: strategy === "yes" ? "usdcToYes" : "usdcToNo", amountIn: leg.input, minOutput: leg.minimumOutput,
     creatorAuthority: accounts[legIndex]!.authority, collateralMint: client.collateralMint,
   });
   const creates = atas.flatMap((ata, i) => before[i] ? [] : [createAssociatedTokenAccountIdempotentInstruction(wallet, ata, wallet, mints[i]!)]);
@@ -210,13 +427,13 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
     throw new ManualBuyPreviewBlocked("Simulated SOL debit differs from the network fee and account rent.");
   }
   const simulatedSpend = before[0]!.amount - after[0]!;
-  const simulatedOutput = after[2]! - (before[2]?.amount ?? 0n);
-  if (simulatedSpend !== leg.input || simulatedOutput < leg.minimumOutput || after[1] !== (before[1]?.amount ?? 0n)) {
-    throw new ManualBuyPreviewBlocked("Simulated balances did not satisfy the committed input, output floor or unchanged YES balance.");
+  const simulatedOutput = after[selected]! - (before[selected]?.amount ?? 0n);
+  if (simulatedSpend !== leg.input || simulatedOutput < leg.minimumOutput || after[other] !== (before[other]?.amount ?? 0n)) {
+    throw new ManualBuyPreviewBlocked("Simulated balances did not satisfy the committed input, output floor or unchanged opposite outcome balance.");
   }
   const preview = {
-    simulationOnly: true as const, quoteAcceptanceThreshold: null,
-    wallet: wallet.toBase58(), groupAddress: groupAddress.toBase58(), marketAddress: market.toBase58(), outputMint: mints[2].toBase58(),
+    strategy, simulationOnly: true as const, quoteAcceptanceThreshold: null,
+    wallet: wallet.toBase58(), groupAddress: groupAddress.toBase58(), marketAddress: market.toBase58(), outputMint: mints[selected].toBase58(),
     creatorAuthority: accounts[legIndex]!.authority.toBase58(),
     legIndex, remainingBudgetMicro: (budgetMicro - alreadySpent).toString(),
     decimals: 6, quoteSlot: String(slot), simulationSlot: String(simulationSlot), quotedAtChainUnix: nowUnix, simulatedAtChainUnix: simulationUnix, cutoffUnix: cutoff, expiresAtMs,

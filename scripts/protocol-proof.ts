@@ -46,11 +46,11 @@ function report(journal: ProofJournal) {
 }
 async function main() {
   if (args.includes("--help")) {
-    console.log("Proof v2 (devnet only): --check [default] | --new | --run .local/proof/runs/<id>.json [--execute [--sell-probe [--quote-study | --near-expiry-study] [--price-change-probe]] | --recover-self-creator]. --integrated-basket-fixture can be used with --new or --run <plan> --execute for the app basket proof. --run alone reconciles recorded signatures only; recovery is read-only and narrowly scoped. No faucet, airdrop or SDK send helper is used. No automatic replacement/rebroadcast after ambiguity."); return;
+    console.log("Proof v2 (devnet only): --check [default] | --new | --run .local/proof/runs/<id>.json [--execute [--sell-probe [--quote-study | --near-expiry-study] [--price-change-probe]] | --recover-self-creator | --release-absent-final-attach]. --integrated-basket-fixture can be used with --new or --run <plan> --execute for the app basket proof. --run alone reconciles recorded signatures only; recovery is read-only and narrowly scoped. No faucet, airdrop or SDK send helper is used. No automatic replacement/rebroadcast after ambiguity."); return;
   }
   const valueIndex = args.indexOf("--run"), supplied = valueIndex >= 0 ? args[valueIndex + 1] : undefined;
   const flags = args.filter((_, i) => i !== valueIndex + 1 || valueIndex < 0);
-  if (flags.some(f => !["--check", "--new", "--run", "--execute", "--recover-self-creator", "--sell-probe", "--quote-study", "--price-change-probe", "--near-expiry-study", "--near-expiry-only", "--recover-trading", "--release-absent-claim", "--manual-preview-setup", "--claim-api-fixtures", "--integrated-basket-fixture"].includes(f)) || (valueIndex >= 0 && !supplied) || (args.includes("--new") && (supplied || args.includes("--execute"))) || (args.includes("--execute") && !supplied) || (args.includes("--check") && args.length > 1) || (args.includes("--recover-self-creator") && (!supplied || args.includes("--execute") || args.includes("--new"))) || (args.includes("--sell-probe") && (!supplied || !args.includes("--execute") || args.includes("--new"))) || (args.includes("--quote-study") && (!supplied || !args.includes("--execute") || !args.includes("--sell-probe") || args.includes("--near-expiry-study"))) || (["--price-change-probe", "--near-expiry-study", "--near-expiry-only"].some(flag=>args.includes(flag)) && (!supplied || !args.includes("--execute") || !args.includes("--sell-probe")))) throw new Error("Invalid proof command; use --help");
+  if (flags.some(f => !["--check", "--new", "--run", "--execute", "--recover-self-creator", "--sell-probe", "--quote-study", "--price-change-probe", "--near-expiry-study", "--near-expiry-only", "--recover-trading", "--release-absent-claim", "--release-absent-final-attach", "--manual-preview-setup", "--claim-api-fixtures", "--integrated-basket-fixture"].includes(f)) || (valueIndex >= 0 && !supplied) || (args.includes("--new") && (supplied || args.includes("--execute"))) || (args.includes("--execute") && !supplied) || (args.includes("--check") && args.length > 1) || (args.includes("--recover-self-creator") && (!supplied || args.includes("--execute") || args.includes("--new"))) || (args.includes("--release-absent-final-attach") && (!supplied || args.includes("--execute") || args.includes("--new"))) || (args.includes("--sell-probe") && (!supplied || !args.includes("--execute") || args.includes("--new"))) || (args.includes("--quote-study") && (!supplied || !args.includes("--execute") || !args.includes("--sell-probe") || args.includes("--near-expiry-study"))) || (["--price-change-probe", "--near-expiry-study", "--near-expiry-only"].some(flag=>args.includes(flag)) && (!supplied || !args.includes("--execute") || !args.includes("--sell-probe")))) throw new Error("Invalid proof command; use --help");
   if (args.includes("--recover-trading") && (!supplied || !args.includes("--execute") || args.some(x => ["--sell-probe", "--quote-study", "--price-change-probe", "--near-expiry-study", "--near-expiry-only"].includes(x)))) throw new Error("Trading recovery requires only --run and --execute --recover-trading");
   if (integratedBasket && !(args.includes("--new") && flags.length === 2 || supplied && args.includes("--execute") && flags.length === 3)) throw new Error("Integrated basket fixture requires --new, or --run with --execute.");
   if (args.includes("--claim-api-fixtures") && !(args.includes("--new") && flags.length === 2 || supplied && args.includes("--execute") && flags.length === 3)) throw new Error("Claim API fixtures require --new, or --run with --execute.");
@@ -70,6 +70,12 @@ async function main() {
         if (!original) throw new ProofBlocked("Reviewed unknown claim is missing");
         await executor.releaseExpiredAbsentClaim(original);
         console.log("Finalized absence evidence sealed; no transaction signed or sent.");
+      } else if (args.includes("--release-absent-final-attach")) {
+        const identity = journal.run.identity as unknown as Identity;
+        const original = journal.run.operations[`${identity.groups.trading.id}:attach:2`];
+        if (!original) throw new ProofBlocked("Unknown third-leg attachment is missing");
+        await executor.releaseExpiredAbsentFinalAttach(original);
+        console.log("Finalized absence evidence sealed for the third-leg attachment; no transaction signed or sent.");
       } else if (args.includes("--recover-self-creator")) {
         const mismatches = Object.values(journal.run.operations).filter(op => op.state === "mismatch");
         if (mismatches.length !== 1) throw new ProofBlocked("Recovery requires exactly one recorded mismatch");
@@ -201,7 +207,9 @@ async function main() {
       for (const [index, market] of markets(p).entries()) {
         await run(`${p.id}:market:${index}`, builder, p, async () => ({ instructions: [await client.ix.initializeMarket({ authority: builder.publicKey, marketId: p.markets[index]!, endTs, name: p.labels[index]!, initialPriceBps: 3333, collateralMint: client.collateralMint })] }));
         await run(`${p.id}:liquidity:${index}`, builder, p, async () => ({ instructions: [await client.ix.depositLiquidity({ signer: builder.publicKey, market, amount: BigInt(p.liquidityMicro), collateralMint: client.collateralMint })], effects: { kind: "exact", tokenDeltas: [{ wallet: wallets.builder, mint: network.collateralMint, amount: `-${p.liquidityMicro}` }] } }));
-        await run(`${p.id}:attach:${index}`, builder, p, async () => ({ instructions: [await client.ix.attachLegToGroup({ authority: builder.publicKey, group: groupAddress(p), market, legIndex: index })] }));
+        const attachId = `${p.id}:attach:${index}`;
+        const attachAttemptId = journal.run.operations[attachId]?.state === "expired_absent" ? `${attachId}:replacement:1` : attachId;
+        await run(attachAttemptId, builder, p, async () => ({ instructions: [await client.ix.attachLegToGroup({ authority: builder.publicKey, group: groupAddress(p), market, legIndex: index })] }));
       }
       await groupState(p);
     };

@@ -101,7 +101,10 @@ export class ProofExecutor {
       }
       throw new ProofBlocked("Finalized block RPC unavailable");
     };
-    const listing = await request({ jsonrpc: "2.0", id: 1, method: "getBlocks", params: [slot, slot + 300, { commitment: "finalized" }] }) as { result?: unknown };
+    // The journal's pre-send observation slot may be later than the slot that
+    // supplied the transaction blockhash. Search a bounded finalized window
+    // for that exact canonical blockhash before proving the validity range.
+    const listing = await request({ jsonrpc: "2.0", id: 1, method: "getBlocks", params: [Math.max(0, slot - 100), slot + 500, { commitment: "finalized" }] }) as { result?: unknown };
     if (!Array.isArray(listing.result) || listing.result.some(x => !Number.isSafeInteger(x))) throw new ProofBlocked("Finalized block listing unavailable");
     const slots = listing.result as number[], blocks: FinalizedBlock[] = [];
     for (let i = 0; i < slots.length; i += 10) {
@@ -120,6 +123,46 @@ export class ProofExecutor {
     // Preserve the original signed bytes and seal lineage; this means absent from the verified finalized chain, not a failed receipt.
     original.absenceEvidence = { ...evidence, previousSeal: original.seal, observedSlot: after.slot };
     original.state = "expired_absent"; original.issue = "Signature absent from verified finalized validity window; no receipt inferred"; this.journal.put(original);
+    return original;
+  }
+  async releaseExpiredAbsentFinalAttach(original: Operation) {
+    const signed = this.signed(original);
+    const identity = this.journal.run.identity as { groups?: { trading?: { id?: number } } };
+    const expectedId = `${identity.groups?.trading?.id}:attach:2`;
+    if (original.id !== expectedId || original.state !== "unknown" || original.effects.kind !== "exact" || original.effects.tokenDeltas.length !== 0 || !original.seal) throw new ProofBlocked("Only the unknown third-leg attachment of this proof group can use this recovery");
+    assertDevnetSendAllowed({ ...this.network, genesisHash: await this.connection.getGenesisHash() });
+    if ((await this.connection.getSignatureStatuses([original.signature], { searchTransactionHistory: true })).value[0]) throw new ProofBlocked("Signature history exists; reconcile it instead");
+    const slot = Number(original.before.slot);
+    if (!Number.isSafeInteger(slot) || slot < 0 || await this.connection.getBlockHeight("finalized") <= original.lastValidBlockHeight) throw new ProofBlocked("Finalized expiry is not established");
+    const after = await this.observe(this.connection, this.network, original.watch, "finalized", slot);
+    const groupAddress = original.watch.stateAccounts.find(address => original.before.states[address]?.data && original.before.states[address]?.owner === this.network.programId);
+    if (!groupAddress || !isDeepStrictEqual(original.before.states, after.states)) throw new ProofBlocked("The finalized watched market state changed; attachment absence is unsafe to release");
+    const request = async (body: unknown): Promise<unknown> => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { const response = await fetch(this.network.rpcUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(45_000) }); if (!response.ok) throw new Error("RPC unavailable"); return await response.json(); }
+        catch { if (attempt === 2) throw new ProofBlocked("Finalized block RPC unavailable"); await new Promise(r => setTimeout(r, 1000 * (attempt + 1))); }
+      }
+      throw new ProofBlocked("Finalized block RPC unavailable");
+    };
+    const listing = await request({ jsonrpc: "2.0", id: 1, method: "getBlocks", params: [slot, slot + 300, { commitment: "finalized" }] }) as { result?: unknown };
+    if (!Array.isArray(listing.result) || listing.result.some(x => !Number.isSafeInteger(x))) throw new ProofBlocked("Finalized block listing unavailable");
+    const slots = listing.result as number[], blocks: FinalizedBlock[] = [];
+    for (let i = 0; i < slots.length; i += 10) {
+      const part = slots.slice(i, i + 10);
+      const response = await request(part.map(n => ({ jsonrpc: "2.0", id: n, method: "getBlock", params: [n, { commitment: "finalized", transactionDetails: "signatures", rewards: false, maxSupportedTransactionVersion: 0 }] }))) as Array<{ id: number; result?: Omit<FinalizedBlock, "slot"> }>;
+      if (!Array.isArray(response) || response.length !== part.length) throw new ProofBlocked("Incomplete finalized block batch");
+      const rows = new Map(response.map(r => [r.id, r.result]));
+      for (const n of part) { const block = rows.get(n); if (!block) throw new ProofBlocked("A finalized slot in the validity window is unavailable"); blocks.push({ ...block, slot: n }); }
+    }
+    const anchorIndex = blocks.findIndex(block => block.blockhash === signed.message.recentBlockhash);
+    if (anchorIndex < 0) throw new ProofBlocked("Transaction blockhash is not found in the bounded finalized chain window");
+    let endIndex = anchorIndex;
+    while (endIndex < blocks.length && blocks[endIndex]!.blockHeight <= original.lastValidBlockHeight) endIndex++;
+    if (endIndex >= blocks.length) throw new ProofBlocked("Finalized signature validity window is not fully covered");
+    const range = blocks.slice(anchorIndex, endIndex + 1);
+    const evidence = verifyAbsentClaim(range, { anchorSlot: range[0]!.slot, anchorHash: signed.message.recentBlockhash, lastValidBlockHeight: original.lastValidBlockHeight, signature: original.signature });
+    original.absenceEvidence = { ...evidence, previousSeal: original.seal, observedSlot: after.slot };
+    original.state = "expired_absent"; original.issue = "Third-leg attach signature absent from verified finalized validity window; no receipt inferred"; this.journal.put(original);
     return original;
   }
   async recoverSelfCreatorMismatch(original: Operation) {

@@ -15,10 +15,11 @@ export function verifyWalletMessageSignature(wallet: string, message: Uint8Array
 }
 
 /** Legacy NO buy with optional canonical wallet outcome-account creation. */
-export function verifyManualBuyCommitment(args: { client: PmAmmClient; network: NetworkConfig; wallet: string; market: string; message: Uint8Array; signature: string; inputMicro: string; minimumMicro: string; direction?: "usdcToNo" | "noToUsdc" }) {
+export function verifyManualBuyCommitment(args: { client: PmAmmClient; network: NetworkConfig; wallet: string; market: string; message: Uint8Array; signature: string; inputMicro: string; minimumMicro: string; direction?: "usdcToNo" | "usdcToYes" | "noToUsdc" | "yesToUsdc" }) {
   assertDevnetSendAllowed(args.network);
   const { client, direction = "usdcToNo" } = args;
-  if (client.programId.toBase58() !== args.network.programId || client.collateralMint.toBase58() !== args.network.collateralMint || args.message.length > 1167 || !(direction === "usdcToNo" ? /^[1-9][0-9]{0,8}$/ : /^[1-9][0-9]{0,19}$/).test(args.inputMicro) || !/^[1-9][0-9]{0,19}$/.test(args.minimumMicro)) throw new Error("Invalid manual commitment");
+  const buy = direction === "usdcToNo" || direction === "usdcToYes";
+  if (client.programId.toBase58() !== args.network.programId || client.collateralMint.toBase58() !== args.network.collateralMint || args.message.length > 1167 || !(buy ? /^[1-9][0-9]{0,8}$/ : /^[1-9][0-9]{0,19}$/).test(args.inputMicro) || !/^[1-9][0-9]{0,19}$/.test(args.minimumMicro)) throw new Error("Invalid manual commitment");
   const message = VersionedMessage.deserialize(args.message);
   if (message.version !== "legacy" || message.header.numRequiredSignatures !== 1 || message.staticAccountKeys[0]?.toBase58() !== args.wallet || !Buffer.from(message.serialize()).equals(Buffer.from(args.message))) throw new Error("Unsupported signing configuration");
   verifyWalletMessageSignature(args.wallet, args.message, args.signature);
@@ -39,7 +40,7 @@ export function verifyManualBuyCommitment(args: { client: PmAmmClient; network: 
         candidate.keys.every((key, index) => accounts[index]?.equals(key.pubkey)) &&
         Buffer.from(ix.data).equals(candidate.data));
       const address = expected?.keys[1]?.pubkey.toBase58();
-      if (direction !== "usdcToNo" || swaps || !address || created.has(address)) throw new Error("Unsupported outcome-account creation");
+      if (!buy || swaps || !address || created.has(address)) throw new Error("Unsupported outcome-account creation");
       created.add(address);
       continue;
     }
@@ -50,8 +51,34 @@ export function verifyManualBuyCommitment(args: { client: PmAmmClient; network: 
     if (!decoded || decoded.name !== "swap" || Object.keys(decoded.data.direction as object ?? {}).join() !== direction || String(decoded.data.amountIn) !== args.inputMicro || String(decoded.data.minOutput) !== args.minimumMicro) throw new Error("Committed swap economics mismatch");
     swaps += 1;
   }
-  if (swaps !== 1) throw new Error("Expected one committed NO swap");
-  return { signature: args.signature, messageHash: createHash("sha256").update(args.message).digest("hex"), inputMicro: args.inputMicro, minimumMicro: args.minimumMicro, mint: no.toBase58() };
+  if (swaps !== 1) throw new Error("Expected one committed outcome swap");
+  return { signature: args.signature, messageHash: createHash("sha256").update(args.message).digest("hex"), inputMicro: args.inputMicro, minimumMicro: args.minimumMicro, mint: (direction === "usdcToYes" || direction === "yesToUsdc" ? yes : no).toBase58() };
+}
+
+/** Verify exactly one wallet-signed transaction containing the three committed outcome swaps. */
+export function verifyAtomicBuyCommitment(args:{client:PmAmmClient;network:NetworkConfig;wallet:string;markets:[string,string,string];message:Uint8Array;signature:string;strategy?: "yes" | "no"; selling?: boolean;effects:[{inputMicro:string;minimumMicro:string},{inputMicro:string;minimumMicro:string},{inputMicro:string;minimumMicro:string}]}){
+  assertDevnetSendAllowed(args.network);const {client}=args;
+  if(client.programId.toBase58()!==args.network.programId||client.collateralMint.toBase58()!==args.network.collateralMint||args.message.length>1167||args.effects.some(effect=>!(args.selling ? /^[1-9][0-9]{0,19}$/ : /^[1-9][0-9]{0,8}$/).test(effect.inputMicro)||! /^[1-9][0-9]{0,19}$/.test(effect.minimumMicro)))throw new Error("Invalid atomic commitment");
+  const message=VersionedMessage.deserialize(args.message);
+  if(message.version!=="legacy"||message.header.numRequiredSignatures!==1||message.staticAccountKeys[0]?.toBase58()!==args.wallet||!Buffer.from(message.serialize()).equals(Buffer.from(args.message)))throw new Error("Unsupported atomic signing configuration");
+  verifyWalletMessageSignature(args.wallet,args.message,args.signature);
+  const wallet=new PublicKey(args.wallet),markets=args.markets.map(market=>new PublicKey(market)) as [PublicKey,PublicKey,PublicKey];
+  const expectedMints=markets.flatMap(market=>[client.yesMint(market),client.noMint(market)]),expectedAtas=expectedMints.map(mint=>createAssociatedTokenAccountIdempotentInstruction(wallet,getAssociatedTokenAddressSync(mint,wallet),wallet,mint));
+  const created=new Set<string>(),swaps=new Set<number>();
+  for(const ix of message.compiledInstructions){
+    const program=message.staticAccountKeys[ix.programIdIndex];if(program?.equals(ComputeBudgetProgram.programId))continue;
+    const keys=ix.accountKeyIndexes.map(index=>message.staticAccountKeys[index]);
+    if(program?.equals(ASSOCIATED_TOKEN_PROGRAM_ID)){
+      const candidate=expectedAtas.find(item=>item.keys.length===keys.length&&item.keys.every((key,index)=>keys[index]?.equals(key.pubkey))&&Buffer.from(ix.data).equals(item.data));
+      const address=candidate?.keys[1]?.pubkey.toBase58();if(args.selling||!address||created.has(address)||swaps.size)throw new Error("Unsupported atomic account setup");created.add(address);continue;
+    }
+    if(!program?.equals(client.programId))throw new Error("Unsupported atomic instruction");
+    const leg=markets.findIndex(market=>keys[1]?.equals(market));if(leg<0||swaps.has(leg)||keys[0]?.toBase58()!==args.wallet||keys[2]?.toBase58()!==args.network.collateralMint||keys[3]?.equals(client.yesMint(markets[leg]!))!==true||keys[4]?.equals(client.noMint(markets[leg]!))!==true)throw new Error("Atomic swap identity mismatch");
+    const expected=args.effects[leg]!,decoded=(client.program.coder.instruction as BorshInstructionCoder).decode(Buffer.from(ix.data)) as {name:string;data:Record<string,unknown>}|null;
+    if(!decoded||decoded.name!=="swap"||Object.keys(decoded.data.direction as object??{}).join()!==(args.selling ? (args.strategy === "yes" ? "yesToUsdc" : "noToUsdc") : (args.strategy === "yes" ? "usdcToYes" : "usdcToNo"))||String(decoded.data.amountIn)!==expected.inputMicro||String(decoded.data.minOutput)!==expected.minimumMicro)throw new Error("Atomic swap limits mismatch");swaps.add(leg);
+  }
+  if(swaps.size!==3)throw new Error("Expected exactly three committed outcome swaps");
+  return {signature:args.signature,messageHash:createHash("sha256").update(args.message).digest("hex"),effects:args.effects.map((effect,leg)=>({...effect,leg,mint:(args.strategy === "yes" ? client.yesMint(markets[leg]!) : client.noMint(markets[leg]!)).toBase58()})),createdAccounts:[...created]};
 }
 
 /** Exact message identity must match the commitment persisted before a future sender broadcasts. */
