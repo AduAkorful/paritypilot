@@ -25,6 +25,18 @@ test("basket exposure uses only attributed lots and refuses unmatched or differe
   assert.equal(basketPosition("basket", legs).holdings[0]?.noTokens, null);
 });
 
+test("YES positions use the winner's attributed quantity and preserve unknown balances", () => {
+  const projection = projectWalletLedger([buy], "w", "c", [{ signature: "a", basketId: "basket", mint: "n0" }]);
+  const legs = [0, 1, 2].map(i => ({ market: `m${i}`, mint: `n${i}`, projection: i === 0 ? projection : projectWalletLedger([], "w", "c"), throughSlot: 20n, observation: { mint: `n${i}`, slot: "30", quantity: { amount: i === 0 ? 8n : 0n, decimals: 6, symbol: "OUTCOME" } } }));
+  const position = basketPosition("basket", legs, "yes");
+  assert.deepEqual(position.exposure.outcomes.map(row => row.estimatedPayout?.amount), [8n, 0n, 0n]);
+  assert.equal(position.exposure.worstEstimatedPayout?.amount, 0n);
+  legs[1]!.observation.quantity.amount = 1n;
+  const unknown = basketPosition("basket", legs, "yes");
+  assert.deepEqual(unknown.exposure.outcomes.map(row => row.estimatedPayout?.amount ?? null), [8n, null, 0n]);
+  assert.equal(unknown.exposure.worstEstimatedPayout, null);
+});
+
 test("exposure bars preserve unknown outcomes and scale huge integer payouts without precision loss", async () => {
   const { exposureVisualization } = await import("./basket-position.js");
   const { calculateBasketExposure } = await import("./exposure.js");

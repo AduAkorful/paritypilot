@@ -67,3 +67,19 @@ test("rejects duplicate legs, wallet mismatches, and invalid reconciliation", ()
   state = step(step(step(state, prepare(0)), submit(0)), confirm(0));
   assert.throws(() => step(state, { ...reconcile(0), acquiredMicro: "0" }));
 });
+
+test("atomic basket reconciliation records one signature across all three legs", () => {
+  const ready = step(basket(), { type: "acknowledge" });
+  const complete = step(ready, { type: "atomic_reconciled", attemptId: "atomic", quoteId: "quote", signature: "one-signature", acquiredMicro: ["11", "22", "33"] });
+  assert.equal(manualBasketStatus(complete), "complete");
+  assert.deepEqual(complete.legs.map(leg => leg.signature), ["one-signature", "one-signature", "one-signature"]);
+  assert.deepEqual(complete.legs.map(leg => leg.acquiredMicro), ["11", "22", "33"]);
+  assert.throws(() => step(complete, { type: "atomic_reconciled", attemptId: "again", quoteId: "quote", signature: "other", acquiredMicro: ["1", "1", "1"] }));
+});
+
+test("a finalized atomic failure stops the basket without inventing acquired amounts", () => {
+  const stopped = step(step(basket(), { type: "acknowledge" }), { type: "atomic_failed", attemptId: "atomic", quoteId: "quote", signature: "one-signature" });
+  assert.equal(manualBasketStatus(stopped), "stopped");
+  assert.ok(stopped.legs.every(leg => leg.status === "failed" && leg.acquiredMicro === null && leg.signature === "one-signature"));
+  assert.throws(() => step(stopped, { type: "atomic_reconciled", attemptId: "atomic", quoteId: "quote", signature: "one-signature", acquiredMicro: ["1", "1", "1"] }));
+});

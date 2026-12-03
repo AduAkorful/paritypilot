@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateBasketExposure, minimumFillExposure, type ExposureLeg } from "./exposure.js";
+import { calculateBasketExposure, calculateStrategyPayouts, minimumFillExposure, type ExposureLeg } from "./exposure.js";
 import { musdc } from "./surplus.js";
 
 const leg = (market: string, quantity: bigint | null, cost: bigint | null): ExposureLeg => ({
@@ -54,4 +54,32 @@ test("review uses ordered minimum fills and the spend of only the filled legs", 
   assert.deepEqual(one!.outcomes.map(outcome => outcome.estimatedPayout?.amount), [0n, 8n, 8n]);
   assert.deepEqual(two!.outcomes.map(outcome => outcome.estimatedPayout?.amount), [7n, 8n, 15n]);
   assert.equal(two!.remainingCost?.amount, 7n);
+});
+
+test("YES risk pays only the winning YES leg and unbought outcomes have zero minimum payout", () => {
+  const [one, two] = minimumFillExposure([
+    { market: "a", minimumOutputMicro: "8", inputMicro: "4" },
+    { market: "b", minimumOutputMicro: "7", inputMicro: "3" },
+    { market: "c", minimumOutputMicro: "6", inputMicro: "2" },
+  ], "yes");
+  assert.deepEqual(one!.outcomes.map(outcome => outcome.estimatedPayout?.amount), [8n, 0n, 0n]);
+  assert.equal(one!.worstEstimatedPayout?.amount, 0n);
+  assert.deepEqual(two!.outcomes.map(outcome => outcome.estimatedPayout?.amount), [8n, 7n, 0n]);
+  assert.equal(two!.worstEstimatedPayout?.amount, 0n);
+});
+
+test("strategy payout helper uses winning YES quantity and rejects unknown minimum", () => {
+  const payout = calculateStrategyPayouts([
+    { market: "a", yesTokens: 8n, noTokens: 1n },
+    { market: "b", yesTokens: 7n, noTokens: 2n },
+    { market: "c", yesTokens: 6n, noTokens: 3n },
+  ], "yes");
+  assert.deepEqual(payout.outcomes.map(row => row.estimatedPayoutMicro), [8n, 7n, 6n]);
+  assert.equal(payout.lowestPayoutMicro, 6n);
+  const unknown = calculateStrategyPayouts([
+    { market: "a", yesTokens: 8n, noTokens: 1n },
+    { market: "b", yesTokens: null, noTokens: 2n },
+    { market: "c", yesTokens: 6n, noTokens: 3n },
+  ], "yes");
+  assert.equal(unknown.lowestPayoutMicro, null);
 });

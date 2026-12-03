@@ -3,7 +3,7 @@ import { reconcileHoldings, type LedgerProjection, type ObservedHolding } from "
 import { musdc } from "./surplus.js";
 
 /** A basket receives only its FIFO lots after the whole wallet mint reconciles. */
-export function basketPosition(basketId: string, legs: Array<{ market: string; mint: string; projection: LedgerProjection; throughSlot: bigint; observation?: ObservedHolding }>) {
+export function basketPosition(basketId: string, legs: Array<{ market: string; mint: string; projection: LedgerProjection; throughSlot: bigint; observation?: ObservedHolding }>, strategy: "yes" | "no" = "no") {
   if (!basketId || legs.length !== 3 || new Set(legs.map(l => l.market)).size !== 3) throw new Error("Invalid basket position");
   const sameSlot = legs.every(l => l.observation) && new Set(legs.map(l => l.observation?.slot)).size === 1;
   const holdings = legs.map(leg => {
@@ -11,14 +11,16 @@ export function basketPosition(basketId: string, legs: Array<{ market: string; m
     const reconciliation = observed?.mint === leg.mint ? reconcileHoldings(leg.projection, [observed], leg.throughSlot)[0] : null;
     const matched = sameSlot && reconciliation?.status === "matched";
     const lots = leg.projection.lots.filter(l => l.basketId === basketId && l.mint === leg.mint);
+    const quantity = matched ? { amount: lots.reduce((sum, l) => sum + l.quantity.amount, 0n), decimals: 6 as const, symbol: "OUTCOME" } : null;
     return {
       market: leg.market, mint: leg.mint, observedSlot: observed?.slot ?? null,
       status: matched ? "matched" : "unavailable",
-      noTokens: matched ? { amount: lots.reduce((sum, l) => sum + l.quantity.amount, 0n), decimals: 6 as const, symbol: "OUTCOME" } : null,
+      noTokens: strategy === "no" ? quantity : null,
+      yesTokens: strategy === "yes" ? quantity : null,
       remainingCost: matched && lots.every(l => l.remainingCost !== null) ? musdc(lots.reduce((sum, l) => sum + l.remainingCost!.amount, 0n)) : null,
     };
   });
-  const exposure = calculateBasketExposure([holdings[0]!, holdings[1]!, holdings[2]!]);
+  const exposure = calculateBasketExposure([holdings[0]!, holdings[1]!, holdings[2]!], strategy);
   return { coverage: "provided_receipts_only", holdings, exposure, visualization: exposureVisualization(exposure), liquidationValue: null };
 }
 

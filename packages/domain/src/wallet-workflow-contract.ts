@@ -16,6 +16,7 @@ export type TrackedBasket = {
   wallet: string;
   groupAddress: string;
   budgetMicro: string;
+  strategy?: "yes" | "no";
   version: number;
   basket: ManualBasket;
   status: ReturnType<typeof manualBasketStatus>;

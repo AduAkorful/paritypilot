@@ -1,4 +1,4 @@
-export type WalletKind = "guest" | "phantom";
+export type WalletKind = "guest" | "phantom" | "external";
 export type WalletConnectionState = "connected" | "wrong_network";
 
 /** Public wallet facts. This object must not gain a secret field. */
@@ -7,6 +7,7 @@ export type WalletSession = {
   kind: WalletKind;
   cluster: "devnet";
   connectionState: WalletConnectionState;
+  walletName?: string;
 };
 
 export type PendingWalletAction = {
@@ -37,7 +38,7 @@ export function pendingAfterWalletChange(
   pending: readonly PendingWalletAction[],
 ): PendingWalletAction[] {
   if (!next || !previous) return [];
-  if (previous.publicKey !== next.publicKey || previous.kind !== next.kind) return [];
+  if (previous.publicKey !== next.publicKey || previous.kind !== next.kind || previous.connectionState !== next.connectionState) return [];
   return pending.filter((action) => action.walletPublicKey === next.publicKey);
 }
 

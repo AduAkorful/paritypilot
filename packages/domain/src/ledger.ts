@@ -26,10 +26,11 @@ export type LedgerProjection = {
 export type ReceiptAttribution = { signature: string; basketId: string; mint: string };
 
 export function projectWalletLedger(receipts: readonly WalletReceipt[], wallet: string, collateralMint: string, attributions: readonly ReceiptAttribution[] = []): LedgerProjection {
-  const attributed = new Map(attributions.map(a => [a.signature, a]));
+  const attributionKey=(signature:string,mint:string)=>`${signature}:${mint}`;
+  const attributed = new Map(attributions.map(a => [attributionKey(a.signature,a.mint), a]));
   if (attributed.size !== attributions.length || attributions.some(a => !a.basketId || !receipts.some(r => r.signature === a.signature && r.outcome === "success" && r.trade?.kind === "buy" && r.trade.mint === a.mint))) throw new Error("Invalid receipt attribution");
   const sorted = [...receipts].sort((a, b) => BigInt(a.slot) < BigInt(b.slot) ? -1 : BigInt(a.slot) > BigInt(b.slot) ? 1 : a.transactionIndex - b.transactionIndex);
-  const seen = new Set<string>(), positions = new Set<string>(), accounts = new Map<string, { mint: string; balance: bigint }>();
+  const seen = new Set<string>(), transactionMarkets = new Set<string>(), feeSignatures = new Set<string>(), accounts = new Map<string, { mint: string; balance: bigint }>();
   const uncertainMints = new Set<string>();
   let lots: AccountingLot[] = [], sequence = 0n, fees = 0n;
   const activity: LedgerProjection["activity"] = [], issues: string[] = [];
@@ -47,9 +48,13 @@ export function projectWalletLedger(receipts: readonly WalletReceipt[], wallet: 
   }
   for (const receipt of sorted) {
     if (receipt.cluster !== "devnet" || !receipt.programId || !receipt.market || receipt.collateralMint !== collateralMint || !receipt.signature || receipt.wallet !== wallet || receipt.finality !== "finalized" || !/^\d+$/.test(receipt.slot) || !Number.isSafeInteger(receipt.transactionIndex) || receipt.transactionIndex < 0) throw new Error("Invalid receipt identity or order");
-    if (seen.has(receipt.signature) || positions.has(`${BigInt(receipt.slot)}:${receipt.transactionIndex}`)) throw new Error("Duplicate receipt or transaction order");
-    seen.add(receipt.signature); positions.add(`${BigInt(receipt.slot)}:${receipt.transactionIndex}`);
-    fees += micro(receipt.walletFeeLamports);
+    const receiptKey=`${receipt.signature}:${receipt.market}`;
+    const positionKey=`${BigInt(receipt.slot)}:${receipt.transactionIndex}:${receipt.market}`;
+    if (seen.has(receiptKey)||transactionMarkets.has(positionKey)) throw new Error("Duplicate receipt effect");
+    seen.add(receiptKey);
+    transactionMarkets.add(positionKey);
+    if(!feeSignatures.has(receipt.signature))fees+=micro(receipt.walletFeeLamports);
+    feeSignatures.add(receipt.signature);
     const deltas = new Map<string, bigint>();
     const rowAccounts = new Set<string>();
     for (const row of receipt.balances) {
@@ -100,7 +105,7 @@ export function projectWalletLedger(receipts: readonly WalletReceipt[], wallet: 
     const allocations: LedgerAllocation[] = [];
     for (const [mint, delta] of deltas) {
       if (mint === collateralMint || delta === 0n) continue;
-      if (delta > 0n) addLot(mint, delta, trade?.kind === "buy" ? micro(trade.collateralMicro) : null, `${receipt.signature}:${mint}`, trade?.kind === "buy" ? attributed.get(receipt.signature)?.basketId ?? null : null);
+      if (delta > 0n) addLot(mint, delta, trade?.kind === "buy" ? micro(trade.collateralMicro) : null, `${receipt.signature}:${mint}`, trade?.kind === "buy" ? attributed.get(attributionKey(receipt.signature,mint))?.basketId ?? null : null);
       else {
         const selected = lots.filter(l => l.mint === mint);
         if (selected.reduce((s, l) => s + l.quantity.amount, 0n) < -delta) { issues.push(`Insufficient history for ${mint}`); continue; }
@@ -109,7 +114,7 @@ export function projectWalletLedger(receipts: readonly WalletReceipt[], wallet: 
         lots = [...lots.filter(l => l.mint !== mint), ...result.remainingLots];
       }
     }
-    activity.push({ ...receipt, basketId: trade?.kind === "buy" ? attributed.get(receipt.signature)?.basketId ?? null : null, allocations, accounting: trade ? "supported_swap" : "untracked" });
+    activity.push({ ...receipt, basketId: trade?.kind === "buy" ? attributed.get(attributionKey(receipt.signature,trade.mint))?.basketId ?? null : null, allocations, accounting: trade ? "supported_swap" : "untracked" });
   }
   // Missing history invalidates cost and disposition results rather than manufacturing profits.
   if (issues.length) return { lots: [], activity: activity.map(a => ({ ...a, allocations: [] })), issues, walletFeeLamports: fees };

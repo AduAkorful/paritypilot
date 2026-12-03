@@ -26,6 +26,8 @@ export type ManualEvent =
   | { type: "reconciled"; leg: Index; attemptId: string; signature: string; acquiredMicro: string }
   | { type: "failed"; leg: Index; attemptId: string; signature: string }
   | { type: "retry_ready"; leg: Index; attemptId: string; signature: string }
+  | { type: "atomic_reconciled"; attemptId: string; quoteId: string; signature: string; acquiredMicro: [string, string, string] }
+  | { type: "atomic_failed"; attemptId: string; quoteId: string; signature: string }
   | { type: "wallet_changed" };
 
 export function createManualBasket(id: string, wallet: string, addresses: [string, string, string]): ManualBasket {
@@ -49,6 +51,21 @@ export function transitionManualBasket(basket: ManualBasket, event: ManualEvent)
     for (const leg of next.legs) {
       if (leg.status === "awaiting_signature") leg.status = "unknown";
     }
+    return next;
+  }
+  if (event.type === "atomic_reconciled") {
+    if (next.stopped || !next.acknowledged || !event.attemptId || !event.quoteId || !event.signature ||
+      next.legs.some((leg, index) => leg.status !== "ready" || !/^[1-9][0-9]*$/.test(event.acquiredMicro[index]!))) throw new Error("Invalid atomic reconciliation");
+    for (const [index, leg] of next.legs.entries()) {
+      leg.status = "reconciled"; leg.attemptId = event.attemptId; leg.quoteId = event.quoteId;
+      leg.signature = event.signature; leg.acquiredMicro = event.acquiredMicro[index]!;
+    }
+    return next;
+  }
+  if (event.type === "atomic_failed") {
+    if (next.stopped || !next.acknowledged || !event.attemptId || !event.quoteId || !event.signature || next.legs.some(leg => leg.status !== "ready")) throw new Error("Invalid atomic failure");
+    for (const leg of next.legs) { leg.status = "failed"; leg.attemptId = event.attemptId; leg.quoteId = event.quoteId; leg.signature = event.signature; }
+    next.stopped = true;
     return next;
   }
   const leg = next.legs[event.leg];
