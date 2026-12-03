@@ -47,10 +47,17 @@ export function RecoverView() {
   const partial = inspection?.status === "partial";
   const policy = availability.phase === "ready" ? availability.data : null;
   const resume = partial && !interrupted && !inspection.basket.stopped && policy?.buy.enabled;
-  const reducible = partial && !interrupted && policy?.reduce.enabled;
+  const sales = inspection?.attempts.filter(attempt => attempt.kind === "reduce" && attempt.state === "reconciled") ?? [];
+  const sellableLegs = inspection && partial && !interrupted && policy?.reduce.enabled
+    ? inspection.position.holdings.flatMap((holding, index) => {
+        const quantity = inspection.strategy === "yes" ? holding.yesTokens : holding.noTokens;
+        return inspection.basket.legs[index]?.status === "reconciled" && quantity && BigInt(quantity.amount) > 0n
+          ? [index as 0 | 1 | 2] : [];
+      }) : [];
 
   const reduce = async (leg?: 0 | 1 | 2) => {
-    if (!configured.ok || !wallet.session || !inspection || !reducible || busy) return;
+    if (!configured.ok || !wallet.session || !inspection || busy ||
+        (leg === undefined ? !sellableLegs.some(index => index === reduction?.preview.legIndex) : !sellableLegs.includes(leg))) return;
     const signal = beginAction();
     setBusy(true);
     setError(null);
@@ -85,7 +92,7 @@ export function RecoverView() {
     const kindName = wallet.session.kind;
     const session = {
       backend: configured.origin, wallet: publicKey, signal,
-      isCurrent: matches(publicKey, kindName),
+      isCurrent: matches(publicKey, kindName), browser: kindName !== "guest",
       sign: wallet.signBasketMessage,
     };
     try {
@@ -101,7 +108,6 @@ export function RecoverView() {
     <Shell current="Positions" step="rehearse" group={names.phase === "ready" ? { address: names.data.groupAddress, name: names.data.name } : null}>
       <div className="max-w-xl">
         {basket.message ? <p className="text-sm text-muted">{basket.message}</p> : null}
-        {basket.message === "This read needs your signature." ? <button type="button" className={`${action} mt-4`} onClick={basket.signIn}>Sign the basket read</button> : null}
         {!id ? (
           <>
             <h1 className="text-4xl font-medium tracking-tight">Nothing to recover</h1>
@@ -111,8 +117,11 @@ export function RecoverView() {
         ) : null}
         {inspection && !interrupted ? (
           <>
-            <h1 className="mt-4 text-4xl font-medium tracking-tight">{partial ? "Incomplete basket" : "Nothing to recover"}</h1>
-            <p className="mt-3 text-sm text-muted">{inspection.recovery}</p>
+            <h1 className="mt-4 text-4xl font-medium tracking-tight">{sales.length ? "Recovery sale reconciled" : partial ? "Incomplete basket" : "Nothing to recover"}</h1>
+            <p className="mt-3 text-sm text-muted">{sales.length ? "The sale has finalized. Purchases are closed for this basket." : inspection.recovery}</p>
+            {sales.length ? <ul className="mt-3 space-y-2 text-sm">
+              {sales.map(attempt => <li key={attempt.id}>{labels[attempt.leg]} · <a className="text-rule" href={`https://explorer.solana.com/tx/${attempt.signature}?cluster=devnet`}>View sale receipt</a></li>)}
+            </ul> : null}
           </>
         ) : null}
         {inspection && interrupted ? (
@@ -138,16 +147,13 @@ export function RecoverView() {
         ) : null}
         {inspection ? <RecordedBasketExposure position={inspection.position} labels={labels}
           cancellation={names.phase === "ready" ? names.data.review.cancellationRules : undefined} /> : null}
-        <div className="mt-8 flex flex-wrap gap-2">
-          <button type="button" className={quiet} onClick={() => void run("stop")} disabled={!inspection || busy}>Stop purchases</button>
-          <Link href="/positions" className={quiet}>Monitor</Link>
-          {resume ? <Link className={action} href={`/progress?id=${inspection.id}&group=${inspection.groupAddress}`}>Resume basket</Link> : null}
-          {reducible && !reduction ? inspection.basket.legs.map((leg, i) => leg.status === "reconciled" &&
-            <button key={leg.address} type="button" className={quiet} disabled={busy} onClick={() => void reduce(i as 0 | 1 | 2)}>Reduce {labels[i]}</button>) : null}
-        </div>
-        {partial && !reducible && policy?.reduce.reason ? <p className="mt-3 text-sm text-muted">{policy.reduce.reason}</p> : null}
-        {reduction ? <section className="mt-5 space-y-2">
-          <p>Sell {musdc(reduction.preview.quantityMicro)} NO · Minimum proceeds {musdc(reduction.preview.minimumOutputMicro)} mUSDC</p>
+        {inspection ? <section className="mt-8"><h2 className="text-xl font-medium">Choose what to do</h2><div className="mt-3 grid gap-3">
+          <div className="rounded-2xl border border-line bg-slip p-4"><h3 className="font-medium">Resume basket</h3><p className="mt-2 text-sm text-muted">Request fresh terms for the remaining legs. Each trade still needs your approval.</p>{resume ? <Link className={`${action} mt-4 inline-block`} href={`/progress?id=${inspection.id}&group=${inspection.groupAddress}`}>Resume basket</Link> : <p className="mt-3 text-sm text-held">{interrupted ? "Reconcile the pending transaction first." : policy?.buy.reason ?? "Resuming is currently unavailable."}</p>}</div>
+          <div className="rounded-2xl border border-line bg-slip p-4"><h3 className="font-medium">Reduce exposure</h3><p className="mt-2 text-sm text-muted">Prepare a sale of eligible {(inspection.strategy ?? "no").toUpperCase()} holdings. A finalized sale closes this basket to further purchases.</p><div className="mt-3 flex flex-wrap gap-2">{!reduction ? sellableLegs.map(leg => <button key={inspection.basket.legs[leg].address} type="button" className={quiet} disabled={busy} onClick={() => void reduce(leg)}>Prepare sale · {labels[leg]}</button>) : null}</div>{!sellableLegs.length ? <p className="mt-3 text-sm text-held">{interrupted ? "Reconcile the pending transaction first." : policy?.reduce.reason ?? "A recovery sale is currently unavailable."}</p> : null}</div>
+          <div className="rounded-2xl border border-line bg-slip p-4"><h3 className="font-medium">Monitor</h3><p className="mt-2 text-sm text-muted">Return to your positions and keep the current holdings.</p><Link href="/positions" className="mt-3 inline-block text-sm text-rule">View positions →</Link><button type="button" className={`${quiet} ml-4`} onClick={() => void run("stop")} disabled={busy}>Stop purchases</button></div>
+        </div></section> : null}
+        {reduction ? <section className="mt-5 space-y-2 rounded-2xl border border-rule/40 bg-slip p-5"><h2 className="font-medium">Review recovery sale</h2>
+          <p>Sell {musdc(reduction.preview.quantityMicro)} {(inspection?.strategy ?? "no").toUpperCase()} · Minimum proceeds {musdc(reduction.preview.minimumOutputMicro)} mUSDC</p>
           <p>Result at the minimum proceeds {signedMusdc(reduction.preview.estimatedMinimumResultMicro) ?? "unknown cost basis"} · Fee {sol(reduction.preview.networkFeeLamports)} SOL</p>
           <p className="text-sm text-muted">A finalized reduction closes this basket to further purchases.</p>
           {expired ? <p role="status">The recovery quote expired. Prepare a fresh sale.</p> :

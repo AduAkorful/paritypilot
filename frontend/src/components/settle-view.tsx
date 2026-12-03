@@ -41,7 +41,6 @@ export function SettleView() {
           </>
         ) : null}
         {settlement.message ? <p className="mt-3 text-sm text-muted">{settlement.message}</p> : null}
-        {settlement.message === "This read needs your signature." ? <button type="button" className={`${action} mt-4`} onClick={settlement.signIn}>Sign the settlement read</button> : null}
         {settlement.state.phase === "loading" ? <p className="text-sm text-muted">Reading settlement.</p> : null}
         {settlement.state.phase === "error" ? <p className="text-sm text-held">{settlement.state.message}</p> : null}
         {settlement.state.phase === "ready" && selection ? <Claim key={`${settlement.state.data.wallet}:${group}:${market}:${legIndex}`} result={settlement.state.data} target={selection} onChange={() => setNonce((value) => value + 1)} /> : null}
@@ -116,19 +115,20 @@ function Claim({ result, target, onChange }: { result: WalletSettlement; target:
     <>
       <h1 className="text-4xl font-medium tracking-tight">{result.status === "data_unavailable" ? "Settlement is unavailable" : result.status.replaceAll("_", " ")}</h1>
       {claim && claim.estimatedClaim ? <p className="mt-6 break-all font-mono text-4xl tracking-tight sm:text-5xl">{musdc(claim.estimatedClaim.amount)}</p> : <p className="mt-6 font-mono text-4xl text-muted">—</p>}
-      <p className="mt-2 text-sm text-muted">{result.claimBlockers.length > 0 ? result.claimBlockers.join(", ") : "One claim settles the full YES and NO balance on this leg."}</p>
+      <p className="mt-2 text-sm text-muted">{result.claimBlockers.length > 0 ? result.claimBlockers.join(", ") : "One claim settles this wallet’s full YES and NO balance on this market. Proceeds are allocated across baskets in acquisition order."}</p>
       {claim?.claimAttempt ? <p className="mt-3 text-sm">Recorded claim · {claim.claimAttempt.state.replaceAll("_", " ")}</p> : null}
       {receipt ? <ClaimReceipt receipt={receipt} /> : null}
       {prepared ? (
-        <dl className="mt-6 space-y-2 font-mono text-sm">
+        <dl className="mt-6 space-y-2 rounded-2xl border border-line bg-slip p-5 font-mono text-sm">
           <div className="flex justify-between gap-4"><dt className="text-muted">YES burned</dt><dd>{musdc(prepared.preview.yesBurnMicro) ?? "—"}</dd></div>
           <div className="flex justify-between gap-4"><dt className="text-muted">NO burned</dt><dd>{musdc(prepared.preview.noBurnMicro) ?? "—"}</dd></div>
-          <div className="flex justify-between gap-4"><dt className="text-muted">Collateral</dt><dd>{musdc(prepared.preview.collateralMicro) ?? "—"}</dd></div>
+          <div className="flex justify-between gap-4"><dt className="text-muted">Collateral proceeds</dt><dd>{musdc(prepared.preview.collateralMicro) ?? "—"} mUSDC</dd></div>
+          <div className="flex justify-between gap-4"><dt className="text-muted">Network fee</dt><dd>{sol(prepared.preview.networkFeeLamports) ?? "Unavailable"} SOL</dd></div>
         </dl>
       ) : null}
       <div className="mt-6 flex flex-wrap gap-2">
-        {canClaim && !prepared ? <button type="button" className={action} disabled={busy} onClick={() => void prepare()}>Record the claim</button> : null}
-        {prepared && !expired ? <button type="button" className={action} disabled={busy} onClick={() => void sign()}>Sign the claim</button> : null}
+        {canClaim && !prepared ? <button type="button" className={action} disabled={busy} onClick={() => void prepare()}>{busy ? "Preparing…" : "Prepare claim"}</button> : null}
+        {prepared && !expired ? <button type="button" className={action} disabled={busy} onClick={() => void sign()}>{busy ? "Waiting for wallet…" : "Sign claim transaction"}</button> : null}
         {prepared ? <button type="button" disabled={busy} onClick={() => setPrepared(null)}>{expired ? "Discard expired quote" : "Discard claim preview"}</button> : null}
         {claim && "claimAttempt" in claim && claim.claimAttempt ? <button type="button" className={action} disabled={busy} onClick={() => void reconcile()}>Reconcile the claim</button> : null}
       </div>
