@@ -9,7 +9,7 @@ const path = [
   ["Scanner", "/scanner", "The board ranks by protected surplus. Other markets stay visible for their own reason."],
   ["Market", "/scanner", "The question, the three outcomes, and the live quote."],
   ["Size", "/scanner", "Change the budget. The scanner keeps the catalog budget."],
-  ["Wallet", "/wallet?from=/scanner", "Explore, a guest key, or Phantom."],
+  ["Wallet", "/wallet?from=/scanner", "Create a Guest wallet or connect a Solana wallet."],
   ["Rehearsal", "/review", "Acknowledge the slip, then approve the first leg. Each later leg needs its own approval."],
 ];
 

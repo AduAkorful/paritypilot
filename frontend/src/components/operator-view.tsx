@@ -217,6 +217,16 @@ function OperatorSession() {
               {row.quotedSamples ? ` · ${row.positiveWindows} positive windows · ${row.sampledPositiveSeconds}s sampled positive` : " · No recorded estimates"}
             </li>)}
           </ul>
+          {analytics.opportunityCoverage.feeSensitivity ? <details className="mt-4 text-sm">
+            <summary className="cursor-pointer font-medium">Hypothetical routing fees</summary>
+            <p className="my-2 text-muted">Based on recorded quote spend. Older observations without spend are unavailable for estimates with a fee.</p>
+            <ul className="space-y-1">
+              {analytics.opportunityCoverage.feeSensitivity.filter(row => row.quotedSamples > 0).map(row =>
+                <li key={`${row.source}:${row.strategy}:${row.budgetMicro}:${row.feeBps}`}>
+                  {row.source === "controlled_demo" ? "Controlled" : "Independent"} · {row.strategy.toUpperCase()} · {musdc(row.budgetMicro)} mUSDC · {row.feeBps} bps · {row.positiveWindows} passing windows · {row.sampledPositiveSeconds}s sampled positive
+                </li>)}
+            </ul>
+          </details> : null}
         </section>
       </> : null}
     </Shell>

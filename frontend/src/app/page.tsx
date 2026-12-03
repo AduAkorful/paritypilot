@@ -1,9 +1,8 @@
-import { Suspense } from "react";
 import type { Metadata } from "next";
-import { ScannerBoard } from "@/components/scanner-board";
+import { HomeView } from "@/components/home-view";
 
 export const metadata: Metadata = { title: "ParityPilot" };
 
 export default function Page() {
-  return <Suspense fallback={<p role="status">Reading the catalog.</p>}><ScannerBoard /></Suspense>;
+  return <HomeView />;
 }
