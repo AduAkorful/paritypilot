@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import type { ManualLegStatus, PortfolioBasket, PortfolioPosition } from "@paritypilot/domain";
+import type { BasketSaleQuote, ManualLegStatus, PortfolioBasket, PortfolioPosition } from "@paritypilot/domain";
 import { WalletActivity } from "@/components/activity-view";
 import { Rail, type RailStep } from "@/components/parity-bar";
 import { SampleNotice } from "@/components/sample-notice";
-import { BasketExitEstimate, MarketHolding, settlementLabel } from "@/components/portfolio-holdings";
+import { MarketHolding, settlementLabel } from "@/components/portfolio-holdings";
 import { Shell } from "@/components/shell";
 import { backedOutcome } from "@/lib/outcome";
 import { WalletDialogButton } from "@/components/wallet-dialog";
@@ -14,7 +14,9 @@ import { useLiveWallet } from "@/lib/live-session";
 import { backendUrl } from "@/lib/backend";
 import { signedUsdMicro, usdMicro } from "@/lib/money";
 import { usePurpose, type PurposeGate } from "@/lib/purpose";
-import { formatUtcDate } from "@/lib/time";
+import { useQuoteClock } from "@/lib/quote-clock";
+import { formatUtcDate, formatUtcShortDateTime, isoFromUnix } from "@/lib/time";
+import { saleFloor } from "@/wallet/sale-mandate";
 import { readWalletPositions } from "@/wallet/portfolio-client";
 import { basketClaimMarkets, basketSection, type BasketSection } from "@/wallet/positions-presentation";
 import { readSession } from "@/wallet/read-session";
@@ -238,6 +240,22 @@ const legWords: Record<ManualLegStatus, string> = {
 };
 
 /** What the card's one button says and what its rail shows, from the basket's recorded status. */
+/** What selling a complete basket returns now, beside what holding it pays. The basket page does the selling. */
+function SaleLine({ sale }: { sale: BasketSaleQuote }) {
+  const expired = useQuoteClock(sale.validUntilUnix);
+  if (expired) return null;
+  const floor = saleFloor(sale.minimumMicro);
+  // Display only: exact micro-unit amounts from the quote.
+  const against = sale.holdMinimumMicro !== null ? (BigInt(floor) - BigInt(sale.holdMinimumMicro)).toString() : null;
+  return (
+    <p className="bk-sale">
+      Sell now for at least <b className="num">{usdMicro(floor)}</b>
+      {sale.holdMinimumMicro !== null ? <> · hold for at least <b className="num">{usdMicro(sale.holdMinimumMicro)}</b>, settling no earlier than <time dateTime={isoFromUnix(sale.endUnix)}>{formatUtcShortDateTime(sale.endUnix)}</time></> : null}
+      {against !== null ? <> · selling now is <b className={`num ${BigInt(against) < 0n ? "loss" : "profit"}`}>{signedUsdMicro(against)}</b> against holding</> : null}
+    </p>
+  );
+}
+
 function basketStage(basket: PortfolioBasket, section: BasketSection, bought: number | null, total: number, backing: boolean) {
   const progress = bought === null ? undefined : `${bought} of ${total} bought`;
   const noun = backing ? "position" : "basket";
@@ -325,7 +343,8 @@ function BasketCard({ basket, section, markets }: LedgerRow & { markets: Portfol
           <span>{basket.createdAtUnix && basket.createdAtUnix > 0 ? `Started ${formatUtcDate(basket.createdAtUnix)}` : "Start date unavailable"}</span>
         </div>
         <p className="meta">{stage.text}</p>
-        {legs || canEstimateExit ? (
+        {canEstimateExit && basket.sale ? <SaleLine sale={basket.sale} /> : null}
+        {legs ? (
           <details className="pf-legs">
             <summary>{total === 3 ? "The three buys" : total === 2 ? "The two buys" : "The buy"}</summary>
             {legs ? (
@@ -338,7 +357,7 @@ function BasketCard({ basket, section, markets }: LedgerRow & { markets: Portfol
               </ol>
             ) : null}
             <p className="pf-fine">Market {basket.groupAddress.slice(0, 5)}…{basket.groupAddress.slice(-5)}</p>
-            {canEstimateExit && basket.version !== null ? <BasketExitEstimate id={basket.id} version={basket.version} /> : null}
+            
           </details>
         ) : null}
       </div>

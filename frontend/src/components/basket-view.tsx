@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useCallback, useState } from "react";
 import type { ScannerMarket, TrackedBasketInspection } from "@paritypilot/domain";
 import { RecordedBasketExposure } from "@/components/basket-exposure";
-import { SellBackPanel, sellBlockedReason, useBasketRecovery } from "@/components/basket-recovery";
-import { BasketExitPanel, BasketRunPanel, basketLabels, legStatusWords, sideWord, useBasketRun, useTrackedBasket } from "@/components/basket-run";
+import { SaleRunNotice, SellBackPanel, SellNowPanel, sellBlockedReason, useBasketRecovery } from "@/components/basket-recovery";
+import { BasketRunPanel, basketLabels, legStatusWords, sideWord, useBasketRun, useTrackedBasket } from "@/components/basket-run";
 import { Rail, outcomeClass, type RailStep } from "@/components/parity-bar";
 import { CLAIM_DISCLOSURE, LegClaim } from "@/components/settle-view";
 import { Shell } from "@/components/shell";
@@ -119,8 +119,10 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
   const allPaidOut = bought > 0 && legs.every((_, index) => { const held = quantity(index); return held !== null && BigInt(held.amount) === 0n; });
   const mode = settled ? "settled"
     : run.needsStatusCheck ? "checking"
+    // Once any of it is sold this is no longer a complete basket being held, whatever was bought.
+    : recovery.sales.length ? "closed"
     : finished ? "holding"
-    : inspection.basket.stopped || recovery.sales.length ? "closed"
+    : inspection.basket.stopped ? "closed"
     : bought === 0 && !failed ? "buying"
     : "decide";
 
@@ -246,6 +248,7 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
         </div>
 
         <aside className="card ticket" id="sell-back" aria-label={`What you can do with this ${noun}`}>
+          {mode !== "settled" ? <SaleRunNotice recovery={recovery} /> : null}
           {mode === "settled" ? <SettledAside inspection={inspection} market={market} labels={labels} verifiedYesCancellation={run.verifiedYesCancellation} lifecycle={run.lifecycle} bought={bought} onChange={onChange} /> : null}
 
           {mode === "checking" ? <>
@@ -259,11 +262,9 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
             <HoldingSums inspection={inspection} known={figuresKnown} labels={labels} allNoOnCancellation={market?.review.resolutionModel === "exactly_one_yes_all_no_on_cancellation"} />
             {inspection.strategy === "yes" ? <p className="bx-warn bx-gap">If this market is cancelled, {target !== null ? "this YES holding" : "a YES basket"} pays $0.00.</p> : null}
             <p className="assure bx-left">When the market settles, come back here to collect the payout.</p>
-            <details>
+            <details open={recovery.saleRun.active || undefined}>
               <summary>Need the money back sooner?</summary>
-              {target !== null ? <OutcomeSale recovery={recovery} inspection={inspection} labels={labels} locked={locked} />
-                : run.canPrepareExit ? <BasketExitPanel run={run} inspection={inspection} labels={labels} />
-                : <p className="bx-note bx-gap">{run.capability.phase === "ready" ? "Selling a complete basket in one transaction is not switched on for this wallet type, so there is no early sale to offer here." : "Checking whether an early sale is available…"}</p>}
+              <SellNowPanel recovery={recovery} inspection={inspection} labels={labels} locked={locked} closes={closes} />
             </details>
             {run.error ? <p role="alert" className="bx-error bx-gap">{run.error}</p> : null}
           </> : null}
@@ -278,8 +279,11 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
           </> : null}
 
           {mode === "closed" ? <>
-            <h3>Closed to new buys</h3>
-            {recovery.sellable ? <SellBackPanel recovery={recovery} inspection={inspection} labels={labels} locked={locked} />
+            <h3>{recovery.held.length === 0 && recovery.sales.length ? "Sold" : "Closed to new buys"}</h3>
+            {recovery.held.length === 0 && recovery.sales.length && !inspection.position.unresolved
+              ? <p className="bx-note bx-gap">Everything this {noun} held was sold{inspection.receipts?.reductionMicro ? <> for <b className="num">{usdMicro(inspection.receipts.reductionMicro)}</b></> : null}. The receipts are on this page.</p>
+              : recovery.sellable && recovery.sale ? <SellNowPanel recovery={recovery} inspection={inspection} labels={labels} locked={locked} closes={closes} />
+              : recovery.sellable ? <SellBackPanel recovery={recovery} inspection={inspection} labels={labels} locked={locked} />
               : <p className="bx-note bx-gap">{bought === 0 ? "Nothing was bought, so there is nothing to sell or collect." : `There is nothing left to sell from this ${noun}.`}</p>}
             <Link className="btn btn-ghost bx-wide bx-gap" href="/positions">Back to portfolio</Link>
           </> : null}
@@ -291,17 +295,6 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
       </div>
     </div>
   );
-}
-
-/** An outcome position is sold back one holding at a time, so the same panel a part-bought basket uses applies. */
-function OutcomeSale({ recovery, inspection, labels, locked }: {
-  recovery: ReturnType<typeof useBasketRecovery>; inspection: TrackedBasketInspection; labels: string[]; locked: boolean;
-}) {
-  const blocked = sellBlockedReason(recovery);
-  return <>
-    <p className="bx-note bx-gap">Selling is done one holding at a time at the market&rsquo;s current price, and the price can be worse than what you paid. Selling closes this position to further buys.</p>
-    {blocked ? <p className="bx-note bx-gap">{blocked}</p> : <SellBackPanel recovery={recovery} inspection={inspection} labels={labels} locked={locked} />}
-  </>;
 }
 
 function HoldingSums({ inspection, known, labels, allNoOnCancellation }: { inspection: TrackedBasketInspection; known: boolean; labels: string[]; allNoOnCancellation: boolean }) {

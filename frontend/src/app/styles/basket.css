@@ -97,3 +97,9 @@
   .bx-claim-top .fig { font-size: 32px; }
 }
 }
+
+/* A one-approval sale in progress. */
+.bx-run { display: grid; gap: 4px; margin-bottom: 14px; padding: 12px 14px; border-radius: 12px; background: var(--soft); font-size: 13px; line-height: 1.45; color: var(--muted); }
+.bx-run b { color: var(--ink); }
+.bx-run .bx-quiet { justify-self: start; }
+.bx-terms dt small { font-weight: 400; color: var(--muted); }

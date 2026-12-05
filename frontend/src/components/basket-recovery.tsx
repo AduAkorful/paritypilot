@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { TrackedBasketInspection } from "@paritypilot/domain";
 import { outcomeClass } from "@/components/parity-bar";
 import { useActionScope } from "@/lib/action-scope";
@@ -8,12 +8,15 @@ import { backendUrl } from "@/lib/backend";
 import { useLiveWallet } from "@/lib/live-session";
 import { useLoad } from "@/lib/load";
 import { shares, signedUsdMicro, sol, surplusTone, usdMicro } from "@/lib/money";
-import { useQuoteClock } from "@/lib/quote-clock";
+import { useClockMs, useQuoteClock } from "@/lib/quote-clock";
+import { nextSaleStep, saleFloor, saleMandateStore, saleStopMessage } from "@/wallet/sale-mandate";
 import { reconcileTrackedBasket, stopTrackedBasket } from "@/wallet/basket-client";
 import { authorizeReduction, prepareReduction } from "@/wallet/manual-trade";
 import { readMarketAvailability } from "@/wallet/market-availability";
 
 type Leg = 0 | 1 | 2;
+/** After a sale is sent, the run waits for a newer read of the basket, up to this long, before deciding its next step. */
+const SENT_SETTLE_MS = 15_000;
 
 /**
  * Selling back and stopping for one basket. Callers must remount it (React `key`) whenever the basket's version
@@ -27,6 +30,8 @@ export function useBasketRecovery({ inspection, onChange }: { inspection: Tracke
   const [reduction, setReduction] = useState<Awaited<ReturnType<typeof prepareReduction>> | null>(null);
   const expired = useQuoteClock(reduction ? reduction.preview.expiresAtMs / 1000 : null);
   const [error, setError] = useState<string | null>(null);
+  // When a sale was last sent. The basket read on screen predates it until the reload lands.
+  const [sent, setSent] = useState<{ atMs: number; seen: number } | null>(null);
   const availability = useLoad(configured.ok ? inspection.groupAddress : null, signal => {
     if (!configured.ok) throw new Error("Market is unavailable.");
     return readMarketAvailability(configured.origin, inspection.groupAddress, signal);
@@ -37,7 +42,7 @@ export function useBasketRecovery({ inspection, onChange }: { inspection: Tracke
   const resume = partial && !interrupted && !inspection.basket.stopped && policy?.buy.enabled === true;
   const sales = inspection.attempts.filter(attempt => attempt.kind === "reduce" && attempt.state === "reconciled");
   // An outcome position has no single transaction that unwinds it, so its holdings are sold one at a time even when complete.
-  const sellable = partial || (inspection.targetLeg != null && inspection.status === "complete");
+  const sellable = partial || inspection.status === "complete";
   const sellableLegs: Leg[] = sellable && !interrupted && policy?.reduce.enabled
     ? inspection.position.holdings.flatMap((holding, index) => {
         const quantity = inspection.strategy === "yes" ? holding.yesTokens : holding.noTokens;
@@ -60,11 +65,15 @@ export function useBasketRecovery({ inspection, onChange }: { inspection: Tracke
         if (!signal.aborted) setReduction(prepared);
       } else if (reduction && !expired && reduction.preview.version === inspection.version) {
         await authorizeReduction(authorization.basket, reduction, authorization.signTransaction);
+        saleMandateStore.secured(reduction.preview.minimumOutputMicro);
+        setSent({ atMs: Date.now(), seen: inspection.position.observedAtUnix });
         setReduction(null);
         onChange();
       }
     } catch (cause) {
       if (!signal.aborted) setError(cause instanceof Error ? cause.message : "The sale could not be completed.");
+      // A run that sells everything never carries on past a step that did not go through.
+      saleMandateStore.stop("error");
       if (leg === undefined) {
         setReduction(null);
         onChange();
@@ -94,7 +103,58 @@ export function useBasketRecovery({ inspection, onChange }: { inspection: Tracke
     } finally { if (!signal.aborted) setBusy(false); }
   };
 
+  // Selling everything under one approval: the same prepare and approve steps, taken one outcome at a time.
+  const mandates = useSyncExternalStore(saleMandateStore.subscribe, saleMandateStore.snapshot, saleMandateStore.serverSnapshot);
+  const publicKey = wallet.session?.publicKey;
+  const mandate = mandates.mandate?.basketId === inspection.id && mandates.mandate.wallet === publicKey && publicKey === inspection.wallet ? mandates.mandate : null;
+  const clockMs = useClockMs();
+  const sale = inspection.sale ?? null;
+  const saleExpired = useQuoteClock(sale?.validUntilUnix ?? null);
+  // A sale price is good for a few seconds. Reading the basket again brings a fresh one.
+  useEffect(() => {
+    if (!saleExpired || busy) return;
+    onChange();
+    const timer = setInterval(onChange, 5_000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saleExpired, busy]);
+  const quotedMinimums = sale && !saleExpired ? Object.fromEntries(sale.legs.map(leg => [leg.leg, leg.minimumMicro])) : null;
+  // Holdings read while a transaction is unconfirmed are not shown, so "nothing left" is only trusted once it settles.
+  const held = inspection.position.holdings.flatMap((holding, index) => {
+    const quantity = inspection.strategy === "yes" ? holding.yesTokens : holding.noTokens;
+    return inspection.basket.legs[index]?.status === "reconciled" && quantity && BigInt(quantity.amount) > 0n ? [index] : [];
+  });
+  const step = mandate ? nextSaleStep(mandate, {
+    nowMs: clockMs, busy: busy || (sent !== null && clockMs - sent.atMs < SENT_SETTLE_MS && (clockMs - sent.atMs < 2_000 || sent.seen === inspection.position.observedAtUnix)), error: error !== null, interrupted, remaining: held, quotedMinimums,
+    availabilityLoading: availability.phase === "loading" || availability.phase === "idle" || (held.length > 0 && sellableLegs.length === 0 && policy?.reduce.enabled !== false),
+    prepared: reduction ? { leg: reduction.preview.legIndex, minimumMicro: reduction.preview.minimumOutputMicro, expired: expired || reduction.preview.version !== inspection.version } : null,
+  }) : null;
+  const stepKey = step ? `${step.do}:${"leg" in step ? step.leg : ""}:${"reason" in step ? step.reason : ""}:${inspection.version}` : null;
+  useEffect(() => {
+    if (!step) return;
+    if (step.do === "done") { saleMandateStore.finish(); return; }
+    if (step.do === "stop") { saleMandateStore.stop(step.reason); return; }
+    if (step.do === "wait") return;
+    // A sent sale needs a moment to confirm before its status is worth reading.
+    const timer = setTimeout(() => {
+      if (step.do === "check_status") { saleMandateStore.checked(); void run("reconcile"); }
+      else if (step.do === "prepare") { saleMandateStore.prepared(); void reduce(step.leg as Leg); }
+      else void reduce();
+    }, step.do === "check_status" ? 1_500 : 0);
+    return () => clearTimeout(timer);
+    // The step is fully described by its key; the handlers it calls read current state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepKey]);
+  const saleRun = {
+    active: mandate !== null,
+    floorMicro: mandate?.floorMicro ?? null,
+    stopped: mandates.stopped?.basketId === inspection.id ? saleStopMessage[mandates.stopped.reason] : null,
+    start: () => { if (publicKey && sale && !saleExpired) { setError(null); saleMandateStore.grant(inspection.id, publicKey, saleFloor(sale.minimumMicro)); } },
+    cancel: () => saleMandateStore.cancel(),
+  };
+
   return {
+    sale, saleExpired, saleRun, held,
     availability, policy, interrupted, partial, sellable, resume, sales, sellableLegs, busy, error, reduction, expired,
     prepareSale: (leg: Leg) => reduce(leg),
     approveSale: () => reduce(),
@@ -151,6 +211,63 @@ export function SellBackPanel({ recovery, inspection, labels, locked }: {
       )}
       <p className="bx-note">A confirmed sale closes this {inspection.targetLeg != null ? "position" : "basket"} to further buys.</p>
       {recovery.error ? <p role="alert" className="bx-error">{recovery.error}</p> : null}
+    </div>
+  );
+}
+
+/** Progress of a one-approval sale, or why it stopped. Shown wherever the basket page is in its flow. */
+export function SaleRunNotice({ recovery }: { recovery: BasketRecoveryState }) {
+  const { saleRun } = recovery;
+  if (saleRun.active) {
+    const sold = recovery.sales.length;
+    return (
+      <div className="bx-run" role="status">
+        <b>Selling{recovery.held.length ? ` · ${recovery.held.length} left` : ""}</b>
+        <span>{recovery.interrupted ? "Waiting for a sale to confirm…" : recovery.reduction ? "Sending the next sale…" : "Pricing the next sale…"}{sold ? ` ${sold} sold so far.` : ""} Keep this tab open.</span>
+        <button type="button" className="bx-quiet" onClick={saleRun.cancel}>Stop after this step</button>
+      </div>
+    );
+  }
+  return saleRun.stopped ? <p className="bx-warn bx-gap" role="status">{saleRun.stopped}</p> : null;
+}
+
+/**
+ * Selling a complete basket before the market settles, beside what holding it pays. Selling back through the
+ * same pools usually returns less than holding, and the figures say so plainly.
+ */
+export function SellNowPanel({ recovery, inspection, labels, locked, closes }: {
+  recovery: BasketRecoveryState; inspection: TrackedBasketInspection; labels: string[]; locked: boolean; closes: string | null;
+}) {
+  const { sale, saleExpired, saleRun } = recovery;
+  const blocked = sellBlockedReason(recovery);
+  if (saleRun.active) return null;
+  if (!sale) return <p className="bx-note bx-gap">{blocked ?? "There is no price to sell this at right now. That happens when the market has no current prices, or when an older basket of yours on this market holds the same outcomes: shares are sold oldest first, so that one has to be sold before this one."}</p>;
+  const floor = saleFloor(sale.minimumMicro);
+  const hold = sale.holdMinimumMicro;
+  // Display only: exact micro-unit amounts from the quote and the records.
+  const against = hold !== null ? (BigInt(floor) - BigInt(hold)).toString() : null;
+  const result = sale.costMicro !== null ? (BigInt(floor) - BigInt(sale.costMicro)).toString() : null;
+  const tone = (value: string | null) => { const name = surplusTone(value); return name === "text-surplus" ? "profit" : name === "text-short" ? "loss" : ""; };
+  const count = sale.legs.length;
+  return (
+    <div className="bx-step" aria-live="polite">
+      <dl className="bx-terms">
+        <div><dt>Sell now, at least</dt><dd className="num">{usdMicro(floor)}</dd></div>
+        <div><dt>Hold, at least{closes ? <small> · settles no earlier than {closes}</small> : null}</dt><dd className="num">{usdMicro(hold) ?? "Unavailable"}</dd></div>
+        <div><dt>Selling now instead of holding</dt><dd className={`num ${tone(against)}`}>{signedUsdMicro(against) ?? "—"}</dd></div>
+        <div><dt>Result if you sell, against what you paid</dt><dd className={`num ${tone(result)}`}>{signedUsdMicro(result) ?? "Cost unknown"}</dd></div>
+      </dl>
+      {against !== null && BigInt(against) < 0n ? <p className="bx-warn">Selling now returns less than holding to settlement. Selling goes back through the same pools you bought from, and pays their fees again.</p> : null}
+      <p className="bx-note">One approval, {count === 1 ? "one sale" : `${count} sales`}, each priced again before it is sent. Expected about {usdMicro(sale.expectedMicro)}. If prices move so the total would come in under {usdMicro(floor)}, the run stops and you keep what is unsold.</p>
+      <button type="button" className="btn btn-buy" disabled={locked || recovery.busy || saleExpired || blocked !== null} onClick={saleRun.start}>
+        {saleExpired ? "Updating the price…" : `Sell ${count === 3 ? "all three" : count === 2 ? "both" : "it"} · get at least ${usdMicro(floor)}`}
+      </button>
+      {blocked ? <p className="bx-note">{blocked}</p> : null}
+      <details>
+        <summary>Sell one outcome only</summary>
+        {inspection.targetLeg == null ? <p className="bx-warn bx-gap">After one outcome is sold this is no longer a full basket: the minimum payout no longer holds, and the result depends on which outcome wins.</p> : null}
+        <SellBackPanel recovery={recovery} inspection={inspection} labels={labels} locked={locked} />
+      </details>
     </div>
   );
 }
