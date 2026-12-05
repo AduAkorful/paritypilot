@@ -5,9 +5,12 @@ import { useAppWallet } from "@/components/providers";
 
 export function SessionChip() {
   const { session } = useAppWallet();
+  if (session?.connectionState === "wrong_network") return <WalletDialogButton className="wallet">Switch to Devnet</WalletDialogButton>;
+  if (!session) return <WalletDialogButton className="wallet">Connect wallet</WalletDialogButton>;
   return (
-    <WalletDialogButton className="rounded-full border border-line px-3 py-2 text-xs text-ink hover:border-rule">
-      {session?.connectionState === "wrong_network" ? "Switch to Devnet" : session ? `${session.kind === "guest" ? "Guest" : session.walletName ?? "Wallet"} · ${session.publicKey.slice(0, 4)}…${session.publicKey.slice(-4)}` : "Connect wallet"}
+    <WalletDialogButton className="wallet on">
+      {session.kind === "guest" ? "Guest" : session.walletName ?? "Wallet"}
+      <span className="num">{session.publicKey.slice(0, 4)}…{session.publicKey.slice(-4)}</span>
     </WalletDialogButton>
   );
 }

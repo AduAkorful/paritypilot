@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { THEME_SCRIPT } from "./lib/theme";
 
-export function proxy(request: NextRequest) {
+// The one inline script the page ships is the fixed theme snippet. It is allowed by the hash of its exact text,
+// computed from the same constant the layout renders, so the two cannot drift apart.
+const themeScriptHash = crypto.subtle.digest("SHA-256", new TextEncoder().encode(THEME_SCRIPT))
+  .then(digest => btoa(String.fromCharCode(...new Uint8Array(digest))));
+
+export async function proxy(request: NextRequest) {
   const nonce = crypto.randomUUID();
   const connect = ["'self'", "https://pm-amm-devnet.vercel.app"];
   for (const endpoint of [process.env.NEXT_PUBLIC_BACKEND_URL, process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com"]) {
@@ -10,7 +16,7 @@ export function proxy(request: NextRequest) {
   const development = process.env.NODE_ENV === "development";
   const policy = [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${development ? " 'unsafe-eval'" : ""}`,
+    `script-src 'self' 'nonce-${nonce}' 'sha256-${await themeScriptHash}' 'strict-dynamic'${development ? " 'unsafe-eval'" : ""}`,
     "worker-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
@@ -31,4 +37,4 @@ export function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.png).*)"] };
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.png|icon.svg).*)"] };

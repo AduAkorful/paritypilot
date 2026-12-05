@@ -1,0 +1,104 @@
+/* Monitor: one card per market, built around a gauge of where the three YES prices' sum sits against 100%. */
+@layer components {
+.mn-section { margin-top: 36px; }
+.mn-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 24px; margin-bottom: 14px; }
+.mn-h h2 { font: 400 28px/1.1 var(--f-serif); letter-spacing: -.01em; }
+.mn-h h2 span { margin-left: 8px; font: 500 14px/1 var(--f-mono); color: var(--faint); vertical-align: .2em; }
+.mn-h p { font-size: 12.5px; color: var(--faint); }
+.mn-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+
+/* What the gap was on either side of buys made here. A recorded before and after, never an estimate. */
+.mn-effect { display: flex; align-items: center; gap: 12px 32px; margin-top: 26px; padding: 20px 24px; }
+.mn-effect > div { flex: none; }
+.mn-effect > div > span { display: block; color: var(--muted); font-size: 13px; }
+.mn-effect b { display: block; margin-top: 6px; font-size: clamp(24px, 2.6vw, 32px); font-weight: 500; white-space: nowrap; }
+.mn-effect b i { color: var(--faint); font-style: normal; }
+.mn-effect p { max-width: 56em; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.mn-effect + .mn-tiles { margin-top: 12px; }
+@media (max-width: 760px) { .mn-effect { flex-direction: column; align-items: flex-start; padding: 16px; } }
+
+/* When nothing is live: one plain sentence instead of tiles full of dashes. */
+.mn-idle { display: flex; align-items: center; gap: 16px; margin-top: 26px; padding: 18px 22px; }
+.mn-idle-mark { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--held); box-shadow: 0 0 0 5px var(--held-soft); }
+.mn-idle > div { flex: 1; min-width: 0; }
+.mn-idle b { display: block; font-size: 15.5px; font-weight: 600; }
+.mn-idle p { margin-top: 2px; color: var(--muted); font-size: 14px; }
+.mn-tiles .tile b { font-size: 38px; }
+
+/* ---------- Market card ---------- */
+.mn-card { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(210px, .85fr) minmax(220px, 1fr) 40px; gap: 20px 32px; align-items: center; padding: 22px 24px; color: inherit; transition: transform .18s cubic-bezier(.2, .8, .2, 1), border-color .18s; }
+.mn-card:hover { transform: translateY(-2px); border-color: var(--line-strong); }
+.mn-card:hover .go { background: var(--ink); color: var(--slip); }
+.mn-card.closed { box-shadow: none; }
+.mn-about h3 { font: 600 17px/1.25 var(--f-sans); letter-spacing: -.01em; overflow-wrap: anywhere; }
+.mn-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 5px; font-size: 13px; color: var(--muted); }
+.mn-meta span + span::before { content: "·"; margin-right: 8px; color: var(--faint); }
+.mn-outcomes { margin-top: 3px; font-size: 13px; color: var(--faint); }
+.mn-label { display: block; font-size: 12px; font-weight: 500; color: var(--faint); }
+.mn-figure { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 5px; }
+.mn-figure b { font-size: 36px; line-height: 1; white-space: nowrap; }
+.mn-card.closed .mn-figure b { font-size: 30px; }
+.mn-now small { display: block; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+
+/* ---------- Gauge ---------- */
+.mn-gauge { min-width: 0; padding-top: 6px; }
+.mn-track { position: relative; height: 10px; border-radius: 5px; background: var(--sunk); }
+.mn-fill { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: var(--rule); opacity: .5; }
+.mn-mid { position: absolute; left: 50%; top: -6px; bottom: -6px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink); }
+.mn-dot { position: absolute; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 3px solid var(--slip); background: var(--rule); box-shadow: 0 0 0 1.5px var(--rule); }
+/* Off the end of the scale: hollow, so it does not read as an exact position. */
+.mn-dot.beyond { background: var(--slip); border-color: var(--rule); box-shadow: none; }
+.mn-scale { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; margin-top: 12px; font-size: 11.5px; line-height: 1.2; color: var(--faint); }
+.mn-scale span:nth-child(2) { font-family: var(--f-mono); color: var(--muted); }
+.mn-scale span:last-child { text-align: right; }
+.mn-gauge.muted .mn-fill { background: var(--faint); opacity: .4; }
+.mn-gauge.muted .mn-dot { background: var(--faint); box-shadow: 0 0 0 1.5px var(--faint); }
+.mn-gauge.muted .mn-dot.beyond { background: var(--slip); border-color: var(--faint); box-shadow: none; }
+.mn-gauge.muted .mn-mid { background: var(--muted); }
+
+/* ---------- History and figures ---------- */
+.mn-detail { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr); gap: 20px 36px; align-items: start; padding-top: 18px; border-top: 1px solid var(--line); }
+.mn-chart .gspark { height: 64px; margin-top: 8px; }
+.mn-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 11.5px; color: var(--faint); }
+.mn-none { margin-top: 10px; font-size: 13px; color: var(--faint); }
+.mn-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.5fr); gap: 16px 22px; margin: 0; }
+/* Labels reserve two lines and sit on the lower one, so the values line up when one label wraps. */
+.mn-stats dt { display: flex; align-items: flex-end; min-height: 2.6em; font-size: 12px; line-height: 1.3; font-weight: 500; color: var(--faint); }
+.mn-stats dd { margin: 6px 0 0; font-size: 17px; line-height: 1.2; color: var(--ink); }
+.mn-stats small { display: block; margin-top: 4px; font-size: 11.5px; line-height: 1.3; color: var(--faint); }
+.mn-profit .meter { flex: none; margin-top: 8px; }
+
+/* ---------- How to read ---------- */
+.mn-how { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 20px 44px; margin-top: 36px; padding: 26px 28px; box-shadow: none; }
+.mn-how h2 { font: 400 26px/1.1 var(--f-serif); letter-spacing: -.01em; }
+.mn-how > div > p { margin-top: 10px; color: var(--muted); font-size: 14.5px; }
+.mn-key { margin-top: 20px; padding: 16px 18px 14px; border-radius: var(--radius-sm); background: var(--soft); }
+.mn-key p { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.mn-how ul { display: grid; gap: 10px; margin: 0; padding-left: 18px; list-style: disc; color: var(--muted); font-size: 14px; }
+.mn-how ul b { color: var(--ink); font-weight: 600; }
+
+.mn-skeleton { margin-top: 26px; }
+.mn-skel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 28px; align-items: center; padding: 22px 24px; }
+
+@media (max-width: 1120px) {
+  .mn-card { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px 24px; }
+  .mn-about { grid-column: 1 / -1; }
+  .mn-card .go { display: none; }
+  .mn-detail { grid-template-columns: 1fr; }
+  .mn-how { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .mn-section { margin-top: 28px; }
+  .mn-h h2 { font-size: 24px; }
+  .mn-idle { flex-wrap: wrap; padding: 16px; }
+  .mn-idle .btn { margin-left: 26px; }
+  .mn-card { grid-template-columns: 1fr; gap: 16px; padding: 18px; }
+  .mn-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mn-stats dt { min-height: 0; }
+  .mn-meta { flex-direction: column; }
+  .mn-meta span + span::before { content: none; }
+  .mn-profit { grid-column: 1 / -1; }
+  .mn-how { padding: 20px 18px; }
+  .mn-skel { grid-template-columns: 1fr; gap: 10px; padding: 18px; }
+}
+}

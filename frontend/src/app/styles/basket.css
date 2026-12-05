@@ -1,0 +1,99 @@
+/* Additions for the basket page, the buy engine and payout collection. Shared pieces live in meridian.css. */
+@layer components {
+/* ---------- Page frame ---------- */
+.bx-head { margin-top: 12px; }
+.bx-page > .banner { margin-top: 16px; }
+.bx-page .panel.bx-first { margin-top: 0; }
+.bx-sentence { margin-top: 16px; color: var(--muted); font-size: 14.5px; }
+.bx-small { font-size: 12.5px; }
+.bx-loading { margin-top: 18px; }
+.bx-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.bx-solo { max-width: 640px; margin-top: 12px; }
+.bx-solo .panel { margin-top: 24px; }
+.bx-page .leglist > div > span:empty { display: none; }
+
+/* ---------- Shared small pieces ---------- */
+.bx-note { font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+.panel > .bx-note { margin-top: 10px; }
+.bx-warn { font-size: 13.5px; line-height: 1.5; color: var(--held); }
+.bx-error { padding: 10px 12px; border-radius: 10px; background: var(--short-soft); color: var(--short); font-size: 13.5px; line-height: 1.45; }
+.bx-gap { margin-top: 14px; }
+.bx-wide { width: 100%; }
+.bx-left.assure, .ticket .bx-left.assure { text-align: left; margin-top: 14px; }
+.bx-link { color: var(--rule); font-weight: 600; }
+.bx-link:hover { text-decoration: underline; }
+.bx-quiet { justify-self: center; padding: 6px 8px; border-radius: 8px; color: var(--muted); font-size: 13px; font-weight: 600; text-align: center; }
+.bx-quiet:hover:not(:disabled) { color: var(--ink); text-decoration: underline; }
+.bx-switch { display: block; margin: 14px auto 0; }
+.bx-page button:disabled, .bx-run button:disabled, .bx-claim button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ---------- Buy engine ---------- */
+.bx-run { display: block; }
+.bx-step { display: grid; gap: 10px; margin-top: 14px; }
+.bx-step:empty { display: none; }
+.bx-step .btn-buy, .ticket .bx-step .btn-buy, .ticket .bx-actions .btn-buy { margin-top: 2px; }
+.bx-run > .btn { margin-top: 10px; }
+.bx-terms { display: grid; gap: 7px; margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--soft); font-size: 13.5px; }
+.bx-terms div { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
+.bx-terms dt { color: var(--muted); }
+.bx-terms dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.bx-atomic { display: grid; gap: 10px; padding: 14px; border: 1px dashed var(--line-strong); border-radius: 14px; }
+.bx-atomic > b { font-size: 14px; font-weight: 600; }
+.bx-loss { display: grid; gap: 10px; padding: 14px; border: 1.5px solid var(--held); border-radius: 14px; background: var(--held-soft); }
+.bx-loss > b { font-size: 14.5px; font-weight: 600; }
+.bx-loss > p { font-size: 13.5px; line-height: 1.5; color: var(--ink); }
+.bx-loss .bx-terms { background: var(--slip); }
+.bx-check { display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px; line-height: 1.45; cursor: pointer; }
+.bx-check input { width: 18px; height: 18px; margin-top: 1px; flex: none; accent-color: var(--rule); }
+.prog-leg.bx-next .st { border-color: var(--rule); box-shadow: 0 0 0 4px var(--rule-soft); }
+.bx-sell { justify-content: flex-start; white-space: normal; height: auto; min-height: 38px; padding-top: 8px; padding-bottom: 8px; text-align: left; }
+
+/* ---------- Payout scenarios ---------- */
+.bx-exposure .scen > div > b { text-align: right; }
+.bx-result { display: block; margin-top: 1px; font-size: 12.5px; font-weight: 500; }
+.bx-minimum .dot { background: var(--faint); }
+.bx-plain.sums { border-top: 0; padding-top: 4px; }
+
+/* ---------- Receipts ---------- */
+.bx-totals { display: grid; gap: 0; margin: 12px 0 0; font-size: 14px; }
+.bx-totals div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+.bx-totals dt { color: var(--muted); }
+.bx-totals dd { margin: 0; text-align: right; white-space: nowrap; }
+.bx-receipts { margin: 14px 0 0; padding: 0; list-style: none; }
+.bx-receipts li { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 11px 0; border-top: 1px solid var(--line); }
+.bx-receipts b { display: block; font-size: 14px; font-weight: 600; }
+.bx-receipts small { display: block; color: var(--muted); font-size: 12.5px; }
+.bx-receipts .rcpt { white-space: nowrap; }
+
+/* ---------- Collecting a payout ---------- */
+.bx-claims { display: grid; margin-top: 6px; }
+.bx-claim { display: grid; gap: 10px; }
+.bx-claim-body { display: grid; gap: 10px; }
+.bx-claim-compact { padding: 16px 0; border-bottom: 1px solid var(--line); }
+.bx-claim-head { display: flex; align-items: center; gap: 8px; font-size: 14.5px; }
+.bx-claim-head b { font-weight: 600; }
+.bx-claim-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bx-claim-top .fig { font-size: 40px; line-height: 1; }
+.bx-claim-compact .bx-claim-top .fig { font-size: 28px; }
+.bx-actions { display: grid; gap: 8px; }
+.bx-actions:empty { display: none; }
+.bx-receipt { display: grid; gap: 10px; padding-top: 12px; border-top: 1px dashed var(--line-strong); }
+.bx-receipt h4 { font: 600 14px/1.2 var(--f-sans); }
+.bx-alloc { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13.5px; }
+.bx-alloc small { display: block; color: var(--muted); font-size: 12.5px; }
+
+@media (min-width: 981px) {
+  /* A long decision panel scrolls inside itself instead of running off the bottom of the window. */
+  .bx-page .ticket { max-height: calc(100vh - 110px); overflow-y: auto; }
+}
+@media (max-width: 980px) {
+  /* The action comes before the detail on a narrow screen: decide first, read the receipts after. */
+  .bx-page .mk > aside { order: -1; }
+}
+@media (max-width: 760px) {
+  .bx-totals div { flex-direction: column; gap: 2px; }
+  .bx-totals dd { text-align: left; white-space: normal; }
+  .bx-receipts li { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .bx-claim-top .fig { font-size: 32px; }
+}
+}

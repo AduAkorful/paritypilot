@@ -1,12 +1,12 @@
 export default function Loading() {
   return (
-    <main className="shell-pad mx-auto min-w-0 max-w-6xl py-6" aria-busy="true" aria-label="Loading page">
-      <div className="h-7 w-28 animate-pulse rounded bg-slip" />
-      <div className="mt-4 h-12 max-w-xl animate-pulse rounded bg-slip" />
-      <div className="mt-3 h-5 max-w-2xl animate-pulse rounded bg-slip" />
-      <div className="mt-8 space-y-3">
-        <div className="h-32 animate-pulse rounded-2xl border border-line bg-slip" />
-        <div className="h-32 animate-pulse rounded-2xl border border-line bg-slip" />
+    <main className="page" aria-busy="true" aria-label="Loading page">
+      <div className="skel">
+        <i style={{ width: 120 }} />
+        <i style={{ maxWidth: 520, height: 44, marginTop: 16 }} />
+        <i style={{ maxWidth: 640, marginTop: 14 }} />
+        <i style={{ height: 128, marginTop: 32, borderRadius: 16 }} />
+        <i style={{ height: 128, marginTop: 12, borderRadius: 16 }} />
       </div>
       <p className="sr-only" role="status">Loading page content.</p>
     </main>

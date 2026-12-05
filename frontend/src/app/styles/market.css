@@ -1,0 +1,126 @@
+/* Additions for the market page and its buy ticket. Shared pieces live in meridian.css. */
+@layer components {
+/* ---------- Page column ---------- */
+.mt-col { min-width: 0; }
+.mt-sub { margin-top: 8px; color: var(--muted); font-size: 14px; }
+.mt-banner { margin-bottom: 18px; }
+.mt-history { min-height: 32px; }
+.mt-note { margin-top: 12px; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+.mt-fine { margin-top: 12px; font-size: 12.5px; line-height: 1.5; color: var(--faint); }
+/* Both lines sit in the same cell: the slot is always as tall as the longer one. */
+.mt-help { display: grid; margin-top: 12px; }
+.mt-help > p { grid-area: 1 / 1; margin: 0; }
+.mt-help > p[data-covered] { visibility: hidden; }
+.mt-help-warn { color: var(--held); font-weight: 500; }
+.mt-msg { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--held-soft); color: var(--held); font-size: 13.5px; line-height: 1.45; }
+.mt-wide { width: 100%; margin-top: 8px; }
+.mt-inline { display: inline-block; margin-top: 12px; font-size: 13.5px; text-align: left; }
+.mt-break { overflow-wrap: anywhere; font-size: 12.5px; }
+.mt-links { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 14px; font-size: 13.5px; }
+
+/* ---------- Ticket ---------- */
+.mt-ticket { max-height: calc(100vh - 110px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.mt-ticket .sidepick button:disabled, .mt-ticket .quick button:disabled { opacity: .55; cursor: not-allowed; }
+.mt-ticket .sums div > b { text-align: right; }
+.mt-ticket .sums .key span small { max-width: 17em; }
+.mt-quote { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.mt-quote button { font-size: 12.5px; }
+.mt-ack { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; align-items: start; margin-top: 14px; font-size: 13.5px; line-height: 1.45; color: var(--muted); cursor: pointer; }
+.mt-ack input { width: 18px; height: 18px; margin-top: 1px; }
+.mt-ack.warn { color: var(--held); }
+.mt-buy:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+.mt-checks { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: var(--soft); font-size: 13px; line-height: 1.45; color: var(--muted); }
+.mt-checks p { color: var(--ink); font-weight: 600; }
+.mt-checks ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.mt-checks li { position: relative; padding-left: 20px; }
+.mt-checks li::before { content: ""; position: absolute; left: 2px; top: .38em; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--line-strong); }
+.mt-terms { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line-strong); font-size: 12.5px; color: var(--muted); }
+.mt-run { margin-top: 14px; }
+.done-box .mt-done { font-size: 26px; line-height: 1.15; }
+.mt-ticket .sums .key.mt-wait b { color: var(--faint); }
+
+/* ---------- Panels fed by the ticket's quote ---------- */
+.mt-partial { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--line-strong); }
+.mt-partial h4 { font: 600 14.5px/1.2 var(--f-sans); }
+.mt-partial-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 28px; }
+.mt-more { margin-top: 16px; font-size: 13.5px; color: var(--muted); }
+.mt-more > summary { color: var(--ink); font-weight: 600; cursor: pointer; }
+.mt-scroll { margin-top: 12px; overflow-x: auto; }
+.mt-table { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 13px; }
+.mt-table th, .mt-table td { padding: 9px 10px; border-top: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.mt-table thead th { border-top: 0; color: var(--muted); font-size: 12px; font-weight: 500; }
+.mt-table th:first-child, .mt-table td:first-child { padding-left: 0; text-align: left; }
+.mt-table tbody th { font-weight: 500; color: var(--ink); }
+.mt-table tbody th .chip { margin-left: 8px; }
+.mt-table td { font-family: var(--f-mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; color: var(--ink); }
+.mt-table td.profit { color: var(--surplus); }
+.mt-table td.mt-quiet { font-family: var(--f-sans); letter-spacing: 0; font-size: 12px; color: var(--faint); white-space: normal; }
+.mt-table tr[aria-current="true"] th, .mt-table tr[aria-current="true"] td { background: var(--soft); }
+.mt-pick { display: inline-flex; align-items: center; font: 500 13px/1 var(--f-mono); color: var(--rule); text-decoration: underline; text-underline-offset: 3px; }
+.mt-pick[aria-pressed="true"] { color: var(--ink); text-decoration: none; }
+.mt-facts-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mt-facts-four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mt-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.mt-sides div { padding: 12px 14px; border-radius: 12px; background: var(--soft); }
+.mt-sides span { display: block; font-size: 12.5px; color: var(--muted); }
+.mt-sides b { display: block; margin-top: 3px; font-weight: 500; font-size: 13.5px; }
+.mt-details { display: grid; gap: 12px; margin-top: 14px; }
+.mt-details dt { color: var(--ink); font-weight: 600; font-size: 13px; }
+.mt-details dd { margin: 2px 0 0; }
+
+/* ---------- Recorded history ---------- */
+.mt-chart { display: block; width: 100%; height: auto; margin-top: 12px; touch-action: pan-y; }
+.mt-chart-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-top: 20px; font: 600 14px/1.2 var(--f-sans); }
+.mt-chart-title span + span { font-weight: 400; font-size: 12.5px; color: var(--muted); }
+.mt-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.mt-head-wrap { flex-wrap: wrap; }
+.mt-scrub { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; margin-top: 10px; font-size: 12px; color: var(--faint); }
+.mt-scrub input { width: 100%; accent-color: var(--rule); }
+.mt-readout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; margin-top: 12px; padding: 4px 14px; border-radius: 12px; background: var(--soft); font-size: 13.5px; }
+.mt-readout div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.mt-readout dt { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); }
+.mt-readout dd { margin: 0; text-align: right; }
+.mt-quality-head { margin: 14px 0 22px; }
+
+/* ---------- Compact last-recorded strip (used inside rows) ---------- */
+.mt-last { margin-top: 12px; }
+.mt-last-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12.5px; color: var(--muted); }
+
+@media (max-width: 980px) {
+  .mt-ticket { max-height: none; overflow: visible; }
+}
+@media (max-width: 760px) {
+  .mt-partial-grid, .mt-sides, .mt-readout, .mt-facts-two, .mt-facts-four { grid-template-columns: 1fr; }
+}
+}
+
+/* Who decides the result: the creator's record, inside the settlement card. */
+.mt-creator { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 14.5px; color: var(--muted); }
+.mt-creator h4 { font: 600 14.5px/1.2 var(--f-sans); color: var(--ink); }
+.mt-creator p { margin-top: 8px; }
+.mt-creator-sum { color: var(--ink); }
+.mt-creator-facts { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
+.mt-creator-facts dt { font-size: 12.5px; color: var(--muted); }
+.mt-creator-facts dd { margin: 3px 0 0; font-weight: 600; font-size: 14.5px; color: var(--ink); }
+.mt-creator-facts dd.warn { color: var(--held); }
+@media (max-width: 720px) { .mt-creator-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Backing one outcome: two routes side by side, the price per $1 of extra payout is the figure to compare. */
+.ot h3 { display: flex; align-items: center; gap: 8px; }
+.ot-back { display: inline-block; margin-bottom: 10px; font-size: 12.5px; }
+.ot-routes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+.ot-route { display: grid; gap: 2px; align-content: start; padding: 12px; border: 1px solid var(--line-strong); border-radius: 14px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.ot-route[aria-checked="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: var(--soft); }
+.ot-route:disabled { opacity: .6; cursor: not-allowed; }
+.ot-route:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.ot-route small { font-size: 12px; line-height: 1.35; color: var(--muted); }
+.ot-route-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 22px; font-size: 13.5px; }
+.ot-route-head .chip { font-size: 11px; padding: 2px 7px; }
+.ot-price { margin-top: 10px; font-size: 26px; line-height: 1; }
+.ot-route dl { display: grid; gap: 4px; margin: 10px 0 0; padding-top: 10px; border-top: 1px dashed var(--line-strong); font-size: 12.5px; }
+.ot-route dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
+.ot-route dt { color: var(--muted); }
+.ot-route dd { margin: 0 0 0 auto; white-space: nowrap; }
+.ot-off { margin-top: 10px; }
+.ot-why { margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: var(--soft); font-size: 13px; line-height: 1.45; }
+.out-foot button { font-size: 12.5px; }

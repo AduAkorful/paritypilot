@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -4 30 30">
+  <style>.bar{fill:#0c1222}.a{fill:#2747f5}.b{fill:#0a7f72}.c{fill:#b85a08}@media (prefers-color-scheme:dark){.bar{fill:#eef1f8}.a{fill:#6f88ff}.b{fill:#25bfab}.c{fill:#f29c45}}</style>
+  <rect class="a" x="0" y="7" width="11" height="8" rx="2.5"/>
+  <rect class="b" x="12" y="7" width="7" height="8" rx="2.5"/>
+  <rect class="c" x="20" y="7" width="8" height="8" rx="2.5"/>
+  <rect class="bar" x="24" y="1" width="2.4" height="20" rx="1.2"/>
+</svg>

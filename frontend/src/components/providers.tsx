@@ -1,18 +1,15 @@
 "use client";
 
-import { createContext, useContext } from "react";
-import { useWallet, type WalletView } from "@/wallet/use-wallet";
+import { useWallet } from "@/wallet/use-wallet";
 import { PerformanceMonitor } from "@/components/performance-monitor";
+import { WalletContext } from "@/components/wallet-context";
+import { PanelDialogProvider } from "@/components/panel-dialog";
+import { WalletDialogProvider } from "@/components/wallet-dialog";
 
-const WalletContext = createContext<WalletView | null>(null);
+export { useAppWallet } from "@/components/wallet-context";
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
+  // useWallet memoizes its view, so the context value only changes when wallet state does.
   const wallet = useWallet();
-  return <WalletContext.Provider value={wallet}><PerformanceMonitor />{children}</WalletContext.Provider>;
-}
-
-export function useAppWallet(): WalletView {
-  const wallet = useContext(WalletContext);
-  if (!wallet) throw new Error("Wallet provider is missing.");
-  return wallet;
+  return <WalletContext.Provider value={wallet}><WalletDialogProvider><PanelDialogProvider><PerformanceMonitor />{children}</PanelDialogProvider></WalletDialogProvider></WalletContext.Provider>;
 }

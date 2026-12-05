@@ -1,52 +1,89 @@
 "use client";
 
 import Link from "next/link";
-import type { StepId } from "@/components/journey";
-import { Logo } from "@/components/logo";
+import { BrandMark } from "@/components/brand-mark";
+import { NotificationsButton, SettingsButton } from "@/components/panel-dialog";
 import { useAppWallet } from "@/components/providers";
 import { SessionChip } from "@/components/session-chip";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { WalletDialogButton } from "@/components/wallet-dialog";
+
+const navigation = [
+  { label: "Markets", href: "/scanner", pages: ["Scanner", "Market"], icon: <path d="M4 7h16M4 12h11M4 17h14" /> },
+  { label: "Monitor", href: "/parity", pages: ["Parity"], icon: <path d="M3 12h4l3-7 4 14 3-7h4" /> },
+  { label: "Portfolio", href: "/positions", pages: ["Positions", "Basket"], icon: <><rect x="3" y="6" width="18" height="14" rx="3" /><path d="M8 6V4h8v2" /></> },
+];
+
+export type ShellConnection = "current" | "stale" | "unavailable" | "closed";
+
+const connectionNote: Record<ShellConnection, string> = {
+  current: "test funds",
+  stale: "prices delayed",
+  unavailable: "prices unavailable",
+  closed: "trading closed",
+};
 
 export function Shell({
   current,
-  connection,
+  connection = "current",
   children,
 }: {
   current: string;
-  step?: StepId | "start";
-  group?: { address: string; name: string; budget?: bigint } | null;
-  connection?: "current" | "stale" | "unavailable";
-  notice?: string;
+  connection?: ShellConnection;
   children: React.ReactNode;
 }) {
-  const { networkRefusal } = useAppWallet();
-  const narrow = networkRefusal ? "Locked" : connection === "stale" ? "Stale" : connection === "unavailable" ? "Offline" : "Devnet";
-  const wide = networkRefusal ? "Network locked" : connection === "stale" ? "Catalog stale" : connection === "unavailable" ? "Catalog unavailable" : "Devnet";
+  const { networkRefusal, session } = useAppWallet();
+  const wrongNetwork = session?.connectionState === "wrong_network";
+
   return (
     <div className="min-h-screen">
-      <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-slip focus:p-3">Skip to content</a>
-      <header>
-        <div className="border-b border-line/80">
-          <div className="shell-pad mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 py-3">
-            <Link href={current === "Home" ? "/" : "/scanner"} className="flex min-w-0 items-center gap-2.5 text-[15px] font-medium" aria-label="ParityPilot markets">
-              <Logo />
-              <span className="truncate">ParityPilot</span>
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-[90] focus:bg-slip focus:p-3">Skip to content</a>
+      <div className="app-top">
+        <header className="top">
+          <div className="top-in">
+            <Link href="/" className="brand" aria-label="ParityPilot home">
+              <BrandMark />
+              <span>ParityPilot</span>
             </Link>
-            <div className="ml-auto flex shrink-0 items-center gap-3 sm:gap-4">
+            <nav className="nav" aria-label="Main">
+              {navigation.map(({ label, href, pages }) => (
+                <Link key={label} href={href} aria-current={pages.includes(current) ? "page" : undefined}>{label}</Link>
+              ))}
+            </nav>
+            <div className="top-right">
+              <span className="net" data-state={connection}>Devnet · {connectionNote[connection]}</span>
+              <ThemeToggle />
+              <NotificationsButton />
+              <SettingsButton />
               <SessionChip />
-              <p className="font-mono text-[11px] text-muted">
-                <span className="sm:hidden">{narrow}</span>
-                <span className="hidden sm:inline">{wide}</span>
-              </p>
             </div>
           </div>
-          <nav aria-label="Main navigation" className="shell-pad mx-auto flex max-w-6xl gap-6 overflow-x-auto text-sm">
-            {[["Markets", "/scanner", ["Scanner", "Market", "Size", "Review"]], ["Positions", "/positions", ["Positions", "Activity", "Progress", "Recover", "Settlement"]], ["Alerts", "/inbox", ["Alerts"]], ["Home", "/", ["Home"]], ["Help", "/soon", ["Help"]]].map(([label, href, pages]) => (
-              <Link key={label as string} href={href as string} aria-current={(pages as string[]).includes(current) ? "page" : undefined} className="shrink-0 border-b-2 border-transparent py-3 text-muted hover:text-ink aria-[current=page]:border-rule aria-[current=page]:text-ink">{label as string}</Link>
-            ))}
-          </nav>
-        </div>
-      </header>
-      <main id="main-content" className="shell-pad mx-auto min-w-0 max-w-6xl py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">{children}</main>
+        </header>
+        <p className="net-strip" data-state={connection}>Solana Devnet · {connectionNote[connection]}</p>
+        {networkRefusal || wrongNetwork ? (
+          <div className="net-warning" role="status">
+            <p>{wrongNetwork
+              ? `${session?.walletName ?? "Your wallet"} is on a network other than Solana Devnet. Switch it to Devnet to sign or see balances.`
+              : `ParityPilot only runs on Solana Devnet with test funds. ${networkRefusal}`}</p>
+            <WalletDialogButton className="btn btn-sm btn-ghost">{wrongNetwork ? "Switch to Devnet" : "Open wallet"}</WalletDialogButton>
+          </div>
+        ) : null}
+      </div>
+      <main id="main-content" data-page={current.toLowerCase()} className="page">
+        {children}
+      </main>
+      <footer className="foot">
+        <span>ParityPilot · Solana Devnet · test funds only, nothing here is real money</span>
+        <nav aria-label="More links"><Link href="/#how-it-works">How it works</Link><Link href="/parity">Monitor</Link><ThemeToggle variant="text" /></nav>
+      </footer>
+      <nav className="tabbar" aria-label="Main, mobile">
+        {navigation.map(({ label, href, pages, icon }) => (
+          <Link key={label} href={href} aria-current={pages.includes(current) ? "page" : undefined}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{icon}</svg>
+            {label}
+          </Link>
+        ))}
+      </nav>
     </div>
   );
 }
