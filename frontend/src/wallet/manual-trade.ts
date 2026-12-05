@@ -29,8 +29,9 @@ export async function authorizeAtomicBasket(session:Session,id:string,prepared:P
   return submitWalletTransaction({...session,isCurrent:valid,body:{action:"submit_atomic_basket",id,attemptId:prepared.attemptId,signedTransaction}},"/wallet/baskets") as Promise<Submission>;
 }
 
-export async function prepareDevnetLeg(session: Session, id: string, version: number, leg: 0 | 1 | 2, strategy: "yes" | "no" = "no"): Promise<PreparedLeg> {
-  const result = await requestBasketTracking({ ...session, body: { action: "prepare_devnet_leg", id, version, leg } }) as PreparedLeg;
+export async function prepareDevnetLeg(session: Session, id: string, version: number, leg: 0 | 1 | 2, strategy: "yes" | "no" = "no", acceptLockedLoss = false): Promise<PreparedLeg> {
+  const body = { action: "prepare_devnet_leg", id, version, leg, ...(acceptLockedLoss ? { acceptLockedLoss: true } : {}) };
+  const result = await requestBasketTracking({ ...session, body }) as PreparedLeg;
   if (result.preview.wallet !== session.wallet || result.preview.id !== id || result.preview.version !== version ||
       (result.preview.strategy ?? "no") !== strategy || result.preview.legIndex !== leg || !result.preview.simulationOnly || result.preview.expiresAtMs <= Date.now()) {
     throw new Error("The prepared transaction is stale or belongs to a different basket or wallet.");

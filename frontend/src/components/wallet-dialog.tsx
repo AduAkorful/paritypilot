@@ -1,79 +1,238 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { useAppWallet } from "@/components/providers";
-import { musdc, sol } from "@/lib/money";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { BrandMark } from "@/components/brand-mark";
+import { useAppWallet } from "@/components/wallet-context";
+import { sol, usdMicro } from "@/lib/money";
+import { GuestReplaceRequired } from "@/wallet/use-wallet";
 
-const action = "w-full rounded-2xl bg-ink px-4 py-3 text-sm font-medium text-paper";
+type OpenOptions = { next?: string };
+const DialogContext = createContext<{ open: (options?: OpenOptions) => void } | null>(null);
 
-// A native modal keeps focus and scrolling inside the dialog, including on mobile.
-export function WalletDialogButton({ children, className, initialOpen = false, next, continueWhenConnected }: {
-  children: React.ReactNode; className?: string; initialOpen?: boolean; next?: string; continueWhenConnected?: boolean;
-}) {
+const installLinks = [
+  { name: "Phantom", href: "https://phantom.com/download" },
+  { name: "Solflare", href: "https://solflare.com/download" },
+] as const;
+
+function deepLinks(): Array<{ name: string; href: string }> {
+  const url = encodeURIComponent(window.location.href);
+  const ref = encodeURIComponent(window.location.origin);
+  return [
+    { name: "Phantom", href: `https://phantom.app/ul/browse/${url}?ref=${ref}` },
+    { name: "Solflare", href: `https://solflare.com/ul/v1/browse/${url}?ref=${ref}` },
+  ];
+}
+
+// A wallet supplies its own logo as a data URI. Anything else is ignored, so a wallet cannot point the page at a remote image.
+const SAFE_ICON = /^data:image\/(?:svg\+xml|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+/** The provider's own logo when it gives one, otherwise a plain initial. */
+function WalletLogo({ icon, name }: { icon?: string; name: string }) {
+  if (icon && SAFE_ICON.test(icon)) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <span className="ac-logo"><img src={icon} alt="" /></span>;
+  }
+  return <span className="ac-logo ac-logo-mono" aria-hidden="true">{name.charAt(0).toUpperCase()}</span>;
+}
+
+function GuestLogo() {
+  return (
+    <span className="ac-logo ac-logo-guest" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="15" r="4" /><path d="M11 12l8-8M16 7l2.5 2.5M14 9l2 2" /></svg>
+    </span>
+  );
+}
+
+const Chevron = () => <span className="ac-go" aria-hidden="true">›</span>;
+
+function isMobileBrowser(): boolean {
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+}
+
+/** One native modal for the whole app; every WalletDialogButton opens it. */
+export function WalletDialogProvider({ children }: { children: React.ReactNode }) {
   const wallet = useAppWallet();
   const refreshWalletOptions = wallet.refreshWalletOptions;
-  const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
-  const title = useId();
-  const open = useCallback(() => {
+  const [next, setNext] = useState<string | undefined>();
+  // A new generation on every open clears revealed keys and half-filled forms from the previous visit.
+  const [generation, setGeneration] = useState(0);
+  const open = useCallback((options?: OpenOptions) => {
+    setNext(options?.next);
+    setGeneration(value => value + 1);
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
     void refreshWalletOptions();
   }, [refreshWalletOptions]);
-  useEffect(() => {
-    if (initialOpen) open();
-  }, [initialOpen, open]);
-  const budgetText = next ? new URL(next, "http://127.0.0.1").searchParams.get("budget") : null;
-  const budget = budgetText && /^\d+$/.test(budgetText) ? BigInt(budgetText) : null;
-  return <>
-    <button type="button" className={className} onClick={() => {
-      if (continueWhenConnected && next && wallet.session?.connectionState === "connected") router.push(next);
-      else open();
-    }}>{children}</button>
+  const value = useMemo(() => ({ open }), [open]);
+  const title = useId();
+  return <DialogContext.Provider value={value}>
+    {children}
     <dialog ref={dialog} aria-labelledby={title} onClick={event => {
       if (event.target === event.currentTarget) {
         const bounds = event.currentTarget.getBoundingClientRect();
         if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) event.currentTarget.close();
       }
-    }} className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto overscroll-contain rounded-[28px] border border-line bg-paper p-5 text-ink shadow-2xl backdrop:bg-black/65 sm:p-6">
-      <div className="flex items-start justify-between gap-4">
-        <div><p className="text-xs font-medium text-rule">Solana Devnet</p><h2 id={title} className="mt-1 text-2xl font-semibold tracking-tight">{wallet.session?.connectionState === "wrong_network" ? "Switch to Solana Devnet" : wallet.session ? "Your wallet" : "Connect a wallet"}</h2></div>
-        <button type="button" aria-label="Close wallet dialog" className="grid size-9 shrink-0 place-items-center rounded-full border border-line text-xl text-muted hover:text-ink" onClick={() => dialog.current?.close()}>×</button>
-      </div>
-      {wallet.networkRefusal ? <p className="mt-4 text-sm text-held" role="alert">{wallet.networkRefusal}</p> : <>
-        {wallet.session?.connectionState === "wrong_network" ? <>
-          <p className="mt-4 text-sm leading-6 text-muted">Open {wallet.session.walletName ?? "your wallet"}, switch its Solana network to Devnet, then check the connection here.</p>
-          <button type="button" className={`${action} mt-4`} disabled={wallet.connectingWallet} onClick={() => void wallet.recheckWalletNetwork()}>{wallet.connectingWallet ? "Checking network…" : "Check network again"}</button>
-        </> : wallet.session ? <Connected budget={budget} /> : null}
-        {wallet.status ? <p role="status" className="mt-3 text-sm text-held">{wallet.status}</p> : null}
-        {wallet.session?.connectionState === "connected" && next ? <button type="button" onClick={() => { dialog.current?.close(); router.push(next); }} className={`${action} mt-5`}>{next.startsWith("/review?") ? "Continue to review" : "Continue"}</button> : null}
-        <section className="mt-5 border-t border-line pt-4" aria-label="Available wallets">
-          <h3 className="text-sm font-medium">{wallet.session ? "Switch wallet" : "Detected wallets"}</h3>
-          {wallet.walletOptionsLoading ? <p role="status" className="mt-2 text-sm text-muted">Looking for connected wallets…</p> : wallet.walletOptions.length ? <ul className="mt-2 space-y-2">
-            {wallet.walletOptions.map(option => {
-              const active = wallet.session?.walletName === option.name;
-              return <li key={option.id}><button type="button" disabled={active || wallet.connectingWallet} aria-label={active ? `${option.name} connected` : `Connect ${option.name}`} onClick={() => void wallet.connectWallet(option)} className="flex w-full items-center justify-between gap-4 rounded-xl border border-line px-4 py-3 text-left text-sm enabled:hover:border-rule disabled:opacity-60">
-                <span className="flex min-w-0 items-center gap-3">
-                  {option.icon && /^data:image\/(?:svg\+xml|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(option.icon)
-                    // eslint-disable-next-line @next/next/no-img-element
-                    ? <img src={option.icon} alt="" className="size-6 rounded-md" />
-                    : <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-md bg-slip text-xs">{option.name.charAt(0)}</span>}
-                  <span className="truncate">{option.name}</span>
-                </span><span className="shrink-0 text-xs text-muted">{active ? "Connected" : "Connect"}</span>
-              </button></li>;
-            })}
-          </ul> : <p className="mt-2 text-sm text-muted">No compatible Solana wallet detected.</p>}
-          {wallet.session?.kind !== "guest" ? <>
-            <button type="button" className="mt-3 w-full rounded-xl border border-line px-4 py-3 text-left text-sm hover:border-rule" disabled={wallet.fundingInFlight || wallet.connectingWallet} onClick={() => void wallet.createGuest()}>Create a Guest wallet</button>
-            <p className="mt-2 text-xs leading-5 text-muted">Guest keys stay in this browser. Clearing storage can make Guest funds inaccessible.</p>
-          </> : null}
-        </section>
-        {wallet.session ? <button type="button" className="mt-4 text-sm text-muted hover:text-ink" onClick={() => {
-          if (wallet.session?.kind !== "guest" || window.confirm("Delete the Guest key from this browser? Any balances or positions associated with it may become inaccessible.")) void wallet.forget();
-        }}>{wallet.session.kind === "guest" ? "Forget this Guest wallet" : "Disconnect"}</button> : null}
-      </>}
+    }} className="card ac-dialog">
+      {/* The body only exists after the first open, so it never renders on the server and can read the browser directly. */}
+      {generation > 0 ? <WalletDialogBody key={generation} title={title} close={() => dialog.current?.close()} next={next} /> : null}
     </dialog>
+  </DialogContext.Provider>;
+}
+
+export function WalletDialogButton({ children, className, initialOpen = false, next, continueWhenConnected }: {
+  children: React.ReactNode; className?: string; initialOpen?: boolean; next?: string; continueWhenConnected?: boolean;
+}) {
+  const wallet = useAppWallet();
+  const router = useRouter();
+  const context = useContext(DialogContext);
+  if (!context) throw new Error("Wallet dialog provider is missing.");
+  const { open } = context;
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!initialOpen || opened.current) return;
+    opened.current = true;
+    open({ next });
+  }, [initialOpen, next, open]);
+  return <button type="button" className={className} aria-haspopup="dialog" onClick={() => {
+    if (continueWhenConnected && next && wallet.session?.connectionState === "connected") router.push(next);
+    else open({ next });
+  }}>{children}</button>;
+}
+
+function WalletDialogBody({ title, close, next }: { title: string; close: () => void; next?: string }) {
+  const wallet = useAppWallet();
+  const router = useRouter();
+  const [mobile] = useState(isMobileBrowser);
+  const budgetText = next ? new URL(next, "http://127.0.0.1").searchParams.get("budget") : null;
+  const budget = budgetText && /^\d+$/.test(budgetText) ? BigInt(budgetText) : null;
+  const detectedNames = new Set(wallet.walletOptions.map(option => option.name.trim().toLowerCase()));
+  const missingKnown = installLinks.filter(link => !detectedNames.has(link.name.toLowerCase()));
+  const wrongNetwork = wallet.session?.connectionState === "wrong_network";
+  const guest = wallet.session?.kind === "guest";
+  const heading = wrongNetwork ? "Switch to Solana Devnet" : wallet.session ? "Your wallet" : "Connect a wallet";
+  return <>
+    <button type="button" aria-label="Close wallet dialog" className="ac-x" onClick={close}><span aria-hidden="true">✕</span></button>
+    <div className="ac-hero">
+      <span className="ac-mark"><BrandMark width={34} /></span>
+      <h2 id={title} className="ac-dialog-title">{heading}</h2>
+      <p className="ac-eyebrow">Solana Devnet · test funds only</p>
+    </div>
+    {wallet.networkRefusal ? <p className="ac-alert" role="alert">ParityPilot only runs on Solana Devnet. {wallet.networkRefusal} Reconnect or choose another wallet to check again.</p> : null}
+    {wrongNetwork ? <>
+      <p className="ac-p">Open {wallet.session?.walletName ?? "your wallet"}, switch its Solana network to Devnet, then check the connection here.</p>
+      <button type="button" className="btn btn-primary ac-wide" disabled={wallet.connectingWallet} onClick={() => void wallet.recheckWalletNetwork()}>{wallet.connectingWallet ? "Checking network…" : "Check network again"}</button>
+    </> : wallet.session ? <Connected budget={budget} /> : null}
+    {wallet.status ? <p role="status" className="ac-status">{wallet.status}</p> : null}
+    {wallet.session?.connectionState === "connected" && next ? <button type="button" onClick={() => { close(); router.push(next); }} className="btn btn-buy ac-continue">Continue</button> : null}
+    <section className="ac-pick" aria-label="Available wallets">
+      {wallet.session ? <h3 className="ac-sub">Switch wallet</h3> : null}
+      <ul className="ac-wallets">
+        {wallet.walletOptionsLoading ? <li><p role="status" className="ac-wrow ac-wrow-quiet"><span className="ac-logo ac-logo-mono" aria-hidden="true">…</span><span><b>Looking for wallets</b><small>Checking this browser</small></span></p></li> : null}
+        {wallet.walletOptions.map(option => {
+          const active = wallet.session?.walletName === option.name;
+          return <li key={option.id}><button type="button" className="ac-wrow" disabled={active || wallet.connectingWallet} aria-label={active ? `${option.name} connected` : `Connect ${option.name}`} onClick={() => void wallet.connectWallet(option)}>
+            <WalletLogo icon={option.icon} name={option.name} />
+            <span><b>{option.name}</b><small>{active ? "Connected" : "Detected in this browser"}</small></span>
+            {active ? <span className="chip good">Connected</span> : <Chevron />}
+          </button></li>;
+        })}
+        {guest ? null : <li><button type="button" className="ac-wrow" disabled={wallet.fundingInFlight || wallet.connectingWallet} onClick={() => void wallet.createGuest()}>
+          <GuestLogo />
+          <span><b>Guest wallet</b><small>A key kept in this browser</small></span>
+          <span className="chip">Test funds</span>
+        </button></li>}
+      </ul>
+      {!wallet.walletOptionsLoading && wallet.walletOptions.length === 0 ? <p className="ac-quiet ac-none">No Solana wallet was found in this browser. Use a Guest wallet, or get {installLinks.map((link, index) => <span key={link.name}>{index ? " or " : ""}<a className="pp-link" href={link.href} target="_blank" rel="noreferrer">{link.name}<span className="sr-only"> (opens in a new tab)</span></a></span>)} and reopen this dialog.</p> : null}
+      {!wallet.walletOptionsLoading && mobile && missingKnown.length ? <div className="ac-install">
+        <p className="ac-quiet">On a phone, open this page inside a wallet app:</p>
+        <ul className="ac-links ac-plain-list">{deepLinks().filter(link => missingKnown.some(item => item.name === link.name)).map(link => <li key={link.name}><a className="btn btn-ghost btn-sm" href={link.href}>Open in {link.name}</a></li>)}</ul>
+      </div> : null}
+    </section>
+    <GuestControls />
+    {wallet.session ? <button type="button" className="ac-linkbtn ac-forget" onClick={() => {
+      if (wallet.session?.kind !== "guest" || window.confirm("Delete the Guest key from this browser? Export it first if you want to use this Guest wallet again.")) void wallet.forget();
+    }}>{wallet.session.kind === "guest" ? "Forget this Guest wallet" : "Disconnect"}</button> : null}
+    <p className="ac-fine">Connecting shares your wallet address and nothing else. Nothing is sent without your approval.</p>
   </>;
+}
+
+function GuestControls() {
+  const wallet = useAppWallet();
+  const guest = wallet.session?.kind === "guest";
+  const [importing, setImporting] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const runImport = async (replace = false) => {
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      await wallet.importGuest(importText, { replace });
+      setImportText("");
+      setImporting(false);
+    } catch (error) {
+      if (error instanceof GuestReplaceRequired) {
+        if (window.confirm(`A different Guest wallet (${error.storedPublicKey.slice(0, 4)}…${error.storedPublicKey.slice(-4)}) is stored in this browser. Replace it? Export that key first if you still need it.`)) {
+          setImportBusy(false);
+          await runImport(true);
+          return;
+        }
+        setImportError("Import cancelled. The stored Guest wallet was kept.");
+      } else setImportError(error instanceof Error ? error.message : "The key could not be imported.");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+  return <section className="ac-section" aria-label="Guest wallet">
+    <h3 className="ac-sub">About the Guest wallet</h3>
+    <p className="ac-quiet">A Guest wallet is a key kept in this browser for Devnet test funds only. Never send real funds to it. Clearing site data deletes the key unless you export it.</p>
+    {guest ? <GuestExport /> : null}
+    {!importing ? <button type="button" className="ac-linkbtn ac-import" onClick={() => setImporting(true)}>{guest ? "Import a different Guest key" : "Import a Guest key"}</button> : null}
+    {importing ? <form className="ac-form" onSubmit={event => { event.preventDefault(); void runImport(); }}>
+      <label htmlFor="guest-import">Exported Guest key</label>
+      <textarea id="guest-import" className="ac-textarea" rows={3} autoComplete="off" spellCheck={false} value={importText} onChange={event => setImportText(event.target.value)} aria-describedby="guest-import-help" />
+      <p id="guest-import-help" className="ac-quiet">Paste a key you exported from ParityPilot. Only import Devnet test keys, never a key that holds real funds.</p>
+      {importError ? <p role="status" className="ac-status">{importError}</p> : null}
+      <div className="ac-row">
+        <button type="submit" className="btn btn-primary btn-sm" disabled={importBusy || !importText.trim()}>{importBusy ? "Importing…" : "Import key"}</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setImporting(false); setImportText(""); setImportError(null); }}>Cancel</button>
+      </div>
+    </form> : null}
+  </section>;
+}
+
+function GuestExport() {
+  const wallet = useAppWallet();
+  const [stage, setStage] = useState<"hidden" | "confirm" | "shown">("hidden");
+  const [key, setKey] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const reveal = async () => {
+    try { setKey(await wallet.exportGuestKey()); setStage("shown"); setMessage(null); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "The key could not be exported."); }
+  };
+  if (stage === "hidden") return <button type="button" className="btn btn-ghost btn-sm ac-export" onClick={() => setStage("confirm")}>Export key</button>;
+  if (stage === "confirm") return <div className="ac-warnbox">
+    <p><b>Anyone who sees this key controls this Guest wallet.</b> Show it only on a screen nobody else can see.</p>
+    <p className="ac-quiet">Use it to restore this Guest wallet later with “Import a Guest key”. It holds Devnet test funds only.</p>
+    <div className="ac-row">
+      <button type="button" className="btn btn-primary btn-sm" onClick={() => void reveal()}>Show key</button>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setStage("hidden")}>Cancel</button>
+    </div>
+    {message ? <p role="status" className="ac-status">{message}</p> : null}
+  </div>;
+  return <div className="ac-form">
+    <label htmlFor="guest-export">Guest private key · Devnet only</label>
+    <textarea id="guest-export" readOnly className="ac-textarea" rows={3} value={key ?? ""} onFocus={event => event.currentTarget.select()} />
+    <div className="ac-row">
+      <button type="button" className="btn btn-ghost btn-sm" onClick={async () => {
+        try { await navigator.clipboard.writeText(key ?? ""); setMessage("Key copied. Store it somewhere private."); }
+        catch { setMessage("Copy failed. Select the key above and copy it manually."); }
+      }}>Copy key</button>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setKey(null); setStage("hidden"); setMessage(null); }}>Hide key</button>
+    </div>
+    {message ? <p role="status" className="ac-quiet">{message}</p> : null}
+  </div>;
 }
 
 function Connected({ budget }: { budget: bigint | null }) {
@@ -83,33 +242,37 @@ function Connected({ budget }: { budget: bigint | null }) {
   const solReady = (wallet.balances?.solLamports ?? 0n) > 0n;
   const collateralReady = budget === null ? (wallet.balances?.musdcMicro ?? 0n) > 0n : (wallet.balances?.musdcMicro ?? 0n) >= budget;
   const solFigure = wallet.balanceError ? "unavailable" : wallet.balances ? sol(wallet.balances.solLamports.toString()) ?? "unavailable" : "Reading";
-  const musdcFigure = wallet.balanceError ? "unavailable" : !wallet.balances ? "Reading" : wallet.balances.musdcMicro === null ? "No mUSDC account" : musdc(wallet.balances.musdcMicro) ?? "unavailable";
+  const collateralFigure = wallet.balanceError ? "unavailable" : !wallet.balances ? "Reading" : wallet.balances.musdcMicro === null ? "No test USDC account yet" : usdMicro(wallet.balances.musdcMicro) ?? "unavailable";
+  const name = wallet.session?.kind === "guest" ? "Guest wallet" : wallet.session?.walletName ?? "Connected wallet";
   return (
     <>
-      <p className="mt-4 text-sm font-medium">{wallet.session?.kind === "guest" ? "Guest wallet" : wallet.session?.walletName ?? "Connected wallet"}</p>
-      <p className="mt-1 break-all font-mono text-xs text-muted">{address}</p>
-      <dl className="mt-4 grid grid-cols-2 gap-3">
-        <div><dt className="text-sm text-muted">SOL</dt><dd className="break-all font-mono text-base tracking-tight">{solFigure}</dd></div>
-        <div><dt className="text-sm text-muted">mUSDC</dt><dd className="break-all font-mono text-base tracking-tight">{musdcFigure}</dd></div>
+      <div className="acct">
+        {wallet.session?.kind === "guest" ? <GuestLogo /> : <WalletLogo icon={wallet.walletOptions.find(option => option.name === wallet.session?.walletName)?.icon} name={name} />}
+        <div><b className="num ac-addr">{address}</b><small>{name} · Solana Devnet</small></div>
+        {address ? <button type="button" className="btn btn-ghost btn-sm" aria-label="Copy wallet address" onClick={async () => {
+          try { await navigator.clipboard.writeText(address); setCopyStatus("Wallet address copied."); }
+          catch { setCopyStatus("Copy failed. Select the address above and copy it manually."); }
+        }}>Copy</button> : null}
+      </div>
+      {copyStatus ? <p role="status" className="ac-quiet">{copyStatus}</p> : null}
+      {wallet.session && wallet.session.kind !== "guest" ? <p className="ac-quiet">Baskets you create with this wallet are kept for this browser. Open ParityPilot in this browser to see them again.</p> : null}
+      <dl className="sums ac-balances">
+        <div><dt>Test USDC · Devnet</dt><dd className="num">{collateralFigure}</dd></div>
+        <div><dt>SOL for network fees · Devnet</dt><dd className="num">{solFigure}</dd></div>
       </dl>
-      <p className="mt-3 text-sm text-muted" role="status">
-        {wallet.balances ? `SOL ${solReady ? "available" : "needed for transaction fees"} · mUSDC ${collateralReady ? "available" : budget === null ? "needed for collateral" : `below the ${musdc(budget)} mUSDC selected budget`}` : wallet.balanceError ?? "Checking Devnet balances."}
+      <p className="ac-quiet" role="status">
+        {wallet.balances ? `SOL ${solReady ? "available" : "needed for network fees"} · test USDC ${collateralReady ? "available" : budget === null ? "needed for baskets" : `below the ${usdMicro(budget)} budget`}` : wallet.balanceError ?? "Checking Devnet balances."}
       </p>
-      {wallet.funding?.message ? <p className="mt-4 text-sm text-held">{wallet.funding.message}</p> : null}
-      {!solReady ? <a href="https://faucet.solana.com/" target="_blank" rel="noreferrer" className="mt-3 inline-block text-sm text-rule">Open Solana Devnet faucet</a> : null}
-      {address ? <button type="button" className="ml-3 text-sm text-rule" onClick={async () => {
-        try { await navigator.clipboard.writeText(address); setCopyStatus("Wallet address copied."); }
-        catch { setCopyStatus("Copy the wallet address above."); }
-      }}>Copy wallet address</button> : null}
-      {copyStatus ? <p role="status" className="text-sm text-muted">{copyStatus}</p> : null}
-      {wallet.fundingRetryIn > 0 ? <p className="mt-2 text-sm text-muted">Retry funding in {wallet.fundingRetryIn} seconds.</p> : null}
-      <div className="mt-6 grid gap-2 text-sm">
+      {wallet.funding?.message ? <p className="ac-status">{wallet.funding.message}</p> : null}
+      {wallet.fundingRetryIn > 0 ? <p className="ac-quiet">Retry funding in {wallet.fundingRetryIn} seconds.</p> : null}
+      <div className="ac-stack">
         {wallet.session?.kind === "guest" ? (
-          <button type="button" className="rounded-2xl border border-line px-4 py-3 text-left" disabled={!wallet.fundingAllowed || wallet.fundingInFlight} onClick={() => void wallet.requestFunds()}>
-            {wallet.fundingInFlight ? "Requesting test funds" : "Request test funds"}
+          <button type="button" className="btn btn-primary" disabled={!wallet.fundingAllowed || wallet.fundingInFlight} onClick={() => void wallet.requestFunds()}>
+            {wallet.fundingInFlight ? "Requesting test funds…" : "Get test funds"}
           </button>
         ) : null}
-        <button type="button" className="rounded-2xl border border-line px-4 py-3 text-left" onClick={() => void wallet.refreshBalances()}>Read balances again</button>
+        <button type="button" className="btn btn-ghost" onClick={() => void wallet.refreshBalances()}>Read balances again</button>
+        {!solReady ? <a href="https://faucet.solana.com/" target="_blank" rel="noreferrer" className="btn btn-ghost">Open Solana Devnet faucet <span className="sr-only">(opens in a new tab)</span></a> : null}
       </div>
     </>
   );

@@ -29,7 +29,10 @@ export function installedWalletOptions(): WalletOption[] {
     options.set(wallet.name.trim().toLowerCase(), { id: `standard:${wallet.name}`, name: wallet.name, icon: wallet.icon });
   }
   if (!options.has("phantom") && readPhantom(window)) options.set("phantom", { id: "phantom", name: "Phantom" });
-  return [...options.values()].sort((a, b) => a.name.localeCompare(b.name));
+  // Phantom and Solflare are listed first by name when present; other Wallet Standard wallets follow alphabetically.
+  const preferred = ["phantom", "solflare"];
+  const rank = (option: WalletOption) => { const index = preferred.indexOf(option.name.trim().toLowerCase()); return index < 0 ? preferred.length : index; };
+  return [...options.values()].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
 export function resolveInstalledWallet(id: WalletOption["id"]): BrowserWalletProvider | null {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   canRequestFunds,
   formatLamports,
@@ -52,7 +52,23 @@ export type WalletView = {
   signAlertSettingsMessage: (message: string) => Promise<Uint8Array>;
   signOperatorMessage: (message: string) => Promise<Uint8Array>;
   executionAuthorization: (session: WalletSession, backend: string, signal: AbortSignal) => Promise<ReturnType<typeof bindWalletExecution>>;
+  exportGuestKey: () => Promise<string>;
+  importGuest: (secret: string, options?: { replace?: boolean }) => Promise<void>;
 };
+
+/** Thrown by `importGuest` when another Guest key is already stored and `replace` was not confirmed. */
+export class GuestReplaceRequired extends Error {
+  constructor(readonly storedPublicKey: string) { super("Another Guest wallet is stored in this browser."); }
+}
+
+/** Only the protocol's explicit Devnet guard locks the app; ordinary wallet or RPC errors never do. */
+export function isDevnetRefusal(error: unknown): error is Error {
+  return error instanceof Error && (error as { code?: unknown }).code === "devnet_send_refused";
+}
+
+function refusalText(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : "This app only runs on Solana Devnet.";
+}
 
 const walletMessagePrefixes = {
   portfolio: "ParityPilot wallet read authorization v1\nPurpose: Read portfolio and activity only\n",
@@ -129,6 +145,8 @@ export function useWallet(): WalletView {
       revokeReadSession(backend.origin, previous.publicKey);
     }
     sessionRef.current = next;
+    // A wallet change gets a fresh Devnet check rather than inheriting an earlier refusal.
+    setNetworkRefusal(null);
     setBalances(null);
     setBalanceError(null);
     setPending(actions => pendingAfterWalletChange(previous, next, actions));
@@ -137,14 +155,13 @@ export function useWallet(): WalletView {
 
   const readBalances = useCallback(
     async (publicKey: string) => {
-      if (networkRefusal) return;
       setBalanceError(null);
       let network: NetworkConfig;
       try {
         network = await loadPublicNetwork();
         setNetworkRefusal(null);
       } catch (error) {
-        setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet.");
+        if (isDevnetRefusal(error)) setNetworkRefusal(refusalText(error));
         if (sessionRef.current?.publicKey === publicKey) setBalanceError("Devnet configuration is unavailable.");
         return;
       }
@@ -160,7 +177,7 @@ export function useWallet(): WalletView {
         if (sessionRef.current?.publicKey === publicKey) setBalanceError("Devnet balances could not be read.");
       }
     },
-    [networkRefusal],
+    [],
   );
 
   const refreshBalances = useCallback(async () => {
@@ -169,7 +186,7 @@ export function useWallet(): WalletView {
   }, [readBalances, session]);
 
   const requestFunds = useCallback(async () => {
-    if (!session || session.kind !== "guest" || networkRefusal || busyRef.current) return;
+    if (!session || session.kind !== "guest" || busyRef.current) return;
     const now = Math.floor(Date.now() / 1000);
     setNowUnix(now);
     if (!canRequestFunds({ inFlight: fundingInFlight, retryAfterUnix, nowUnix: now })) return;
@@ -183,21 +200,26 @@ export function useWallet(): WalletView {
       setFunding(report);
       if (report.retryAfterSeconds !== null) setRetryAfterUnix(now + report.retryAfterSeconds);
     } catch (error) {
-      setNetworkRefusal(error instanceof Error ? error.message : "Devnet test funds could not be requested.");
+      if (isDevnetRefusal(error)) setNetworkRefusal(refusalText(error));
+      else setFunding({ ok: false, message: error instanceof Error && error.message ? error.message : "Devnet test funds could not be requested.", retryAfterSeconds: null });
     } finally {
       busyRef.current = false;
       setFundingInFlight(false);
     }
     await refreshBalances();
-  }, [fundingInFlight, networkRefusal, refreshBalances, retryAfterUnix, session]);
+  }, [fundingInFlight, refreshBalances, retryAfterUnix, session]);
 
   const createGuest = useCallback(async () => {
-    if (networkRefusal || busyRef.current) return;
+    if (busyRef.current) return;
     busyRef.current = true;
     setFundingInFlight(true);
     try {
       try { await loadPublicNetwork(); setNetworkRefusal(null); }
-      catch (error) { setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet."); return; }
+      catch (error) {
+        if (isDevnetRefusal(error)) setNetworkRefusal(refusalText(error));
+        else setStatus("The Guest wallet could not be created. Try again.");
+        return;
+      }
       const { createGuestIdentity, loadGuest, saveGuest } = await import("./guest");
       const { requestGuestFunds } = await import("./funding");
       const restoredGuest = loadGuest(browserStore());
@@ -220,7 +242,7 @@ export function useWallet(): WalletView {
       busyRef.current = false;
       setFundingInFlight(false);
     }
-  }, [adopt, networkRefusal, readBalances]);
+  }, [adopt, readBalances]);
 
   const refreshWalletOptions = useCallback(async () => {
     if (optionsLoadingRef.current) return;
@@ -238,7 +260,6 @@ export function useWallet(): WalletView {
   }, []);
 
   const connectWallet = useCallback(async (option: WalletOption) => {
-    if (networkRefusal) return;
     if (connectingRef.current) return;
     connectingRef.current = true;
     setConnectingWallet(true);
@@ -257,7 +278,7 @@ export function useWallet(): WalletView {
       adopt(externalSession(connected.publicKey.toBase58(), option, provider));
       setStatus(null);
     } catch (error) {
-      if (error instanceof Error && /Devnet|network|program|collateral/i.test(error.message)) setNetworkRefusal(error.message);
+      if (isDevnetRefusal(error)) setNetworkRefusal(refusalText(error));
       else {
         const { describeConnectError } = await import("./phantom");
         setStatus(describeConnectError(error));
@@ -266,7 +287,7 @@ export function useWallet(): WalletView {
       connectingRef.current = false;
       setConnectingWallet(false);
     }
-  }, [adopt, networkRefusal]);
+  }, [adopt]);
 
   const recheckWalletNetwork = useCallback(async () => {
     const current = sessionRef.current, provider = providerRef.current;
@@ -290,12 +311,12 @@ export function useWallet(): WalletView {
   const signPurposeMessage = useCallback(async (message: string, purpose: WalletMessagePurpose, expected?: WalletSession) => {
     const current = sessionRef.current;
     const prefix = walletMessagePrefixes[purpose];
-    if (!current || current.connectionState !== "connected" || (expected !== undefined && current !== expected) || networkRefusal ||
+    if (!current || current.connectionState !== "connected" || (expected !== undefined && current !== expected) ||
         !message.startsWith(prefix) || !message.includes(`\nWallet: ${current.publicKey}\n`)) {
       throw new Error("Connect the wallet again before verifying ownership.");
     }
     try { await loadPublicNetwork(); setNetworkRefusal(null); }
-    catch (error) { setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet."); throw error; }
+    catch (error) { if (isDevnetRefusal(error)) setNetworkRefusal(refusalText(error)); throw error; }
     let signature: Uint8Array;
     if (current.kind === "guest") {
       if (!secretRef.current) throw new Error("Guest wallet is unavailable.");
@@ -308,7 +329,7 @@ export function useWallet(): WalletView {
     }
     if (sessionRef.current !== current || signature.length !== 64) throw new Error("Wallet changed during verification.");
     return signature;
-  }, [networkRefusal]);
+  }, []);
 
   const signReadMessage = useCallback((message: string) => signPurposeMessage(message, "portfolio"), [signPurposeMessage]);
   const signBasketMessage = useCallback((message: string) => signPurposeMessage(message, "baskets"), [signPurposeMessage]);
@@ -321,11 +342,11 @@ export function useWallet(): WalletView {
   const signOperatorMessage = useCallback(async (message: string) => {
     const current = sessionRef.current;
     const prefix = "ParityPilot operator authorization v1\n";
-    if (!current || current.connectionState !== "connected" || networkRefusal || !message.startsWith(prefix) || !message.includes(`\nOperator: ${current.publicKey}\n`)) {
+    if (!current || current.connectionState !== "connected" || !message.startsWith(prefix) || !message.includes(`\nOperator: ${current.publicKey}\n`)) {
       throw new Error("Connect the operator wallet again before signing.");
     }
     try { await loadPublicNetwork(); setNetworkRefusal(null); }
-    catch (error) { setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet."); throw error; }
+    catch (error) { if (isDevnetRefusal(error)) setNetworkRefusal(refusalText(error)); throw error; }
     let signature: Uint8Array;
     if (current.kind === "guest") {
       if (!secretRef.current) throw new Error("Guest wallet is unavailable.");
@@ -339,12 +360,12 @@ export function useWallet(): WalletView {
     }
     if (sessionRef.current !== current || signature.length !== 64) throw new Error("Wallet changed during verification.");
     return signature;
-  }, [networkRefusal]);
+  }, []);
 
   const executionAuthorization = useCallback(async (expected: WalletSession, backend: string, signal: AbortSignal) => {
     let network: NetworkConfig;
     try { network = await loadPublicNetwork(); setNetworkRefusal(null); }
-    catch (error) { setNetworkRefusal(error instanceof Error ? error.message : "This screen is locked to Devnet."); throw error; }
+    catch (error) { if (isDevnetRefusal(error)) setNetworkRefusal(refusalText(error)); throw error; }
     const [{ bindWalletExecution }, { Connection }] = await Promise.all([
       import("./execution-authorization"), import("@solana/web3.js"),
     ]);
@@ -357,6 +378,31 @@ export function useWallet(): WalletView {
       signPurpose: signPurposeMessage,
     });
   }, [signPurposeMessage]);
+
+  const exportGuestKey = useCallback(async () => {
+    const current = sessionRef.current;
+    if (current?.kind !== "guest" || !secretRef.current) throw new Error("Only a Guest wallet key can be exported.");
+    const { encodeGuestSecret } = await import("./guest");
+    return encodeGuestSecret(secretRef.current);
+  }, []);
+
+  const importGuest = useCallback(async (secret: string, options?: { replace?: boolean }) => {
+    if (busyRef.current || connectingRef.current) throw new Error("Wait for the current wallet action to finish.");
+    try { await loadPublicNetwork(); setNetworkRefusal(null); }
+    catch (error) { if (isDevnetRefusal(error)) setNetworkRefusal(refusalText(error)); throw error; }
+    const { decodeGuestSecret, saveGuest, storedGuestPublicKey } = await import("./guest");
+    const identity = decodeGuestSecret(secret);
+    const stored = storedGuestPublicKey(browserStore());
+    if (stored && stored !== identity.publicKey && !options?.replace) throw new GuestReplaceRequired(stored);
+    const previous = sessionRef.current, provider = providerRef.current;
+    saveGuest(browserStore(), identity);
+    providerRef.current = null;
+    secretRef.current = identity.secretKey;
+    adopt(toPublicSession(identity.publicKey, "guest"));
+    setFunding(null);
+    setStatus(null);
+    if (previous && previous.kind !== "guest") await provider?.disconnect().catch(() => undefined);
+  }, [adopt]);
 
   const forget = useCallback(async () => {
     const current = sessionRef.current, provider = providerRef.current;
@@ -385,7 +431,7 @@ export function useWallet(): WalletView {
   const storedWalletName = storedOption?.name;
   useEffect(() => {
     let cancelled = false;
-    if (networkRefusal || sessionRef.current || connectingRef.current) return;
+    if (sessionRef.current || connectingRef.current) return;
     const canRestore = () => !cancelled && sessionRef.current === null && !connectingRef.current;
     async function restore() {
       if (!canRestore()) return;
@@ -415,7 +461,7 @@ export function useWallet(): WalletView {
     }
     queueMicrotask(() => { void restore(); });
     return () => { cancelled = true; };
-  }, [adopt, networkRefusal, storedWallet, storedWalletName]);
+  }, [adopt, storedWallet, storedWalletName]);
 
   useEffect(() => {
     const provider = providerRef.current;
@@ -454,35 +500,21 @@ export function useWallet(): WalletView {
     return () => window.removeEventListener("storage", changed);
   }, [adopt]);
 
-  return {
-    signReadMessage,
-    signBasketMessage,
-    signSettlementMessage,
-    signNotificationMessage,
-    signAlertSettingsMessage,
-    signOperatorMessage,
-    executionAuthorization,
-    networkRefusal,
-    session,
-    balances,
-    balanceError,
-    funding,
-    fundingInFlight,
-    fundingRetryIn: Math.max(0, (retryAfterUnix ?? 0) - nowUnix),
-    fundingAllowed: session?.kind === "guest" && canRequestFunds({ inFlight: fundingInFlight, retryAfterUnix, nowUnix }),
-    status,
-    pendingCount: pending.length,
-    walletOptions,
-    walletOptionsLoading,
-    refreshWalletOptions,
-    connectingWallet,
-    createGuest,
-    connectWallet,
-    recheckWalletNetwork,
-    requestFunds,
-    refreshBalances,
-    forget,
-  };
+  const fundingRetryIn = Math.max(0, (retryAfterUnix ?? 0) - nowUnix);
+  const fundingAllowed = session?.kind === "guest" && canRequestFunds({ inFlight: fundingInFlight, retryAfterUnix, nowUnix });
+  const pendingCount = pending.length;
+  // One stable object per state change keeps every consumer of the wallet context from re-rendering on unrelated renders.
+  return useMemo(() => ({
+    signReadMessage, signBasketMessage, signSettlementMessage, signNotificationMessage, signAlertSettingsMessage, signOperatorMessage,
+    executionAuthorization, exportGuestKey, importGuest, networkRefusal, session, balances, balanceError, funding, fundingInFlight,
+    fundingRetryIn, fundingAllowed, status, pendingCount, walletOptions, walletOptionsLoading, refreshWalletOptions, connectingWallet,
+    createGuest, connectWallet, recheckWalletNetwork, requestFunds, refreshBalances, forget,
+  }), [
+    signReadMessage, signBasketMessage, signSettlementMessage, signNotificationMessage, signAlertSettingsMessage, signOperatorMessage,
+    executionAuthorization, exportGuestKey, importGuest, networkRefusal, session, balances, balanceError, funding, fundingInFlight,
+    fundingRetryIn, fundingAllowed, status, pendingCount, walletOptions, walletOptionsLoading, refreshWalletOptions, connectingWallet,
+    createGuest, connectWallet, recheckWalletNetwork, requestFunds, refreshBalances, forget,
+  ]);
 }
 
 export function solLabel(balances: SeparatedBalances | null): string {
@@ -492,6 +524,6 @@ export function solLabel(balances: SeparatedBalances | null): string {
 
 export function musdcLabel(balances: SeparatedBalances | null): string {
   if (!balances) return "Reading balances.";
-  if (balances.musdcMicro === null) return "No mUSDC account";
-  return `${formatMusdcMicro(balances.musdcMicro)} mUSDC`;
+  if (balances.musdcMicro === null) return "No test USDC account";
+  return `$${formatMusdcMicro(balances.musdcMicro)}`;
 }
