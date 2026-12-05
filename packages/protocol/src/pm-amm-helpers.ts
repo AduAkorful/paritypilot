@@ -36,8 +36,21 @@ export interface MarketState {
 
 const nowSecs = () => Math.floor(Date.now() / 1000);
 
+// Sizing a basket quotes the same market at the same second hundreds of times. The state depends only on
+// the decoded account and `now`, so the last one per account is kept; decoding its fixed-point fields was
+// a third of all pricing time. The returned object is shared: treat it as read-only.
+const stateCache = new WeakMap<MarketAccount, { now: number; state: MarketState }>();
+
 /** State of a market as the program would see it at `now` (after accrual). */
 export function marketState(m: MarketAccount, now = nowSecs()): MarketState {
+  const cached = stateCache.get(m);
+  if (cached && cached.now === now) return cached.state;
+  const state = computeMarketState(m, now);
+  stateCache.set(m, { now, state });
+  return state;
+}
+
+function computeMarketState(m: MarketAccount, now: number): MarketState {
   const endTs = m.endTs.toNumber();
   const lastTs = m.lastAccrualTs.toNumber();
   const lZero = i80f48ToNumber(m.lZero);
@@ -84,9 +97,13 @@ function solveU(f: (u: number) => number, target: number, increasing: boolean): 
   let hi = 40;
   for (let i = 0; i < 200; i++) {
     const mid = (lo + hi) / 2;
+    // Once the midpoint is one of the bounds the interval is two neighbouring doubles: this step settles
+    // it and every later one would repeat it, so stopping here returns exactly what all 200 steps would.
+    const settled = mid === lo || mid === hi;
     const v = f(mid);
     if (increasing ? v < target : v > target) lo = mid;
     else hi = mid;
+    if (settled) break;
   }
   return (lo + hi) / 2;
 }
