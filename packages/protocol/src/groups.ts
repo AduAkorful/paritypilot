@@ -4,6 +4,7 @@ import type { ObservedGroup } from "@paritypilot/domain";
 import { Connection, PublicKey, type AccountInfo, type ConnectionConfig } from "@solana/web3.js";
 import { mapGroupAccount } from "./group-map.js";
 import { type NetworkConfig, assertDevnetSendAllowed } from "./network.js";
+import { rpcFetchFor } from "./rpc-failover.js";
 
 // The SDK's ESM build imports { BN } from Anchor. Node's native loader resolves
 // Anchor to its CommonJS entry, which does not expose that named export, so a
@@ -96,6 +97,7 @@ export function openReadClient(config: NetworkConfig, timeoutMs?: number): { con
   }
   const connectionOptions: ConnectionConfig = {
     commitment: "confirmed",
+    fetch: rpcFetchFor(config),
     ...(config.wsUrl ? { wsEndpoint: config.wsUrl } : {}),
     ...(timeoutMs === undefined ? {} : {
       disableRetryOnRateLimit: true,
@@ -192,4 +194,46 @@ export function decodeQuoteSnapshot(client: PmAmmClient, snapshot: QuoteAccountS
   });
   return { group: mapGroupAccount({ programId: snapshot.programId, groupAddress: snapshot.groupAddress,
     group, markets, slot: snapshot.slot, observedAtUnix: snapshot.observedAtUnix }), markets };
+}
+
+/**
+ * Reads several known three-outcome groups and their legs in one RPC call, so every market in the response
+ * shares one slot and one round trip. A group whose legs no longer match the known addresses is reported as failed.
+ */
+export async function readQuoteGroups(client: PmAmmClient, known: readonly { address: string; legs: readonly string[] }[], now: () => number, commitment: "confirmed" | "finalized" = "confirmed"): Promise<{ rows: CatalogReadRow[]; failed: string[] }> {
+  const usable = known.filter(item => item.legs.length === 3);
+  const failed = known.filter(item => item.legs.length !== 3).map(item => item.address);
+  const rows: CatalogReadRow[] = [];
+  // Four accounts per group; the RPC limit is 100 accounts a call.
+  for (let offset = 0; offset < usable.length; offset += 24) {
+    const chunk = usable.slice(offset, offset + 24);
+    const keys = chunk.flatMap(item => [new PublicKey(item.address), ...item.legs.map(leg => new PublicKey(leg))]);
+    const { context, value } = await client.connection.getMultipleAccountsInfoAndContext(keys, { commitment });
+    const observedAtUnix = now();
+    for (const [index, item] of chunk.entries()) {
+      try {
+        const address = keys[index * 4]!, legKeys = keys.slice(index * 4 + 1, index * 4 + 4), infos = value.slice(index * 4, index * 4 + 4);
+        const groupInfo = infos[0];
+        if (!groupInfo?.owner.equals(client.programId)) { failed.push(item.address); continue; }
+        const current = client.program.coder.accounts.decode("groupMarket", groupInfo.data) as NonNullable<Awaited<ReturnType<PmAmmClient["fetchGroup"]>>>;
+        if (current.legCount !== 3 || !current.legs.slice(0, 3).every((leg, i) => leg.equals(legKeys[i]!))) { failed.push(item.address); continue; }
+        const markets = infos.slice(1).map((info, i) => {
+          const market = decodeQuoteMarket(client, legKeys[i]!, info ?? null);
+          return market?.authority.equals(current.authority) ? market : null;
+        });
+        if (markets.length !== 3 || markets.some(market => market === null)) { failed.push(item.address); continue; }
+        rows.push({
+          group: mapGroupAccount({ programId: client.programId.toBase58(), groupAddress: item.address, group: current, markets, observedAtUnix, slot: String(context.slot) }),
+          markets,
+          quoteSnapshot: {
+            format: "predict-account-v1", programId: client.programId.toBase58(), groupAddress: item.address,
+            marketAddresses: legKeys.map(String), slot: String(context.slot), observedAtUnix,
+            groupData: groupInfo.data.toString("base64"),
+            marketData: infos.slice(1).map(info => info!.data.toString("base64")),
+          },
+        });
+      } catch { failed.push(item.address); }
+    }
+  }
+  return { rows, failed };
 }

@@ -16,6 +16,8 @@ export class DevnetSendRefused extends Error {
 export type NetworkConfig = {
   cluster: string;
   rpcUrl: string;
+  /** Extra devnet providers tried in order when the primary is rate limited or down. */
+  rpcFallbackUrls?: readonly string[];
   wsUrl?: string;
   programId: string;
   collateralMint: string;
@@ -43,6 +45,7 @@ export function loadNetworkConfig(env: NodeJS.ProcessEnv = process.env): Network
   return {
     cluster: env.SOLANA_CLUSTER ?? "",
     rpcUrl,
+    rpcFallbackUrls: [...new Set((env.SOLANA_RPC_FALLBACK_URLS ?? "").split(",").map(url => url.trim()).filter(url => url && url !== rpcUrl))],
     wsUrl,
     programId: env.PREDICT_PROGRAM_ID ?? "",
     collateralMint: env.PREDICT_COLLATERAL_MINT ?? "",

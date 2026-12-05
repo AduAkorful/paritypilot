@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { assertDevnetSendAllowed } from "./network.js";
+import { rpcFetchFor } from "./rpc-failover.js";
 
 export type FinalizedBlock = { slot: number; blockhash: string; parentSlot: number; blockHeight: number; signatures: string[] };
 /** A single RPC's contiguous finalized history, anchored to the transaction's recent blockhash. */
@@ -38,7 +39,7 @@ export async function readFinalizedAbsence(
     const deadline = AbortSignal.timeout(10_000);
     for (let offset = 0; offset < slots.length; offset += 8) {
       const selected = slots.slice(offset, offset + 8);
-      const response = await fetch(network.rpcUrl, {
+      const response = await rpcFetchFor(network)(network.rpcUrl, {
         method: "POST", headers: { "content-type": "application/json" }, signal: deadline,
         body: JSON.stringify(selected.map(slot => ({ jsonrpc: "2.0", id: slot, method: "getBlock",
           params: [slot, { commitment: "finalized", transactionDetails: "signatures", rewards: false, maxSupportedTransactionVersion: 0 }] }))),
