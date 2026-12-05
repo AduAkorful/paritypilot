@@ -70,6 +70,18 @@
 
 /* ---------- Recorded history ---------- */
 .mt-chart { display: block; width: 100%; height: auto; margin-top: 12px; touch-action: pan-y; }
+.hc { margin-top: 10px; }
+.hc svg { display: block; width: 100%; height: auto; touch-action: pan-y; cursor: crosshair; }
+.hc-grid { stroke: var(--line); stroke-width: 1; }
+.hc-ref { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 4 4; }
+.hc-base { stroke: var(--line-strong); stroke-width: 1.5; stroke-linecap: round; }
+.hc-cut { stroke: var(--faint); stroke-width: 1.2; fill: none; }
+.hc-cursor { stroke: var(--ink); stroke-width: 1; opacity: .4; }
+.hc-dot { stroke: var(--slip); stroke-width: 2; }
+.hc-label { fill: var(--muted); font: 500 11px/1 var(--f-mono); font-variant-numeric: tabular-nums; }
+.hc-label-ref, .hc-label-on { fill: var(--ink); }
+.hc-label-cut { fill: var(--faint); font-family: var(--f-sans); }
+.mt-chart-note { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-top: 6px; font-size: 12px; color: var(--faint); }
 .mt-chart-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-top: 20px; font: 600 14px/1.2 var(--f-sans); }
 .mt-chart-title span + span { font-weight: 400; font-size: 12.5px; color: var(--muted); }
 .mt-controls { display: flex; flex-wrap: wrap; gap: 8px; }

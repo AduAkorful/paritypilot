@@ -3,9 +3,12 @@
 import Link from "next/link";
 import { useState } from "react";
 import type { MarketHistoryWindow, ScannerHistory } from "@paritypilot/domain";
+import { HistoryChart } from "@/components/history-chart";
 import { Shell } from "@/components/shell";
 import { backendUrl } from "@/lib/backend";
+import { niceTicks } from "@/lib/chart-axis";
 import { useLoad } from "@/lib/load";
+import { formatUtcDateTime } from "@/lib/time";
 import { readScannerHistory, readScannerMarket } from "@/scanner/client";
 
 export function QualityView({ group }: { group: string }) {
@@ -43,18 +46,13 @@ export function QualityView({ group }: { group: string }) {
 }
 
 function Series({ history, window }: { history: ScannerHistory; window: MarketHistoryWindow }) {
-  const width = 720;
-  const height = 200;
-  const points = history.series.flatMap(point => point.yesPrices
-    ? [{ ...point, drift: point.yesPrices.reduce((total, price) => total + price, 0) - 1 }]
-    : []);
-  const timeSpan = Math.max(1, history.asOfUnix - history.requestedSinceUnix);
-  const magnitude = Math.max(0.01, ...points.map(point => Math.abs(point.drift)));
-  const path = points.map((point, index) => {
-    const x = 8 + (point.observedAtUnix - history.requestedSinceUnix) / timeSpan * (width - 16);
-    const y = height / 2 - point.drift / magnitude * (height / 2 - 12);
-    return `${index === 0 || point.breakBefore ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
-  }).join(" ");
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  // Readings without a price stay in the series, so the hole they leave is still marked on the time axis.
+  const gapPoints = history.series.map(point => point.yesPrices ? (point.yesPrices.reduce((total, price) => total + price, 0) - 1) * 100 : null);
+  const known = gapPoints.filter((value): value is number => value !== null);
+  const ticks = niceTicks(Math.min(known.some(value => value < 0) ? -1 : 0, ...known), Math.max(1, ...known), 4);
+  const active = activeIndex === null ? null : history.series[activeIndex];
+  const activeGap = activeIndex === null ? null : gapPoints[activeIndex] ?? null;
   const quality = history.summary.quality;
   const gaps = history.summary.gapCount;
   return (
@@ -63,12 +61,14 @@ function Series({ history, window }: { history: ScannerHistory; window: MarketHi
         <h3 id="mt-quality-title">Sum of the YES prices, against 100%</h3>
         <span className={`chip${gaps > 0 ? " warn" : " good"}`}>{gaps > 0 ? `${gaps} gap${gaps === 1 ? "" : "s"} in the record` : "No gap in this window"}</span>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="mt-chart" role="img" aria-label={points.length === 0 ? "No priced observations in this window" : gaps > 0 ? "A series that breaks at each gap in the record" : "Recorded YES price sums"}>
-        <line x1="8" x2={width - 8} y1={height / 2} y2={height / 2} stroke="var(--faint)" strokeDasharray="4 5" />
-        {path ? <path d={path} fill="none" stroke="var(--rule)" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" /> : null}
-      </svg>
-      <div className="chart-foot"><span>{window} ago</span><span>Dashed line is 100% · scale ±{(magnitude * 100).toFixed(1)} points</span><span>Now</span></div>
-      {points.length === 0 ? <p className="mt-note" role="status">No prices were recorded in this window.</p> : null}
+      {known.length > 0 ? <>
+        <HistoryChart points={history.series} activeIndex={activeIndex} onActive={setActiveIndex} ticks={ticks} reference={0}
+          format={value => value === 0 ? "100%" : `${value > 0 ? "+" : "−"}${Number(Math.abs(value).toFixed(2))} pts`}
+          series={[{ name: "Gap", color: "var(--ink)", values: gapPoints }]}
+          label={gaps > 0 ? "Recorded sum of the YES prices as a gap from 100%. The series breaks at each gap in the record." : "Recorded sum of the YES prices as a gap from 100%."} />
+        <div className="mt-chart-note"><span>Times in UTC · last {window}</span><span>{active ? `${formatUtcDateTime(active.observedAtUnix)} · ${activeGap === null ? "no price" : `${activeGap >= 0 ? "+" : "−"}${Math.abs(activeGap).toFixed(1)} pts`}` : "Point at the chart to read a value"}</span></div>
+      </> : null}
+      {known.length === 0 ? <p className="mt-note" role="status">No prices were recorded in this window.</p> : null}
       {history.truncated || history.sampled ? <p className="mt-note">{history.truncated ? "This window is longer than the stored record, so it is cut short. " : ""}{history.sampled ? "The line is drawn from a sample of the observations; every gap is still marked." : ""}</p> : null}
       <div className="facts mt-facts-four">
         <div><span>Observations within 1 point of 100%</span><b className="num">{quality.pricedSamples === 0 ? "Unknown" : quality.withinOnePercent}</b></div>
