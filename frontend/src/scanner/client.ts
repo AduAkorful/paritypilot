@@ -1,7 +1,8 @@
-import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, type HistoricalClosePrices, type MarketHistoryWindow, type ScannerCatalog, type ScannerHistory, type ScannerMarket, type ScannerRow, type ScannerSizing, type Strategy } from "@paritypilot/domain";
+import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, SCANNER_MAX_AGE_SECONDS, type HistoricalClosePrices, type MarketHistoryWindow, type OutcomeBoardView, type OutcomeQuoteView, type ScannerCatalog, type ScannerHistory, type ScannerMarket, type ScannerRow, type ScannerSizing, type Strategy, type ParityReport, type PublicStats } from "@paritypilot/domain";
 import { backendOrigin } from "../backend-origin";
 import { quoteFreshness } from "../wallet/quote-freshness";
 import { performanceApi, reportPerformance } from "@/lib/performance";
+import { validParityReport, validRecordedPrices } from "./validate";
 
 type Options = { backend: string; signal?: AbortSignal };
 
@@ -152,18 +153,51 @@ export async function readLastRecordedPricesBatch(options: Options & { groups: r
   const query = new URLSearchParams();
   groups.forEach(group => query.append("group", group));
   const result = await read(options, `/catalog/last-recorded-prices?${query}`) as { prices?: HistoricalClosePrices[] };
-  if (!Array.isArray(result.prices) || result.prices.length !== groups.length ||
-      result.prices.some((item, index) => item.groupAddress !== groups[index] || !Number.isSafeInteger(item.cutoffUnix) ||
-        (item.price !== null && (!Number.isSafeInteger(item.price.observedAtUnix) || !/^\d+$/.test(item.price.slot) ||
-          item.price.outcomeLabels.length !== 3 || item.price.yesPrices.length !== 3 || item.price.yesPrices.some(value => !Number.isFinite(value) || value < 0 || value > 1))))) {
-    throw new ScannerRequestError(502, "Historical prices did not match the requested markets.");
-  }
+  if (!validRecordedPrices(result.prices, groups)) throw new ScannerRequestError(502, "Historical prices did not match the requested markets.");
   return result.prices;
 }
 
 /** Re-evaluate freshness while a response is displayed or after a tab regains focus. */
 export function scannerQuoteIsCurrent(row: ScannerRow, nowUnix: number): boolean {
   if (row.quoteState !== "fresh") return false;
-  const state = quoteFreshness(row.quotedAtUnix ?? undefined, row.quoteValidUntilUnix ?? undefined, nowUnix);
+  const state = quoteFreshness(row.quotedAtUnix ?? undefined, row.quoteValidUntilUnix ?? undefined, nowUnix, SCANNER_MAX_AGE_SECONDS);
   return state === "fresh" || state === "expiring";
+}
+
+export async function readParityReport(options: Options): Promise<ParityReport> {
+  const result = await read(options, "/catalog/parity");
+  if (!validParityReport(result)) throw new ScannerRequestError(502, "Parity report response is invalid.");
+  return result;
+}
+
+export async function readPublicStats(options: Options): Promise<PublicStats> {
+  const result = await read(options, "/catalog/stats") as PublicStats;
+  if (result.basis !== "finalized_receipts" || !Number.isSafeInteger(result.completedBaskets) || !/^\d+$/.test(result.tradedMicro ?? "") ||
+      !Array.isArray(result.latestBaskets)) {
+    throw new ScannerRequestError(502, "Activity figures response is invalid.");
+  }
+  return result;
+}
+
+/** Both ways to back each outcome of one market, sized to the same amount at risk, from one snapshot. */
+export async function readOutcomeQuotes(options: Options & { group: string; amountMicro: bigint }): Promise<OutcomeQuoteView> {
+  const { group, amountMicro } = options;
+  if (amountMicro < 10_000n || amountMicro > MAX_BUDGET_MICRO) throw new Error("The amount is outside the supported range.");
+  const result = await read(options, `${marketPath(group)}/outcomes?amount=${amountMicro}`) as OutcomeQuoteView;
+  if (result?.groupAddress !== group || result.amountMicro !== amountMicro.toString() || !Array.isArray(result.outcomes) ||
+      !Number.isSafeInteger(result.observedAtUnix) || !Number.isSafeInteger(result.validUntilUnix) ||
+      result.outcomes.some((choice, index) => choice.leg !== index || choice.direct?.route !== "direct" || choice.indirect?.route !== "indirect")) {
+    throw new ScannerRequestError(502, "Outcome prices did not match the requested market and amount.");
+  }
+  return result;
+}
+
+/** Both ways to back every outcome of every trading market, at one amount at risk. */
+export async function readOutcomeBoard(options: Options & { amountMicro: bigint }): Promise<OutcomeBoardView> {
+  const result = await read(options, `/outcome-board?amount=${options.amountMicro}`) as OutcomeBoardView;
+  if (result?.amountMicro !== options.amountMicro.toString() || !Array.isArray(result.markets) ||
+      result.markets.some(market => typeof market.name !== "string" || !Array.isArray(market.outcomes))) {
+    throw new ScannerRequestError(502, "Outcome prices did not match the request.");
+  }
+  return result;
 }

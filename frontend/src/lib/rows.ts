@@ -1,9 +1,9 @@
 import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, type ScannerRow } from "@paritypilot/domain";
-import { percentSeries, signedMusdc, surplusTone } from "@/lib/money";
+import { collateralAmount, percentSeries, signedUsdMicro, surplusTone } from "@/lib/money";
 
 const reasonText: Record<string, string> = {
-  wrong_program: "The program is not the devnet program.",
-  wrong_collateral: "The collateral is not devnet mUSDC.",
+  wrong_program: "This market is not on the reviewed Devnet program.",
+  wrong_collateral: "This market does not use Devnet test USDC.",
   leg_count: "This group does not have three legs.",
   duplicate_leg: "A leg is repeated.",
   missing_leg: "A leg is missing.",
@@ -21,15 +21,15 @@ const reasonText: Record<string, string> = {
   unapproved: "This group is not approved.",
   suspended: "Suspended. There is no quote to size.",
   chain_halted: "Catalog reads are halted.",
-  non_positive_surplus: "Protected surplus is non-positive at this budget.",
-  search_incomplete: "The bounded sizing search found no positive protected surplus.",
+  non_positive_surplus: "No profitable basket at this budget right now \u2014 try a different size.",
+  search_incomplete: "No profitable basket at this budget right now \u2014 try a different size.",
   missing_quote: "One or more legs have no verified price.",
   quote_unavailable: "A quote is unavailable at this budget.",
   unquotable: "One or more legs could not be quoted.",
 };
 
 export function showPrices(row: ScannerRow): boolean {
-  return row.yesPrices !== null && (row.quoteState === "fresh" || row.quoteState === "blocked");
+  return row.yesPrices !== null;
 }
 
 export function quoteHeld(row: ScannerRow): boolean {
@@ -39,10 +39,10 @@ export function quoteHeld(row: ScannerRow): boolean {
 export function reasonLine(row: ScannerRow): string {
   const code = row.quoteReason ?? row.reasons[0];
   if (code && reasonText[code]) return reasonText[code];
-  if (row.quoteState === "stale") return "The quote is older than 5 seconds, so the prices stay hidden.";
+  if (row.quoteState === "stale") return "Showing the last price received.";
   if (row.approvalStatus === "suspended") return "Suspended. There is no quote to size.";
   if (row.protectedSurplusMicro && /^-?\d+$/.test(row.protectedSurplusMicro) && BigInt(row.protectedSurplusMicro) < 0n) {
-    return "Protected surplus is negative, so it stays off the ranking.";
+    return "No profitable basket at this budget right now \u2014 try a different size.";
   }
   if (row.quoteState === "unavailable") return "There is no quote to size.";
   if (code) return code;
@@ -52,7 +52,7 @@ export function reasonLine(row: ScannerRow): string {
 export function listFigure(row: ScannerRow): { text: string; tone: string } {
   if (quoteHeld(row)) return { text: "Held", tone: "text-held" };
   if ((row.quoteState === "fresh" || row.quoteState === "blocked") && row.protectedSurplusMicro) {
-    const text = signedMusdc(row.protectedSurplusMicro);
+    const text = signedUsdMicro(row.protectedSurplusMicro);
     if (text) return { text, tone: surplusTone(row.protectedSurplusMicro) };
   }
   return { text: "—", tone: "" };
@@ -92,4 +92,25 @@ export function routeBudget(value: string | null): bigint {
   if (!value || !/^[0-9]{1,9}$/.test(value)) return DEFAULT_BUDGET_MICRO;
   const amount = BigInt(value);
   return amount >= 3n && amount <= MAX_BUDGET_MICRO ? amount : DEFAULT_BUDGET_MICRO;
+}
+
+export type BudgetProblem = Exclude<ReturnType<typeof readBudget>, { ok: true }>["reason"];
+
+/** Plain-language reason for a rejected budget. The ceiling is a deliberate product limit, stated neutrally. */
+export function budgetMessage(reason: BudgetProblem): string {
+  switch (reason) {
+    case "empty": return "Enter an amount.";
+    case "format": return "Enter a number, for example 25 or 12.50.";
+    case "decimals": return "Use at most six decimal places.";
+    case "zero": return "Enter an amount above zero.";
+    case "minimum": return "Enter at least $0.000003.";
+    case "cap": return `Baskets are limited to $${collateralAmount(MAX_BUDGET_MICRO)} on Devnet for now.`;
+  }
+}
+
+/** Editable text for a budget input; never goes through floating point. */
+export function budgetInputText(micro: bigint | string | null | undefined): string {
+  const text = collateralAmount(micro ?? null, true);
+  if (text === null) return "";
+  return text.replace(/\.?0+$/, "") || "0";
 }

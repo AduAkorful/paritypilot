@@ -7,19 +7,40 @@ function scaled(raw: string, decimals: number, minFraction: number): string | nu
   let fraction = padded.slice(-decimals);
   while (fraction.length > minFraction && fraction.endsWith("0")) fraction = fraction.slice(0, -1);
   const body = `${whole}.${fraction}`;
-  return negative ? `\u2212${body}` : body;
+  return negative ? `−${body}` : body;
 }
 
-export function musdc(value: string | bigint | null | undefined): string | null {
+/** Names the Devnet collateral in prose. Amounts themselves are written with a dollar sign: one test USDC is shown as $1.00. */
+export const COLLATERAL_UNIT = "test USDC";
+
+/** Bare collateral number (no symbol) for inputs, whose field already shows the dollar sign. */
+export function collateralAmount(value: string | bigint | null | undefined, exact = false): string | null {
   if (value === null || value === undefined) return null;
-  return scaled(typeof value === "bigint" ? value.toString() : value, 6, 6);
+  const raw = typeof value === "bigint" ? value.toString() : value;
+  return scaled(raw, 6, exact ? 6 : 2);
 }
 
-export function signedMusdc(value: string | null | undefined): string | null {
-  const text = musdc(value);
-  if (!text || text.startsWith("\u2212") || text.startsWith("-")) return text;
-  if (value === "0") return text;
-  return `+${text}`;
+/** Display collateral micro-units as dollars, e.g. "25000000" → "$25.00". The underlying amount is not changed. */
+export function usdMicro(value: string | bigint | null | undefined, exact = false): string | null {
+  const body = collateralAmount(value, exact);
+  if (body === null) return null;
+  return body.startsWith("−") ? `−$${body.slice(1)}` : `$${body}`;
+}
+
+export function signedUsdMicro(value: string | null | undefined, exact = false): string | null {
+  if (value === null || value === undefined || !/^-?\d+$/.test(value)) return null;
+  const amount = BigInt(value);
+  const formatted = usdMicro(amount < 0n ? -amount : amount, exact);
+  if (formatted === null) return null;
+  if (amount < 0n) return `−${formatted}`;
+  if (amount === 0n) return formatted;
+  return `+${formatted}`;
+}
+
+/** Outcome-share quantities use six decimals onchain but are counts, not money. */
+export function shares(value: string | bigint | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  return scaled(typeof value === "bigint" ? value.toString() : value, 6, 2);
 }
 
 export function surplusTone(value: string | null | undefined): "text-surplus" | "text-short" | "" {
@@ -45,3 +66,4 @@ export function percentSeries(prices: readonly number[]): number[] | null {
   if (prices.length === 0 || prices.some((price) => !Number.isFinite(price) || price < 0 || price > 1)) return null;
   return prices.map((price) => Math.round(price * 1_000_000) / 10_000);
 }
+

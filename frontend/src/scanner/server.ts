@@ -1,8 +1,9 @@
 import "server-only";
 
-import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, type ScannerCatalog, type ScannerMarket, type Strategy } from "@paritypilot/domain";
+import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, type HistoricalClosePrices, type ParityReport, type ScannerCatalog, type ScannerMarket, type Strategy } from "@paritypilot/domain";
 import { backendOrigin } from "../backend-origin";
 import type { ScannerSizeView } from "./client";
+import { validParityReport, validRecordedPrices } from "./validate";
 
 function configuredOrigin(): string | null {
   const value = process.env.NEXT_PUBLIC_BACKEND_URL;
@@ -54,6 +55,7 @@ async function read<T>(path: string): Promise<T | null> {
 function serverPerformanceApi(pathname: string): "catalog" | "market" | "sizing" | "other" {
   if (pathname === "/catalog") return "catalog";
   if (/\/size-(?:analysis|view)$/.test(pathname)) return "sizing";
+  if (pathname === "/catalog/parity" || pathname === "/catalog/last-recorded-prices") return "other";
   if (/^\/catalog\/[^/]+$/.test(pathname)) return "market";
   return "other";
 }
@@ -95,4 +97,22 @@ export async function loadInitialSizeView(group: string, search: Record<string, 
       (data.sizing && (data.sizing.groupAddress !== group || data.sizing.strategy !== strategy || data.market.slot !== data.sizing.slot ||
         data.market.observedAtUnix !== data.sizing.observedAtUnix || data.market.quoteValidUntilUnix !== data.sizing.validUntilUnix))) return null;
   return { key: `${group}:${budgetMicro}:${strategy}`, data };
+}
+
+const RECORDED_BATCH = 100;
+
+/** `recorded` is null when the last recorded prices could not be read here; the browser then reads them itself. */
+export type InitialParity = { report: ParityReport; recorded: HistoricalClosePrices[] | null };
+
+/** Monitor's first load: the report and, for closed markets, their last recorded prices, read beside the page instead of after it. */
+export async function loadInitialParity(): Promise<InitialParity | null> {
+  const report = await read<unknown>("/catalog/parity");
+  if (!validParityReport(report)) return null;
+  const closed = report.markets.filter(market => !market.open).map(market => market.groupAddress);
+  if (closed.length === 0) return { report, recorded: [] };
+  if (closed.length > RECORDED_BATCH) return { report, recorded: null };
+  const query = new URLSearchParams();
+  closed.forEach(group => query.append("group", group));
+  const body = await read<{ prices?: unknown }>(`/catalog/last-recorded-prices?${query}`);
+  return { report, recorded: validRecordedPrices(body?.prices, closed) ? body.prices : null };
 }

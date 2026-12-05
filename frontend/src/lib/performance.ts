@@ -31,6 +31,7 @@ export function performanceApi(pathname: string): PerformanceApi {
   if (/\/size-(?:analysis|view)$/.test(pathname)) return "sizing";
   if (/\/history$/.test(pathname)) return "history";
   if (/\/last-recorded-prices$/.test(pathname)) return "past_prices";
+  if (pathname === "/catalog/stats" || pathname === "/catalog/parity") return "other";
   if (/^\/catalog\/[^/]+$/.test(pathname)) return "market";
   return "other";
 }

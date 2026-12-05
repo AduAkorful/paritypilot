@@ -2,13 +2,20 @@
 
 import { useEffect, useRef, useState } from "react";
 
-export type Load<T> = { phase: "idle" } | { phase: "loading" } | { phase: "error"; message: string } | { phase: "ready"; data: T };
+/** `refreshError` is set when a refresh failed but the previous data for the same key is still shown. */
+export type Load<T> = { phase: "idle" } | { phase: "loading" } | { phase: "error"; message: string } | { phase: "ready"; data: T; refreshError?: string };
+export type LoadOptions = { keepDataOnError?: boolean };
 export type PollingLoad<T> = { data: T | null; loading: boolean; refreshing: boolean; error: string | null };
 
 export type SeededLoad<T> = { key: string; data: T };
 
-export function useLoad<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>, refresh = 0, initial?: SeededLoad<T>): Load<T> {
+/**
+ * Load data for a stable `key`. Changing the key shows a loading state; bumping `refresh` reloads the same key
+ * while the previous data stays on screen (stale-while-revalidate).
+ */
+export function useLoad<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>, refresh = 0, initial?: SeededLoad<T>, options?: LoadOptions): Load<T> {
   const loadRef = useRef(load);
+  const keepRef = useRef(options?.keepDataOnError === true);
   const initialForKey = key !== null && initial?.key === key ? initial.data : undefined;
   const seededKey = useRef<string | null>(null);
   const [state, setState] = useState<Load<T>>(key === null ? { phase: "idle" } : initialForKey !== undefined ? { phase: "ready", data: initialForKey } : { phase: "loading" });
@@ -21,6 +28,7 @@ export function useLoad<T>(key: string | null, load: (signal: AbortSignal) => Pr
 
   useEffect(() => {
     loadRef.current = load;
+    keepRef.current = options?.keepDataOnError === true;
   });
 
   useEffect(() => {
@@ -35,7 +43,8 @@ export function useLoad<T>(key: string | null, load: (signal: AbortSignal) => Pr
       (data) => { if (current) setState({ phase: "ready", data }); },
       (error: unknown) => {
         if (!current || ctrl.signal.aborted) return;
-        setState({ phase: "error", message: error instanceof Error && error.message ? error.message : "The request failed." });
+        const message = error instanceof Error && error.message ? error.message : "The request failed.";
+        setState(previous => keepRef.current && previous.phase === "ready" ? { phase: "ready", data: previous.data, refreshError: message } : { phase: "error", message });
       },
     );
     return () => { current = false; ctrl.abort(); };
