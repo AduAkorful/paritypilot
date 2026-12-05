@@ -25,6 +25,7 @@ model CatalogGroup {
   latest              String?
   quote               String?
   updatedAtUnix       Int
+  resolvedSeenUnix    Int?
 }
 
 model ApprovalEvent {
@@ -168,6 +169,10 @@ model TrackedBasketPlan {
   yesRiskReviewVersion Int?
   browserScope String?
   legs String
+  // Set when the position backs one outcome instead of holding the basket: the outcome's leg index.
+  targetLeg Int?
+  // The lowest win payout the holder was shown when they chose the route.
+  minWinPayoutMicro String?
   createdAt DateTime @default(now())
   attempts TrackedExecutionAttempt[]
   @@unique([wallet, requestId])
