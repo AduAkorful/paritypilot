@@ -20,13 +20,13 @@ export class TrackedMarketAlerts {
         const end=record.observation.endUnix, cutoff=decision.lane==="short_expiry_demo"?end:end-REGULAR_CUTOFF_SECONDS;
         if(decision.integrityOk && !decision.reasons.includes("stale_snapshot") && !record.observation.resolved && !record.observation.legs.some(l=>l.resolved) && nowUnix>=cutoff-3600 && nowUnix<cutoff && nowUnix>=record.observation.startUnix){
           const key=`cutoff:${plan.groupAddress}:${cutoff}`;
-          created+=await this.insertOptional(plan.browserScope ? `browser:${plan.browserScope}` : plan.wallet,"cutoffAlerts",key,"market_cutoff","Market cutoff approaching","A group in your tracked baskets reaches its trading cutoff within one hour. Review the current market status.",`/progress?id=${plan.id}&group=${plan.groupAddress}`);
+          created+=await this.insertOptional(plan.browserScope ? `browser:${plan.browserScope}` : plan.wallet,"cutoffAlerts",key,"market_cutoff","Market cutoff approaching","A group in your tracked baskets reaches its trading cutoff within one hour. Review the current market status.",`/basket/${plan.id}`);
         }
         const reasons=decision.reasons.filter(r=>QUALITY_REASONS.has(r) && (!decision.reasons.includes("stale_snapshot") || r==="account_missing")).sort();
         if(reasons.length){
           const digest=createHash("sha256").update(JSON.stringify([decision.fingerprint,reasons])).digest("hex");
           const key=`quality:${plan.groupAddress}:${Math.floor(nowUnix/86400)}:${digest}`;
-          created+=await this.insertOptional(plan.browserScope ? `browser:${plan.browserScope}` : plan.wallet,"qualityAlerts",key,"market_quality","Tracked market needs review",`A tracked group has an integrity warning: ${reasons.join(", ").replaceAll("_"," ")}. Review current details.`,`/progress?id=${plan.id}&group=${plan.groupAddress}`);
+          created+=await this.insertOptional(plan.browserScope ? `browser:${plan.browserScope}` : plan.wallet,"qualityAlerts",key,"market_quality","Tracked market needs review",`A tracked group has an integrity warning: ${reasons.join(", ").replaceAll("_"," ")}. Review current details.`,`/basket/${plan.id}`);
         }
       }
       if(plans.length<500)break;cursor=plans.at(-1)!.id;
@@ -67,13 +67,13 @@ export class TrackedMarketAlerts {
         continue;
       }
       const quote = match.quote!;
-      const href = `/size/${record.groupAddress}?budget=${budget}&strategy=${match.side}`;
+      const href = `/market/${record.groupAddress}?budget=${budget}&strategy=${match.side}`;
       const result=await this.db.$transaction(async tx=>{
         await tx.$executeRaw`INSERT INTO "OpportunityAlertState" ("wallet","groupAddress","budgetMicro","armed","updatedAt") VALUES (${pref.wallet},${record.groupAddress},${budget.toString()},TRUE,CURRENT_TIMESTAMP) ON CONFLICT ("wallet","groupAddress","budgetMicro") DO NOTHING`;
         const state=await tx.$queryRaw<Array<{armed:boolean}>>`SELECT "armed" FROM "OpportunityAlertState" WHERE "wallet"=${pref.wallet} AND "groupAddress"=${record.groupAddress} AND "budgetMicro"=${budget.toString()} FOR UPDATE`;
         if(!state[0]?.armed) return 0;
         const eventKey=`opportunity:${record.groupAddress}:${budget}:${Math.floor(nowUnix/3600)}`;
-        const inserted=await tx.$executeRaw`INSERT INTO "WalletNotification" ("id","wallet","eventKey","kind","severity","title","message","href","createdAt") VALUES (${randomUUID()},${pref.wallet},${eventKey},'opportunity_quote','info','A basket meets your saved threshold',${`A fresh three-market quote at ${Number(budget)/1_000_000} mUSDC meets your protected-surplus setting.`},${href},CURRENT_TIMESTAMP) ON CONFLICT ("wallet","eventKey") DO NOTHING`;
+        const inserted=await tx.$executeRaw`INSERT INTO "WalletNotification" ("id","wallet","eventKey","kind","severity","title","message","href","createdAt") VALUES (${randomUUID()},${pref.wallet},${eventKey},'opportunity_quote','info','A basket meets your saved threshold',${`A fresh quote for a $${Number(budget)/1_000_000} basket meets your minimum profit setting.`},${href},CURRENT_TIMESTAMP) ON CONFLICT ("wallet","eventKey") DO NOTHING`;
         if(inserted>0){
           const subscriptions=await tx.walletPushSubscription.findMany({where:{wallet:pref.wallet},select:{id:true}});
           const expiresAt=new Date((quote.quotedAtUnix+5)*1000);

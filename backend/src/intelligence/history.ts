@@ -29,14 +29,18 @@ export class MarketIntelligence {
       const q = record.quote?.quotedAtUnix === observedAtUnix && record.quote.observationSlot === g.slot ? record.quote : null;
       const pricedRow = byGroup.get(g.groupAddress);
       const coherent = pricedRow && pricedRow.group.slot === g.slot && pricedRow.group.observedAtUnix === observedAtUnix ? pricedRow : null;
-      const yesQuotes = coherent
-        ? analyzeMarketSizes(coherent.markets, [...PRESET_BUDGETS_MICRO], DEFAULT_SLIPPAGE_BPS, "yes", observedAtUnix, observedAtUnix)
+      // Sizing every preset on both sides is the expensive part of a record. It is kept once a minute, and the
+      // loop yields first so price updates and page requests are served between markets.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const sized = coherent && bucketUnix % 60 === 0 ? coherent : null;
+      const yesQuotes = sized
+        ? analyzeMarketSizes(sized.markets, [...PRESET_BUDGETS_MICRO], DEFAULT_SLIPPAGE_BPS, "yes", observedAtUnix, observedAtUnix)
           .map(scenario => ({ budgetMicro: scenario.budgetMicro, spendMicro: scenario.inputMicro ?? null, protectedSurplusMicro: scenario.protectedSurplusMicro ?? null,
             optimisticSurplusMicro: scenario.optimisticSurplusMicro ?? null,
             eligible: scenario.status === "estimate" && BigInt(scenario.protectedSurplusMicro ?? "0") > 0n, reason: scenario.reason ?? null }))
         : undefined;
-      const presetQuotes = coherent
-        ? PRESET_BUDGETS_MICRO.flatMap(budget => budget === DEFAULT_BUDGET_MICRO ? [] : [quoteGroupMarkets(coherent.markets, observedAtUnix, budget)])
+      const presetQuotes = sized
+        ? PRESET_BUDGETS_MICRO.flatMap(budget => budget === DEFAULT_BUDGET_MICRO ? [] : [quoteGroupMarkets(sized.markets, observedAtUnix, budget)])
           .map(({ budgetMicro, spendMicro, protectedSurplusMicro, optimisticSurplusMicro, eligible, reason }) => ({ budgetMicro, spendMicro: spendMicro ?? null, protectedSurplusMicro, optimisticSurplusMicro, eligible, reason }))
         : undefined;
       const point: MarketHistoryPoint = { groupAddress:g.groupAddress,outcomeLabels:g.legs.map(l=>l.label),legAddresses:g.legs.map(l=>l.address),observedAtUnix,slot:g.slot,fingerprint:record.latest?.fingerprint ?? "unobserved",source:record.source,approvalStatus:record.approvalStatus,reviewed:review, reasons:record.latest?.reasons??["unobserved"],yesPrices:q?.yesPrices??null,presetQuotes,yesQuotes,quote:q?{budgetMicro:q.budgetMicro,spendMicro:q.spendMicro??null,protectedSurplusMicro:q.protectedSurplusMicro,optimisticSurplusMicro:q.optimisticSurplusMicro,eligible:q.eligible,reason:q.reason}:null };

@@ -94,7 +94,7 @@ test("opportunity alerts price and link the exact custom budget", { skip: !url }
       groupAddress, status: "approved", actor: "fixture", nowUnix: now,
       rulesNote: "Fixture rules", riskNote: "Test only", reviewEvidence: {
         authority: group.authority, deadlineUnix: group.endUnix, outcomes: group.legs.map(leg => ({ legAddress: leg.address, definition: leg.label })),
-        normalResolution: "One fixture wins", settlementEvidence: "Fixture", cancellationRules: "Fixture cancellation", rulesSource: "https://example.com/fixture",
+        normalResolution: "One fixture wins", settlementEvidence: "Fixture", cancellationRules: "Fixture cancellation",
       },
     });
     await new AlertPreferences(db).write(wallet, true, true, budget.toString(), "50000");
@@ -107,9 +107,9 @@ test("opportunity alerts price and link the exact custom budget", { skip: !url }
     });
     await runner.run(now);
     assert.ok(seen.length > 0 && seen.every(amount => amount === budget));
-    assert.equal((await db.walletNotification.findFirst({ where: { wallet } }))?.href, `/size/${groupAddress}?budget=${budget}&strategy=no`);
+    assert.equal((await db.walletNotification.findFirst({ where: { wallet } }))?.href, `/market/${groupAddress}?budget=${budget}&strategy=no`);
   } finally {
-    await db.walletNotification.deleteMany({ where: { href: { startsWith: `/size/${groupAddress}?` } } });
+    await db.walletNotification.deleteMany({ where: { href: { startsWith: `/market/${groupAddress}?` } } });
     await db.opportunityAlertState.deleteMany({ where: { groupAddress } });
     await db.walletAlertPreference.deleteMany({ where: { wallet } });
     await db.$disconnect();

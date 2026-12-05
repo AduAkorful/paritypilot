@@ -30,14 +30,7 @@ export class IntelligenceAnalytics {
     const evidence=new Map(verified.map(r=>[receiptKey(r.wallet,r.market,r.signature),r]));
     const hashes=new Map(receipts.slice(0,5000).map(r=>[receiptKey(r.wallet,r.market,r.signature),r.payloadHash]));
     const signatureCounts=new Map<string,number>();for(const r of verified)signatureCounts.set(r.signature,(signatureCounts.get(r.signature)??0)+1);
-    const completedBaskets=completed.slice(0,5000).filter(plan=>{
-      const legs=JSON.parse(plan.legs) as Array<{market:string;mint:string}>;
-      const buys = plan.attempts.filter(attempt => attempt.kind === "buy" && attempt.state === "reconciled");
-      return legs.length===3 && new Set(legs.map(l=>l.market)).size===3 && buys.length===3 && commitmentFitsBudget(plan.budgetMicro,buys.slice(0,2).map(a=>a.inputMicro),buys[2]!.inputMicro) && new Set(buys.map(a=>a.leg)).size===3 && buys.every(a=>{
-        const k=receiptKey(a.wallet,a.market,a.signature),r=evidence.get(k);
-        return a.wallet===plan.wallet && signatureCounts.get(a.signature)===1 && a.state==="reconciled" && legs[a.leg]?.market===a.market && legs[a.leg]?.mint===a.mint && r && hashes.get(k)===a.receiptHash && receiptMatchesManualPurchase(r,a);
-      });
-    });
+    const completedBaskets=completed.slice(0,5000).filter(verifiedCompletion(evidence,hashes,signatureCounts));
     const attempts = completed.slice(0, 5000).flatMap(plan => plan.attempts).filter(attempt => {
       const key = receiptKey(attempt.wallet, attempt.market, attempt.signature);
       return attempt.state === "reconciled" && signatureCounts.get(attempt.signature) === 1 && hashes.get(key) === attempt.receiptHash;
@@ -80,6 +73,24 @@ export class IntelligenceAnalytics {
     await this.db.$transaction([this.db.activityClassification.upsert({where:{wallet:data.wallet},create:data,update:data}),this.db.activityClassificationEvent.create({data:{id:randomUUID(),...data}})]);
     return {wallet,category:data.category,classificationBasis:"operator_declaration",audited:true};
   }
+}
+
+type CompletionPlan = { wallet: string; budgetMicro: string; legs: string;
+  attempts: Array<{ wallet: string; market: string; mint: string; signature: string; leg: number; kind: string; state: string; inputMicro: string; minimumMicro: string; receiptHash: string | null }> };
+
+/**
+ * A basket counts as complete only when three distinct planned legs each have one reconciled buy whose stored
+ * receipt matches by checksum, identity, amount and floor. A journal state alone never counts.
+ */
+export function verifiedCompletion(evidence: ReadonlyMap<string, WalletReceipt>, hashes: ReadonlyMap<string, string>, signatureCounts: ReadonlyMap<string, number>) {
+  return <T extends CompletionPlan>(plan: T): boolean => {
+    const legs=JSON.parse(plan.legs) as Array<{market:string;mint:string}>;
+    const buys = plan.attempts.filter(attempt => attempt.kind === "buy" && attempt.state === "reconciled");
+    return legs.length===3 && new Set(legs.map(l=>l.market)).size===3 && buys.length===3 && commitmentFitsBudget(plan.budgetMicro,buys.slice(0,2).map(a=>a.inputMicro),buys[2]!.inputMicro) && new Set(buys.map(a=>a.leg)).size===3 && buys.every(a=>{
+      const k=receiptKey(a.wallet,a.market,a.signature),r=evidence.get(k);
+      return a.wallet===plan.wallet && signatureCounts.get(a.signature)===1 && a.state==="reconciled" && legs[a.leg]?.market===a.market && legs[a.leg]?.mint===a.mint && !!r && hashes.get(k)===a.receiptHash && receiptMatchesManualPurchase(r,a);
+    });
+  };
 }
 
 function summarizeOpportunityCoverage(points: MarketHistoryPoint[], truncated: boolean): AnalyticsReport["opportunityCoverage"] {

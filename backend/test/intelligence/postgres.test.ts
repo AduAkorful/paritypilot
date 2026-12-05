@@ -15,6 +15,7 @@ import { createCatalogHandler } from "../../src/server.js";
 import { OperatorAuth, PrismaChallengeStore, bodyDigest, challengeMessage } from "../../src/operator-auth/auth.js";
 import { MarketIntelligence } from "../../src/intelligence/history.js";
 import { IntelligenceAnalytics } from "../../src/intelligence/analytics.js";
+import { PublicMetrics } from "../../src/intelligence/public.js";
 const { BN } = createRequire(import.meta.url)("@anchor-lang/core") as typeof import("@anchor-lang/core");
 const url=process.env.PARITY_TEST_DATABASE_URL;
 const network={cluster:"devnet",rpcUrl:"http://127.0.0.1:8899",programId:PREDICT_PROGRAM_ID,collateralMint:DEVNET_MUSDC_MINT};
@@ -25,7 +26,7 @@ async function fixture(){
  const quote:GroupQuote={liquidityVerified:true,budgetMicro:"10000000",quotedAtUnix:now,eligible:false,reason:null,protectedSurplusMicro:"2",optimisticSurplusMicro:"5",yesPrices:[0.4,0.4,0.4],yesPriceSum:1.2,drift:0.2,solFeeLamports:"0",solFeeNote:"not measured",simulated:false};
  async function refresh(){group.observedAtUnix=now;group.slot=String(now);quote.quotedAtUnix=now;await catalog.applyRead([group],now,false);await catalog.attachQuotes([{groupAddress:address,quote}]);}
  await refresh();const history=new MarketIntelligence(db,catalog,network,()=>now),analytics=new IntelligenceAnalytics(db,catalog,network,history,()=>now);
- async function approve(){await catalog.decide({groupAddress:address,status:"approved",actor:"fixture",nowUnix:now,rulesNote:"Test fixture only",riskNote:"Test fixture only",reviewEvidence:{authority:group.authority,deadlineUnix:group.endUnix,outcomes:group.legs.map(l=>({legAddress:l.address,definition:l.label})),normalResolution:"Exactly one fixture wins",settlementEvidence:"Isolated fixture",cancellationRules:"Cancel fixture",rulesSource:"https://example.com/synthetic-fixture-only"}});}
+ async function approve(){await catalog.decide({groupAddress:address,status:"approved",actor:"fixture",nowUnix:now,rulesNote:"Test fixture only",riskNote:"Test fixture only",reviewEvidence:{authority:group.authority,deadlineUnix:group.endUnix,outcomes:group.legs.map(l=>({legAddress:l.address,definition:l.label})),normalResolution:"Exactly one fixture wins",settlementEvidence:"Isolated fixture",cancellationRules:"Cancel fixture"}});}
  async function cleanup(){await db.marketObservation.deleteMany({where:{groupAddress:address}});await db.approvalEvent.deleteMany({where:{groupAddress:address}});await db.catalogGroup.deleteMany({where:{groupAddress:address}});await db.$disconnect();}
  return{db,catalog,address,group,quote,history,analytics,refresh,approve,cleanup,advance:()=>{now+=15;},now:()=>now};
 }
@@ -145,4 +146,54 @@ test("collector archives paired estimates and reports pre-review samples separat
     assert.equal(report.opportunityCoverage.rows.find(r => r.cohort === "candidate" && r.strategy === "yes" && r.budgetMicro === "5000000")?.quotedSamples, 1);
     assert.equal(report.opportunityCoverage.rows.find(r => r.cohort === "reviewed" && r.strategy === "yes" && r.budgetMicro === "5000000")?.quotedSamples, 1);
   } finally { await f.cleanup(); }
+});
+
+test("public stats count only receipt-verified baskets and drop declared test wallets",{skip:!url},async()=>{
+ const f=await fixture(),wallet=key(),basketId=randomUUID();
+ const r:WalletReceipt={cluster:"devnet",programId:PREDICT_PROGRAM_ID,collateralMint:DEVNET_MUSDC_MINT,wallet,market:f.group.legs[0]!.address,signature:`public-${randomUUID()}`,slot:"20",transactionIndex:0,finality:"finalized",outcome:"success",walletFeeLamports:"5000",balances:[{account:"cash",mint:DEVNET_MUSDC_MINT,decimals:6,preMicro:"10",postMicro:"5"},{account:"n",mint:"n",decimals:6,preMicro:"0",postMicro:"8"}],trade:{kind:"buy",mint:"n",quantityMicro:"8",collateralMicro:"5"}};
+ const rs=[r,{...r,market:f.group.legs[1]!.address,signature:`public-${randomUUID()}`},{...r,market:f.group.legs[2]!.address,signature:`public-${randomUUID()}`}];
+ try{
+  const before=await new PublicMetrics(f.db,f.catalog,network,f.history,f.now).stats();
+  await new PortfolioLedger(f.db,DEVNET_MUSDC_MINT).ingestVerified({...r,protocolFeeMicro:"2"});
+  for(const extra of rs.slice(1))await new PortfolioLedger(f.db,DEVNET_MUSDC_MINT).ingestVerified(extra);
+  await f.db.trackedBasketPlan.create({data:{id:basketId,wallet,requestId:randomUUID(),groupAddress:f.address,fingerprint:"fixture",budgetMicro:"15",legs:JSON.stringify(rs.map(x=>({market:x.market,mint:x.trade!.mint})))}});
+  for(const [leg,receipt]of rs.entries())await f.db.trackedExecutionAttempt.create({data:{id:randomUUID(),basketId,wallet,leg,market:receipt.market,mint:receipt.trade!.mint,signature:receipt.signature,messageHash:"fixture",quoteId:"fixture",inputMicro:"5",minimumMicro:"8",state:"reconciled",receiptHash:createHash("sha256").update(JSON.stringify(receipt)).digest("hex")}});
+  const cached=new PublicMetrics(f.db,f.catalog,network,f.history,f.now);
+  const after=await cached.stats();
+  assert.equal(after.completedBaskets-before.completedBaskets,1);
+  assert.equal(after.swapTransactions-before.swapTransactions,3);
+  assert.equal(BigInt(after.tradedMicro)-BigInt(before.tradedMicro),15n);
+  assert.equal(after.walletAddresses-before.walletAddresses,1);
+  assert.equal(after.basis,"finalized_receipts");
+  assert.deepEqual(after.latestBaskets[0],{groupAddress:f.address,name:f.group.name,strategy:"no",signatures:rs.map(x=>x.signature)});
+  // A journal state alone never counts: a mismatched receipt hash removes the basket.
+  await f.db.trackedExecutionAttempt.updateMany({where:{basketId,leg:2},data:{receiptHash:"0".repeat(64)}});
+  assert.equal((await new PublicMetrics(f.db,f.catalog,network,f.history,f.now).stats()).completedBaskets,before.completedBaskets);
+  assert.equal((await cached.stats()).completedBaskets,after.completedBaskets,"results are shared for a minute");
+  await f.analytics.classify(key(),{wallet,category:"operator_test",reason:"Synthetic test wallet"});
+  const excluded=await new PublicMetrics(f.db,f.catalog,network,f.history,f.now).stats();
+  assert.equal(excluded.swapTransactions,before.swapTransactions);
+  assert.equal(excluded.excludedTestWallets-before.excludedTestWallets,1);
+ }finally{
+  await f.db.trackedExecutionAttempt.deleteMany({where:{basketId}});await f.db.trackedBasketPlan.deleteMany({where:{id:basketId}});
+  await f.db.activityClassificationEvent.deleteMany({where:{wallet}});await f.db.activityClassification.deleteMany({where:{wallet}});
+  await f.db.walletReceipt.deleteMany({where:{wallet}});await f.cleanup();
+ }
+});
+test("parity monitor lists reviewed markets only, with live gap and window figures",{skip:!url},async()=>{
+ const f=await fixture();try{
+  await f.history.capture(f.now());
+  assert.equal((await new PublicMetrics(f.db,f.catalog,network,f.history,f.now).parity()).markets.some(m=>m.groupAddress===f.address),false,"candidates stay private");
+  await f.approve();f.advance();await f.refresh();await f.history.capture(f.now());
+  const report=await new PublicMetrics(f.db,f.catalog,network,f.history,f.now).parity();
+  const market=report.markets.find(m=>m.groupAddress===f.address)!;
+  assert.ok(market);assert.equal(market.open,true);assert.equal(market.current?.driftPpm,200000);
+  assert.equal(market.windows["24h"].pricedSamples,2);assert.equal(market.windows["24h"].meanAbsoluteDriftPpm,200000);assert.equal(market.windows["24h"].overroundShare,1);
+  assert.equal(market.spark.length,96);assert.equal(market.spark.at(-1)?.driftPpm,200000);
+  assert.equal(report.budgetMicro,"10000000");
+  // Without a fresh observation there is no live figure, only history.
+  for(let i=0;i<5;i++)f.advance();
+  const later=(await new PublicMetrics(f.db,f.catalog,network,f.history,f.now).parity()).markets.find(m=>m.groupAddress===f.address)!;
+  assert.equal(later.current,null);assert.equal(later.windows["24h"].pricedSamples,2);
+ }finally{await f.cleanup();}
 });
