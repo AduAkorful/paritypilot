@@ -13,6 +13,7 @@
     "check:web3": "node scripts/check-single-web3.mjs",
     "proof": "tsx scripts/protocol-proof.ts",
     "operator": "tsx scripts/operator.ts",
+    "measure:basket": "node --env-file=.env.catalog --import tsx scripts/measure-basket-compute.ts",
     "catalog:backend": "node --env-file=.env.catalog --import tsx backend/src/index.ts",
     "catalog:frontend": "NEXT_PUBLIC_BACKEND_URL=http://localhost:4191 pnpm --filter frontend exec next dev --webpack -p 3191",
     "receipt": "node --env-file=.env.catalog --import tsx scripts/reconcile-wallet.ts",
