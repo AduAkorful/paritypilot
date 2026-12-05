@@ -39,3 +39,4 @@ export { ClaimBlocked, prepareClaim, readClaimTerms } from "./claim.js";
 export type { ClaimContext, ClaimPreview } from "./claim.js";
 export { verifyWalletMessageSignature } from "./attempt.js";
 export { readFinalizedAbsence, verifyAbsentClaim, type FinalizedBlock } from "./transaction-absence.js";
+export { quoteBasketSale, type SaleLegQuote } from "./sale-quote.js";
