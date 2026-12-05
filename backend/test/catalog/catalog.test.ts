@@ -36,7 +36,7 @@ function observation(): ObservedGroup {
 }
 
 function review(group = observation()) {
-  return { authority: group.authority, deadlineUnix: group.endUnix, outcomes: group.legs.map(l => ({ legAddress: l.address, definition: l.label })), normalResolution: "Exactly one specified outcome wins", settlementEvidence: "Published event results", cancellationRules: "Authority cancels if event abandoned", rulesSource: "https://example.com/test-fixture-rules" };
+  return { authority: group.authority, deadlineUnix: group.endUnix, outcomes: group.legs.map(l => ({ legAddress: l.address, definition: l.label })), normalResolution: "Exactly one specified outcome wins", settlementEvidence: "Published event results", cancellationRules: "Authority cancels if event abandoned" };
 }
 function service() {
   return new CatalogService(new MemoryCatalogStore(), { programId: "program", collateralMint: "mint" }, "memory");
@@ -176,7 +176,7 @@ test("a vanished group is recorded missing and stays non-executable", async () =
   assert.equal(record?.latest?.executable, false);
 });
 
-test("candidate, suspended, stale and cutoff groups never enter protected ranking", async () => {
+test("candidate, suspended and cutoff groups never enter protected ranking", async () => {
   const catalog = service();
   await catalog.applyRead([observation()], now, false, [reviewQuoteFixture(observation())]);
   await catalog.attachQuotes([{ groupAddress: "Group111", quote: { budgetMicro: "10000000", quotedAtUnix: now, eligible: true, liquidityVerified: true, reason: null, protectedSurplusMicro: "100", optimisticSurplusMicro: "500", yesPrices: [0.4, 0.4, 0.4], yesPriceSum: 1.2, drift: 0.2, solFeeLamports: "0", solFeeNote: "not measured", simulated: false } }]);
@@ -185,8 +185,11 @@ test("candidate, suspended, stale and cutoff groups never enter protected rankin
   await catalog.decide({ groupAddress: "Group111", status: "approved", reviewEvidence: review(), rulesNote: "Reviewed", riskNote: "Fixture only", actor: operator, nowUnix: now });
   data = (await call(catalog, "GET", "/catalog", {}, false)).body as typeof data;
   assert.equal(data.protectedRanking.length, 1);
-  data = (await call(catalog, "GET", "/catalog", {}, false, now + 6)).body as typeof data;
-  assert.equal(data.protectedRanking.length, 0);
+  // An older quote keeps its place and is labelled by age; it is no longer dropped from the board.
+  data = (await call(catalog, "GET", "/catalog", {}, false, now + 16)).body as typeof data;
+  assert.equal(data.protectedRanking.length, 1);
+  assert.equal((data.groups[0] as { quoteFresh: boolean; quoteState: string }).quoteFresh, false);
+  assert.equal((data.groups[0] as { quoteState: string }).quoteState, "stale");
   await catalog.decide({ groupAddress: "Group111", status: "suspended", rulesNote: "", riskNote: "Fixture only", actor: operator, nowUnix: now });
   data = (await call(catalog, "GET", "/catalog", {}, false)).body as typeof data;
   assert.equal(data.protectedRanking.length, 0);
@@ -216,8 +219,9 @@ test("approval requires structured rules evidence matching chain identity", asyn
   const decision = { groupAddress: "Group111", status: "approved" as const, rulesNote: "Reviewed", riskNote: "Fixture only", actor: operator, nowUnix: now };
   await assert.rejects(catalog.decide(decision));
   await assert.rejects(catalog.decide({ ...decision, reviewEvidence: { ...review(), authority: "other" } }));
-  await catalog.decide({ ...decision, reviewEvidence: review() });
-  assert.equal((await catalog.approvals("Group111")).at(-1)?.reviewEvidence?.rulesSource, "https://example.com/test-fixture-rules");
+  // An extra external link in submitted evidence is not stored or published.
+  await catalog.decide({ ...decision, reviewEvidence: { ...review(), rulesSource: "https://example.com/rules" } as ReturnType<typeof review> });
+  assert.equal(Object.hasOwn((await catalog.approvals("Group111")).at(-1)?.reviewEvidence ?? {}, "rulesSource"), false, "review evidence stores no external rules link");
   await catalog.applyRead([observation()], now, false, [reviewQuoteFixture(observation())]);
   assert.equal((await catalog.get("Group111"))?.approvalStatus, "approved");
 });
@@ -231,3 +235,4 @@ test("changing source classification invalidates review and returns the group to
   const data = (await call(catalog, "GET", "/catalog", {}, false)).body as { groups: unknown[] };
   assert.equal(data.groups.length, 0);
 });
+

@@ -1,5 +1,6 @@
+import { reviewedBy } from "./auto-approval.js";
 import type { ApprovalStatus, SourceClassification, GroupQuote, ScannerCatalog, ScannerMarket, ScannerRow, ScannerSizing, Strategy } from "@paritypilot/domain";
-import { DEFAULT_BUDGET_MICRO, QUOTE_MAX_AGE_SECONDS, REGULAR_CUTOFF_SECONDS, SCANNER_MAX_AGE_SECONDS, UNRESOLVED_WINNING_LEG, rankFreshQuotes } from "@paritypilot/domain";
+import { DEFAULT_BUDGET_MICRO, REGULAR_CUTOFF_SECONDS, SCANNER_MAX_AGE_SECONDS, UNRESOLVED_WINNING_LEG, rankFreshQuotes } from "@paritypilot/domain";
 import { CatalogRequestError, type CatalogService } from "./service.js";
 import type { CatalogRecord } from "./store.js";
 import type { SizeSnapshot } from "./size-analysis.js";
@@ -41,12 +42,15 @@ export async function routeCatalog(input: {
     const reviewed = await Promise.all(candidates.map(async record => ({ record, audit: await input.service.approvals(record.groupAddress) })));
     const records = reviewed.flatMap(({ record, audit }) => {
       const approval = [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence);
-      return approval ? [{ record, review: approval.reviewEvidence }] : [];
+      return approval ? [{ record, review: approval.reviewEvidence, by: reviewedBy(approval) }] : [];
     });
     const budget = input.budgetMicro ?? DEFAULT_BUDGET_MICRO;
-    const rankedRows = records.map(({ record, review }) => {
-      const integrityOk = record.approvalStatus === "approved" &&
-        (input.service.currentDecision(record, input.nowUnix)?.integrityOk ?? false) &&
+    const creators = await input.service.creators(input.nowUnix);
+    const rankedRows = records.map(({ record, review, by }) => {
+      // A snapshot that is only old still ranks with its last quote; the row itself reports the age and blocks buying.
+      const decision = input.service.currentDecision(record, input.nowUnix);
+      const integrityOk = record.approvalStatus === "approved" && decision !== null &&
+        (decision.integrityOk || decision.reasons.every(reason => reason === "stale_snapshot" || reason === "quote_unvalidated")) &&
         (record.observation?.startUnix ?? Infinity) <= input.nowUnix;
       const estimate = storedQuote(record)?.budgetMicro === budget.toString() ? storedQuote(record) : integrityOk
         ? input.quoteAtBudget?.(record, budget, input.nowUnix) ?? null : null;
@@ -56,11 +60,11 @@ export async function routeCatalog(input: {
         ? input.quoteAtBudget?.(record, budget, input.nowUnix, "yes") ?? null : null;
       const quote = input.strategy === "yes" ? yes :
         yes?.eligible && (!no?.eligible || BigInt(yes.protectedSurplusMicro ?? "0") > BigInt(no.protectedSurplusMicro ?? "0")) ? yes : no;
-      return { record, quote, integrityOk };
+      return { record, quote, integrityOk, by };
     });
-    const rows = rankedRows.map(row => present(row.record, input.nowUnix, input.service, row.quote));
+    const rows = rankedRows.map(row => ({ ...present(row.record, input.nowUnix, input.service, row.quote), reviewedBy: row.by, creator: creators.get(row.record.authority) }));
     const byAddress = new Map(rows.map(row => [row.groupAddress, row]));
-    const protectedRanking = rankFreshQuotes(rankedRows, input.nowUnix).map(row => byAddress.get(row.record.groupAddress)!);
+    const protectedRanking = rankFreshQuotes(rankedRows, input.nowUnix, Number.MAX_SAFE_INTEGER).map(row => byAddress.get(row.record.groupAddress)!);
     const last = input.service.health.lastSuccessUnix;
     const age = last === null ? null : input.nowUnix - last;
     const body: ScannerCatalog = {
@@ -82,11 +86,12 @@ export async function routeCatalog(input: {
     const record = await input.service.get(address);
     if (!record || !isPublicRecord(record)) return { status: 404, body: { error: "Group is not in the reviewed catalog." } };
     const audit = await input.service.approvals(address);
-    const review = [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence)?.reviewEvidence;
+    const approval = [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence);
+    const review = approval?.reviewEvidence;
     if (!review) return { status: 404, body: { error: "Group review is incomplete." } };
     const snapshot = input.marketSnapshot(address);
     const quote = input.quoteAtBudget?.(record, input.sizeView.budgetMicro, input.nowUnix, input.sizeView.strategy === "yes" ? "yes" : "no") ?? null;
-    const market: ScannerMarket = { ...present(record, input.nowUnix, input.service, quote), review, decisionVersion: record.decisionVersion };
+    const market: ScannerMarket = { ...present(record, input.nowUnix, input.service, quote), review, reviewedBy: reviewedBy(approval!), creator: (await input.service.creators(input.nowUnix)).get(record.authority), decisionVersion: record.decisionVersion };
     if (!snapshot || !record.observation || snapshot.group.groupAddress !== address || snapshot.group.slot !== record.observation.slot ||
         snapshot.group.observedAtUnix !== record.observation.observedAtUnix) {
       return { status: 200, body: { market, sizing: null, sizingError: "Market observation is refreshing. A current size is not available yet." } };
@@ -182,7 +187,8 @@ export async function routeCatalog(input: {
     const record = await input.service.get(address);
     if (!record || !isPublicRecord(record)) return { status: 404, body: { ok: false, error: "Group is not in the catalog." } };
     const audit = await input.service.approvals(address);
-    const review = [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence)?.reviewEvidence;
+    const approval = [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint && event.reviewEvidence);
+    const review = approval?.reviewEvidence;
     if (!review) return { status: 404, body: { ok: false, error: "Group review is incomplete." } };
     const budget = input.budgetMicro ?? DEFAULT_BUDGET_MICRO;
     const strategy = input.strategy === "yes" ? "yes" : "no";
@@ -190,7 +196,7 @@ export async function routeCatalog(input: {
     const previousMatches = previous?.budgetMicro === budget.toString() &&
       (strategy === "yes" ? previous.strategy === "yes" : previous.strategy === undefined || previous.strategy === "no");
     const quote = previousMatches ? previous : input.quoteAtBudget?.(record, budget, input.nowUnix, strategy) ?? null;
-    const body: ScannerMarket = { ...present(record, input.nowUnix, input.service, quote), review, decisionVersion: record.decisionVersion };
+    const body: ScannerMarket = { ...present(record, input.nowUnix, input.service, quote), review, reviewedBy: reviewedBy(approval!), creator: (await input.service.creators(input.nowUnix)).get(record.authority), decisionVersion: record.decisionVersion };
     return { status: 200, body };
   }
   return { status: 404, body: { ok: false } };
@@ -208,7 +214,7 @@ function storedQuote(record: CatalogRecord): GroupQuote | null {
 function present(record: CatalogRecord, nowUnix: number, service: CatalogService, quote = storedQuote(record)): ScannerRow {
   const decision = service.currentDecision(record, nowUnix);
   const age = quote ? nowUnix - quote.quotedAtUnix : -1;
-  const quoteFresh = quote !== null && age >= 0 && age <= QUOTE_MAX_AGE_SECONDS;
+  const quoteFresh = quote !== null && age >= 0 && age <= SCANNER_MAX_AGE_SECONDS;
   const observation = record.observation;
   const cutoffUnix = decision?.lane === "short_expiry_demo" ? record.endUnix : record.endUnix - REGULAR_CUTOFF_SECONDS;
   const lifecycle: ScannerRow["lifecycle"] = !observation || decision?.reasons.some(reason =>
@@ -241,7 +247,7 @@ function present(record: CatalogRecord, nowUnix: number, service: CatalogService
     ...(observation ? { legsWinningSides: observation.legs.map(leg => leg.winningSide ?? null) } : {}),
     winningLeg: lifecycle === "resolved" && (observation?.winningLeg === 0 || observation?.winningLeg === 1 || observation?.winningLeg === 2)
       ? observation.winningLeg : null,
-    figuresAreLive: priceAge >= 0 && priceAge <= QUOTE_MAX_AGE_SECONDS && decision?.integrityOk === true && lifecycle === "active" && yesPrices !== null,
+    figuresAreLive: priceAge >= 0 && priceAge <= SCANNER_MAX_AGE_SECONDS && decision?.integrityOk === true && lifecycle === "active" && yesPrices !== null,
     simulated: false,
     budgetMicro: quote?.budgetMicro ?? null,
     ...(quote?.strategy ? { strategy: quote.strategy } : {}),
@@ -259,7 +265,7 @@ function present(record: CatalogRecord, nowUnix: number, service: CatalogService
     quoteEligible: quote?.eligible ?? false,
     quoteReason: quote ? quote.reason : "quote_unavailable",
     quotedAtUnix: quote?.quotedAtUnix ?? null,
-    quoteValidUntilUnix: quote ? Math.min(quote.quotedAtUnix + QUOTE_MAX_AGE_SECONDS, cutoffUnix - 1) : null,
+    quoteValidUntilUnix: quote ? Math.min(quote.quotedAtUnix + SCANNER_MAX_AGE_SECONDS, cutoffUnix - 1) : null,
     quoteFresh,
     quoteState: !quote ? "unavailable" : !quoteFresh ? "stale" :
       !decision?.integrityOk || record.approvalStatus !== "approved" || lifecycle !== "active" ? "blocked" :

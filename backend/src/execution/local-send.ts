@@ -19,11 +19,15 @@ export class LocalManualSend {
 
   get usesTransactionProof() { return this.hosted !== undefined; }
 
+  /** Per-market size limits, checked before a basket is recorded so an oversized one is refused up front. */
+  async checkEntry(wallet: string, group: string, budgetMicro: bigint) { await this.hosted?.checkEntry(wallet, group, budgetMicro); }
+
   async prepareAtomic(wallet:string,basketId:string,version:number,selling = false){
     if(!this.hosted)throw new CatalogRequestError("Atomic execution requires the hosted Devnet profile.",409);
     const basket=await this.service.get(wallet,basketId);const decisionVersion=await this.hosted.checkAtomic(basket.groupAddress, selling);
     const prepared = selling ? await this.service.prepareExit(wallet, basketId, version) : await this.service.prepareAtomic(wallet, basketId, version);
-    if(prepared.source!=="controlled_demo"||prepared.decisionVersion!==decisionVersion)throw new CatalogRequestError("Atomic execution is available only for the current reviewed controlled market.",409);
+    if(prepared.decisionVersion!==decisionVersion)throw new CatalogRequestError("Market review changed. Prepare again.",409);
+    if(!selling)await this.hosted.checkEntry(wallet,basket.groupAddress,BigInt(basket.budgetMicro),basketId);
     const id = randomUUID();
     const { preview, blockhashContextSlot, lastValidBlockHeight } = prepared;
     await this.service.saveAtomicPreparation({
@@ -99,17 +103,34 @@ export class LocalManualSend {
     return { signature, status: "reconcile_required" as const };
   }
 
-  async prepare(wallet: string, basketId: string, version: number, leg: 0 | 1 | 2) {
-    const basket = this.hosted ? await this.service.get(wallet, basketId) : null;
-    if (basket) await this.hosted!.check("buy", basket.groupAddress);
-    const result = await this.service.prepareLeg(wallet, basketId, version, leg);
-    if (result.source !== "controlled_demo" || BigInt(result.preview.observedQuoteGapPpb) > this.maxGapPpb) {
-      throw new CatalogRequestError("This local trade requires a controlled group and an acceptable simulation gap.", 409);
-    }
+  /**
+   * Preparations live until their quote expires. Buys and recovery sales have separate pools so
+   * entry traffic can never crowd out a holder's exit, and each wallet holds only a few at once.
+   */
+  private reserveSlot(wallet: string, action: "buy" | "reduce") {
+    const now = Date.now();
+    let forAction = 0, forWallet = 0;
     for (const [id, entry] of this.prepared) {
-      if (entry.data.preview.expiresAtMs <= Date.now()) this.prepared.delete(id);
+      if (entry.data.preview.expiresAtMs <= now) { this.prepared.delete(id); continue; }
+      if (entry.action === action) forAction++;
+      if (entry.data.preview.wallet === wallet) forWallet++;
     }
-    if (this.prepared.size >= 32) throw new CatalogRequestError("Too many local preparations. Retry after the current quotes expire.", 429);
+    if (forWallet >= 4) throw new CatalogRequestError("This wallet already has transactions waiting for approval. Approve or let them expire first.", 429);
+    if (forAction >= 32) throw new CatalogRequestError("Too many transactions are being prepared. Retry after the current quotes expire.", 429);
+  }
+
+  async prepare(wallet: string, basketId: string, version: number, leg: 0 | 1 | 2, acceptLockedLoss = false) {
+    const basket = this.hosted ? await this.service.get(wallet, basketId) : null;
+    if (basket) {
+      await this.hosted!.check("buy", basket.groupAddress);
+      await this.hosted!.checkEntry(wallet, basket.groupAddress, BigInt(basket.budgetMicro), basketId);
+    }
+    const result = await this.service.prepareLeg(wallet, basketId, version, leg, acceptLockedLoss);
+    // Without the hosted policy there are no per-market limits, so local sending stays on controlled markets.
+    if ((!this.hosted && result.source !== "controlled_demo") || BigInt(result.preview.observedQuoteGapPpb) > this.maxGapPpb) {
+      throw new CatalogRequestError("This trade needs a market that allows buying and an acceptable simulation gap.", 409);
+    }
+    this.reserveSlot(wallet, "buy");
     const attemptId = randomUUID();
     if (this.hosted) {
       const decisionVersion = await this.hosted.check("buy", result.preview.groupAddress);
@@ -136,10 +157,7 @@ export class LocalManualSend {
         BigInt(proofQuoteGapPpb(preview.quotedOutputMicro, simulated.toString())) > this.maxGapPpb) {
       throw new CatalogRequestError("Recovery terms or simulation changed.", 409);
     }
-    for (const [id, entry] of this.prepared) {
-      if (entry.data.preview.expiresAtMs <= Date.now()) this.prepared.delete(id);
-    }
-    if (this.prepared.size >= 32) throw new CatalogRequestError("Too many active preparations.", 429);
+    this.reserveSlot(wallet, "reduce");
     const attemptId = randomUUID();
     await this.hosted.record({ id: attemptId, action: "reduce", wallet, basketId, groupAddress: basket.groupAddress,
       market: preview.marketAddress, leg, decisionVersion, expiresAtMs: preview.expiresAtMs,

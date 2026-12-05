@@ -4,8 +4,10 @@ import {
   DEFAULT_BUDGET_MICRO,
   QUOTE_MAX_AGE_SECONDS,
   groupFingerprint,
+  summarizeCreators,
   type ApprovalStatus,
   type CatalogDecision,
+  type CreatorRecord,
   type GroupQuote,
   type ObservedGroup,
   type SourceClassification,
@@ -17,6 +19,8 @@ export class CatalogRequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Structured, non-sensitive facts the client needs to offer the next step. */
+    readonly detail?: Record<string, string>,
   ) {
     super(message);
     this.name = "CatalogRequestError";
@@ -31,8 +35,15 @@ export type CatalogHealth = {
   store: "memory" | "postgres";
 };
 
+/** How old the last market snapshot may be before new baskets are refused. */
+export const LATE_SNAPSHOT_SECONDS = 60;
+
+/** Creator records change only when discovery finds a new result, so they are recomputed at most this often. */
+const CREATOR_CACHE_SECONDS = 60;
+
 export class CatalogService {
   readonly health: CatalogHealth;
+  private creatorCache: { atUnix: number; records: Map<string, CreatorRecord> } | null = null;
 
   constructor(
     private readonly store: CatalogStore,
@@ -56,6 +67,31 @@ export class CatalogService {
       chainHalted: this.health.tradingSuspended,
       accountMissing: record.latest?.reasons.includes("account_missing") ?? false,
     });
+  }
+
+  /**
+   * Whether a basket may be opened on this market. A price pass that runs late must not switch
+   * buying off and on, because preparing a buy reads the chain again. A snapshot older than
+   * LATE_SNAPSHOT_SECONDS means the refresh has stopped, and buying stops with it.
+   */
+  tradable(record: CatalogRecord, nowUnix: number): CatalogDecision | null {
+    const decision = this.currentDecision(record, nowUnix);
+    if (!decision || decision.integrityOk) return decision;
+    const age = record.observation ? nowUnix - record.observation.observedAtUnix : -1;
+    return age >= 0 && age <= LATE_SNAPSHOT_SECONDS &&
+      decision.reasons.every(reason => reason === "stale_snapshot" || reason === "quote_unvalidated") ? decision : null;
+  }
+
+  /** Every creator's record, from the latest stored observation of each of their markets. */
+  async creators(nowUnix: number): Promise<Map<string, CreatorRecord>> {
+    if (this.creatorCache && nowUnix - this.creatorCache.atUnix < CREATOR_CACHE_SECONDS && nowUnix >= this.creatorCache.atUnix) return this.creatorCache.records;
+    const markets = (await this.store.list()).flatMap(record => record.observation ? [{
+      authority: record.authority, endUnix: record.observation.endUnix, resolved: record.observation.resolved,
+      winningLeg: record.observation.winningLeg, resolvedSeenUnix: record.resolvedSeenUnix ?? null,
+    }] : []);
+    const records = summarizeCreators(markets, nowUnix);
+    this.creatorCache = { atUnix: nowUnix, records };
+    return records;
   }
 
   async list(): Promise<CatalogRecord[]> {
@@ -110,11 +146,14 @@ export class CatalogService {
     return existing;
   }
 
-  async applyRead(groups: ObservedGroup[], nowUnix: number, chainHalted: boolean, quotes?: readonly { groupAddress: string; quote: GroupQuote }[], complete = true, failedAddresses: readonly string[] = []): Promise<void> {
+  async applyRead(groups: ObservedGroup[], nowUnix: number, chainHalted: boolean, quotes?: readonly { groupAddress: string; quote: GroupQuote }[], complete = true, failedAddresses: readonly string[] = [], keep: ReadonlySet<string> = new Set()): Promise<void> {
     const byAddress = new Map(quotes?.map(item => [item.groupAddress, item.quote]));
+    this.creatorCache = null;
     const seen = new Set<string>();
-    for (const group of groups) {
+    const apply = async (group: ObservedGroup) => {
       seen.add(group.groupAddress);
+      // A newer read already owns these markets; this one only confirms they still exist.
+      if (keep.has(group.groupAddress)) return;
       const existing = await this.store.get(group.groupAddress);
       const source = existing?.source ?? "reviewed_external";
       const approval = existing?.approvalStatus ?? "candidate";
@@ -143,9 +182,17 @@ export class CatalogService {
         approvedFingerprint: existing?.approvedFingerprint ?? null,
         observation: group,
         latest: decision,
+        // Only a change seen between two reads is timed; a market already resolved when first read stays unrecorded.
+        resolvedSeenUnix: existing?.resolvedSeenUnix ??
+          (group.resolved && existing?.observation && !existing.observation.resolved ? group.observedAtUnix : null),
         quote: quotes ? byAddress.get(group.groupAddress) ?? null : existing?.quote ?? null,
       }, quotes !== undefined);
-    }
+    };
+    // A price pass touches each listed market once, and the rows are independent, so they are written together:
+    // one slow statement then delays one market instead of every market behind it. A full discovery read covers
+    // the whole program and stays one at a time so it cannot crowd the price pass out of the connection pool.
+    if (complete) for (const group of groups) await apply(group);
+    else await Promise.all(groups.map(apply));
     for (const address of failedAddresses) {
       if (seen.has(address)) continue;
       const existing = await this.store.get(address);
@@ -236,6 +283,16 @@ export class CatalogService {
       reviewEvidence,
     });
     return { ...record, decisionVersion: record.decisionVersion + 1 };
+  }
+
+  /**
+   * Records a price pass that did not finish. One missed pass is normal on a public RPC endpoint and the
+   * previous prices are still young, so trading is only reported as suspended once they are older than the grace.
+   */
+  noteMissedAttempt(nowUnix: number, reason: string, graceSeconds: number): void {
+    const last = this.health.lastSuccessUnix;
+    if (last !== null && nowUnix - last <= graceSeconds && !this.health.tradingSuspended) { this.health.lastAttemptUnix = nowUnix; return; }
+    this.noteAttempt(nowUnix, true, reason);
   }
 
   noteAttempt(nowUnix: number, suspended: boolean, reason: string | null): void {

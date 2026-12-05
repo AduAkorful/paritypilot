@@ -1,4 +1,4 @@
-import { assertDevnetSendAllowed, loadNetworkConfig, openReadClient, readCatalogRows, readQuoteGroup, type NetworkConfig, type CatalogReadRow } from "@paritypilot/protocol";
+import { assertDevnetSendAllowed, loadNetworkConfig, openReadClient, readCatalogRows, readQuoteGroup, readQuoteGroups, type NetworkConfig, type CatalogReadRow } from "@paritypilot/protocol";
 import { PublicKey } from "@solana/web3.js";
 import { quoteGroupMarkets } from "@paritypilot/protocol/quotes";
 import { isQuoteableGroup } from "./refresh-policy.js";
@@ -13,13 +13,31 @@ export type ChainReadResult = {
   failedAddresses?: string[];
 };
 
-export async function readDevnetCatalog(config: NetworkConfig = loadNetworkConfig(), addresses?: readonly string[]): Promise<ChainReadResult> {
+/** A cluster's genesis hash never changes, so one successful check covers this endpoint for a while. */
+const GENESIS_RECHECK_MS = 10 * 60_000;
+const genesisVerified = new Map<string, number>();
+
+export async function readDevnetCatalog(config: NetworkConfig = loadNetworkConfig(), addresses?: readonly string[], knownLegs?: ReadonlyMap<string, readonly string[]>): Promise<ChainReadResult> {
   try {
     const { connection, client } = openReadClient(config, 5_000);
-    const genesisHash = await connection.getGenesisHash();
-    assertDevnetSendAllowed({ ...config, genesisHash });
+    if ((genesisVerified.get(config.rpcUrl) ?? 0) < Date.now() - GENESIS_RECHECK_MS) {
+      const genesisHash = await connection.getGenesisHash();
+      assertDevnetSendAllowed({ ...config, genesisHash });
+      genesisVerified.set(config.rpcUrl, Date.now());
+    }
     const now = () => Math.floor(Date.now() / 1000);
     const observedAtUnix = now();
+    if (addresses && knownLegs && addresses.every(address => knownLegs.has(address))) {
+      // Listed markets: one call for every group and leg, instead of two calls per market.
+      const { rows: pricedRows, failed } = await readQuoteGroups(client, addresses.map(address => ({ address, legs: knownLegs.get(address)! })), now);
+      return {
+        chainHalted: false, reason: null, rows: pricedRows, groups: pricedRows.map(row => row.group), failedAddresses: failed,
+        quotes: pricedRows.filter(row => isQuoteableGroup(row.group, observedAtUnix)).map(row => ({
+          groupAddress: row.group.groupAddress,
+          quote: { ...quoteGroupMarkets(row.markets, row.group.observedAtUnix), observationSlot: row.group.slot },
+        })),
+      };
+    }
     const rows = addresses ? [] : await readCatalogRows(client, String(await connection.getSlot("confirmed")), observedAtUnix);
     const candidates = addresses ?? rows.filter(({ group, markets }) =>
       !group.resolved && group.startUnix <= observedAtUnix && group.endUnix > observedAtUnix &&

@@ -41,7 +41,10 @@ test("hosted broadcast refuses switched or suspended policy, expired preparation
     });
     await db.catalogGroup.update({ where: { groupAddress: group }, data: { approvalStatus: "suspended", decisionVersion: 8 } });
     assert.equal(await lock(), false);
-    assert.equal(await db.$transaction(tx => policy.lockAtomic(tx, group, 8, "fingerprint", true)), false);
+    // A suspension stops buys but leaves holders a sale under the suspended decision.
+    assert.equal(await db.$transaction(tx => policy.lockAtomic(tx, group, 8, "fingerprint")), false);
+    assert.equal(await db.$transaction(tx => policy.lockAtomic(tx, group, 8, "fingerprint", true)), true);
+    assert.equal(await db.$transaction(tx => policy.lockAtomic(tx, group, 7, "fingerprint", true)), false, "a stale decision version still fails");
     await db.catalogGroup.update({ where: { groupAddress: group }, data: { approvalStatus: "approved", decisionVersion: 7 } });
     await db.hostedPreparation.update({ where: { id }, data: { expiresAt: new Date(0) } });
     assert.equal(await lock(), false);
@@ -87,6 +90,51 @@ test("rotation keeps settlement for reviewed earlier groups when their legs fina
     observation.authority = "different";
     await db.catalogGroup.update({ where: { groupAddress: group }, data: { observation: JSON.stringify(observation) } });
     await assert.rejects(policy.check("claim", group), /differs from the reviewed/);
+  } finally {
+    await db.approvalEvent.deleteMany({ where: { groupAddress: group } });
+    await db.catalogGroup.delete({ where: { groupAddress: group } });
+    await db.$disconnect();
+  }
+});
+
+test("suspension blocks buys but keeps recovery sales open, and atomic stays off until a wallet is measured", { skip: !url }, async () => {
+  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const catalog = new CatalogService(new PrismaCatalogStore(db), { programId: "p", collateralMint: "m" }, "postgres");
+  const group = randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  const observation: ObservedGroup = {
+    groupAddress: group, programId: "p", authority: "a", groupId: "0", name: "test",
+    startUnix: now - 120, endUnix: now + 3_600, observedAtUnix: now, slot: "1",
+    resolved: false, winningLeg: UNRESOLVED_WINNING_LEG,
+    legs: [0, 1, 2].map(leg => ({ address: `leg-${leg}`, groupAddress: group, collateralMint: "m",
+      endUnix: now + 3_600, resolved: false, label: `Leg ${leg}` })),
+  };
+  const fingerprint = groupFingerprint(observation);
+  await db.catalogGroup.create({ data: {
+    groupAddress: group, programId: observation.programId, authority: observation.authority, groupId: observation.groupId,
+    name: observation.name, startUnix: observation.startUnix, endUnix: observation.endUnix, source: "controlled_demo",
+    approvalStatus: "suspended", approvedFingerprint: fingerprint, decisionVersion: 3, updatedAtUnix: now,
+    outcomeLabels: "[]", legAddresses: "[]", observation: JSON.stringify(observation),
+  } });
+  try {
+    await db.approvalEvent.create({ data: {
+      id: randomUUID(), groupAddress: group, actor: "operator", atUnix: now - 100, previousStatus: "candidate",
+      newStatus: "approved", rulesNote: "fixture", riskNote: "fixture", fingerprint, reviewEvidence: "{}",
+    } });
+    const unmeasured = new HostedPolicy(db, catalog, group);
+    await assert.rejects(unmeasured.check("buy", group), /approved trading conditions/);
+    assert.equal(await unmeasured.check("reduce", group), 3);
+    const availability = await unmeasured.availability(group);
+    assert.equal(availability.reduce.enabled, true);
+    assert.equal(availability.atomicBuy.enabled, false);
+    assert.equal(availability.atomicExit.enabled, false);
+    await assert.rejects(unmeasured.checkAtomic(group, true), /not enabled/);
+    const measured = new HostedPolicy(db, catalog, group, ["guest"]);
+    assert.equal(await measured.checkAtomic(group, true), 3);
+    assert.deepEqual((await measured.availability(group)).atomicWallets, ["guest"]);
+    observation.endUnix = now - 1;
+    await db.catalogGroup.update({ where: { groupAddress: group }, data: { observation: JSON.stringify(observation) } });
+    await assert.rejects(unmeasured.check("reduce", group), /stops trading/);
   } finally {
     await db.approvalEvent.deleteMany({ where: { groupAddress: group } });
     await db.catalogGroup.delete({ where: { groupAddress: group } });

@@ -20,7 +20,7 @@ export class PrismaCatalogStore implements CatalogStore {
     await this.db.catalogGroup.upsert({
       where: { groupAddress: record.groupAddress },
       create: { groupAddress: record.groupAddress, ...data },
-      update: { programId: data.programId, authority: data.authority, groupId: data.groupId, name: data.name, outcomeLabels: data.outcomeLabels, legAddresses: data.legAddresses, startUnix: data.startUnix, endUnix: data.endUnix, observation: data.observation, latest: data.latest, updatedAtUnix: data.updatedAtUnix, ...(replaceQuote ? { quote: data.quote } : {}) },
+      update: { programId: data.programId, authority: data.authority, groupId: data.groupId, name: data.name, outcomeLabels: data.outcomeLabels, legAddresses: data.legAddresses, startUnix: data.startUnix, endUnix: data.endUnix, observation: data.observation, latest: data.latest, updatedAtUnix: data.updatedAtUnix, resolvedSeenUnix: data.resolvedSeenUnix, ...(replaceQuote ? { quote: data.quote } : {}) },
     });
   }
 
@@ -87,6 +87,7 @@ function decodeGroup(row: {
   observation: string | null;
   latest: string | null;
   quote: string | null;
+  resolvedSeenUnix: number | null;
 }): CatalogRecord {
   return {
     groupAddress: row.groupAddress,
@@ -105,6 +106,7 @@ function decodeGroup(row: {
     observation: row.observation ? (JSON.parse(row.observation) as CatalogRecord["observation"]) : null,
     latest: row.latest ? (JSON.parse(row.latest) as CatalogRecord["latest"]) : null,
     quote: row.quote ? (JSON.parse(row.quote) as CatalogRecord["quote"]) : null,
+    resolvedSeenUnix: row.resolvedSeenUnix,
   };
 }
 
@@ -125,6 +127,7 @@ function encodeGroup(record: CatalogRecord) {
       latest: record.latest ? JSON.stringify(record.latest) : null,
       quote: record.quote ? JSON.stringify(record.quote) : null,
       updatedAtUnix: record.latest?.observedAtUnix ?? 0,
+      resolvedSeenUnix: record.resolvedSeenUnix ?? null,
     };
 
 }

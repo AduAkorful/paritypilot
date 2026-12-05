@@ -16,7 +16,7 @@ test("review evidence survives restart, audits roll back atomically, and refresh
   const group: ObservedGroup = { groupAddress: address, programId: "program", authority: "authority", groupId: "1", name: "INTEGRATION TEST ONLY", startUnix: now - 20, endUnix: now + 3600, resolved: false, winningLeg: 255, slot: "123", observedAtUnix: now, legs: ["a", "b", "c"].map(address => ({ address, groupAddress: "", collateralMint: "mint", endUnix: now + 3600, resolved: false, label: address })) };
   group.legs.forEach(l => l.groupAddress = address);
   const wallet = Keypair.generate().publicKey.toBase58();
-  const evidence = { authority: "authority", deadlineUnix: group.endUnix, outcomes: group.legs.map(l => ({ legAddress: l.address, definition: l.label })), normalResolution: "Exactly one wins", settlementEvidence: "Published test results", cancellationRules: "Cancel if abandoned", rulesSource: "https://example.com/integration-fixture" };
+  const evidence = { authority: "authority", deadlineUnix: group.endUnix, outcomes: group.legs.map(l => ({ legAddress: l.address, definition: l.label })), normalResolution: "Exactly one wins", settlementEvidence: "Published test results", cancellationRules: "Cancel if abandoned" };
   const call = (svc: CatalogService, time = now) => routeCatalog({ method: "GET", path: `/catalog/${address}`, body: {}, operator: null, isOperator: () => false, cluster: "devnet", service: svc, nowUnix: time, refresh: async () => {} });
   try {
     await service.applyRead([group], now, false, [reviewQuoteFixture(group)]);
