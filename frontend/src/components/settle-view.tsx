@@ -1,22 +1,44 @@
 "use client";
 
-import { readMarketAvailability } from "@/wallet/market-availability";
-import { useLoad } from "@/lib/load";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { summarizeClaimAllocations, type WalletMarketSelection, type WalletSettlement } from "@paritypilot/domain";
-import { Shell } from "@/components/shell";
+import { outcomeClass } from "@/components/parity-bar";
 import { useAppWallet } from "@/components/providers";
-import { backendUrl } from "@/lib/backend";
-import { musdc, signedMusdc, sol } from "@/lib/money";
+import { Shell } from "@/components/shell";
+import { WalletDialogButton } from "@/components/wallet-dialog";
 import { useActionScope } from "@/lib/action-scope";
-import { useQuoteClock } from "@/lib/quote-clock";
+import { backendUrl } from "@/lib/backend";
+import { useLoad } from "@/lib/load";
+import { shares, signedUsdMicro, sol, surplusTone, usdMicro } from "@/lib/money";
 import { usePurpose } from "@/lib/purpose";
-import { authorizeDevnetClaim, prepareDevnetClaim, reconcileDevnetClaim } from "@/wallet/settlement-claims";
+import { useQuoteClock } from "@/lib/quote-clock";
+import { readScannerMarket } from "@/scanner/client";
+import { readMarketAvailability } from "@/wallet/market-availability";
 import { readWalletSettlement } from "@/wallet/settlement-auth";
+import { authorizeDevnetClaim, prepareDevnetClaim, reconcileDevnetClaim } from "@/wallet/settlement-claims";
 
-const action = "rounded-2xl bg-ink px-4 py-3 text-sm font-medium text-paper";
+/** One claim per market leg settles the wallet's whole balance there, whichever baskets it came from. */
+export const CLAIM_DISCLOSURE = "One payout per outcome settles this wallet’s full YES and NO balance on that outcome’s market. When several baskets share it, the money is assigned to them in the order they were bought.";
+
+const statusWords: Record<WalletSettlement["status"], string> = {
+  data_unavailable: "Settlement is unavailable",
+  stale: "Settlement figures are out of date",
+  inconsistent: "Settlement figures do not add up",
+  pending_resolution: "Waiting for the result",
+  pending_finalization: "The result is being finalized",
+  claim_submitted: "Payout sent, waiting for confirmation",
+  claim_unknown: "Payout status unknown",
+  claim_candidate: "Ready to collect",
+  no_winning_balance: "Nothing to collect here",
+  already_claimed: "Collected",
+};
+
+const toneClass = (value: string | null | undefined) => {
+  const tone = surplusTone(value);
+  return tone === "text-surplus" ? "profit" : tone === "text-short" ? "loss" : "";
+};
 
 export function SettleView() {
   const params = useSearchParams();
@@ -24,32 +46,62 @@ export function SettleView() {
   const market = params.get("market");
   const legParam = params.get("leg");
   const legIndex: 0 | 1 | 2 | null = legParam === "0" ? 0 : legParam === "1" ? 1 : legParam === "2" ? 2 : null;
-  const [nonce, setNonce] = useState(0);
   const selection: WalletMarketSelection | null = group && market && legIndex !== null ? { group, market, legIndex } : null;
-  const settlement = usePurpose("settlement", selection ? `${group}:${market}:${legIndex}:${nonce}` : null, (session) => {
-    if (!selection) return Promise.reject(new Error("Choose a market from the basket."));
-    return readWalletSettlement(session, selection);
+  const configured = backendUrl();
+  const names = useLoad(configured.ok && selection ? selection.group : null, signal => {
+    if (!configured.ok || !selection) return Promise.reject(new Error("Market names are unavailable."));
+    return readScannerMarket({ backend: configured.origin, group: selection.group, signal });
   });
+  const label = selection && names.phase === "ready" ? names.data.outcomeLabels[selection.legIndex] : undefined;
   return (
-    <Shell current="Positions" step="basket">
-      <div className="max-w-xl">
+    <Shell current="Basket">
+      <Link className="crumb" href="/positions">← Portfolio</Link>
+      <div className="bx-solo">
+        <h1 className="title">{names.phase === "ready" ? names.data.name : "Collect a payout"}</h1>
+        <div className="mk-title"><span className="chip">Settlement</span>{label ? <span>{label}</span> : null}<span>Devnet · test funds</span></div>
         {!selection ? (
-          <>
-            <h1 className="text-4xl font-medium tracking-tight">Choose a leg</h1>
-            <p className="mt-3 text-sm text-muted">Settlement is one market at a time. One claim covers that wallet’s full YES and NO there.</p>
-            <Link href="/positions" className={`${action} mt-6 inline-block`}>Back to the basket</Link>
-          </>
-        ) : null}
-        {settlement.message ? <p className="mt-3 text-sm text-muted">{settlement.message}</p> : null}
-        {settlement.state.phase === "loading" ? <p className="text-sm text-muted">Reading settlement.</p> : null}
-        {settlement.state.phase === "error" ? <p className="text-sm text-held">{settlement.state.message}</p> : null}
-        {settlement.state.phase === "ready" && selection ? <Claim key={`${settlement.state.data.wallet}:${group}:${market}:${legIndex}`} result={settlement.state.data} target={selection} onChange={() => setNonce((value) => value + 1)} /> : null}
+          <div className="card empty">
+            <h3>Choose a basket first</h3>
+            <p>Payouts are collected one outcome at a time, from the basket that holds it.</p>
+            <Link href="/positions" className="btn btn-primary">Open portfolio</Link>
+          </div>
+        ) : (
+          <div className="card panel">
+            <LegClaim target={selection} label={label} index={selection.legIndex} />
+          </div>
+        )}
       </div>
     </Shell>
   );
 }
 
-function Claim({ result, target, onChange }: { result: WalletSettlement; target: { group: string; market: string; legIndex: 0 | 1 | 2 }; onChange: () => void }) {
+/** Reads one market leg's settlement for the connected wallet and collects its payout. */
+export function LegClaim({ target, label, index, compact = false, onChange }: {
+  target: WalletMarketSelection; label?: string; index: number; compact?: boolean; onChange?: () => void;
+}) {
+  const [nonce, setNonce] = useState(0);
+  const settlement = usePurpose("settlement", `${target.group}:${target.market}:${target.legIndex}`, session => readWalletSettlement(session, target), nonce, { keepDataOnError: true });
+  const heading = label ? <div className={`bx-claim-head ${outcomeClass(index)}`}><i className="dot" /><b>{label}</b></div> : null;
+  return (
+    <div className={`bx-claim${compact ? " bx-claim-compact" : ""}`}>
+      {heading}
+      {settlement.message ? <p className="bx-note" role="status">{settlement.message}</p> : null}
+      {settlement.gate === "no_wallet" || settlement.gate === "wrong_network" ? <WalletDialogButton className="btn btn-primary">{settlement.gate === "wrong_network" ? "Switch to Devnet" : "Connect wallet"}</WalletDialogButton> : null}
+      {settlement.state.phase === "ready" && settlement.state.refreshError ? <p role="status" className="bx-warn">Update failed, retrying. Showing the last loaded settlement.</p> : null}
+      {settlement.state.phase === "loading" ? <div className="skel" aria-busy="true"><i /><i style={{ width: "60%" }} /><span className="sr-only" role="status">Reading settlement.</span></div> : null}
+      {settlement.state.phase === "error" ? <p role="alert" className="bx-error">{settlement.state.message}</p> : null}
+      {settlement.state.phase === "ready" ? (
+        <Claim
+          key={`${settlement.state.data.wallet}:${target.group}:${target.market}:${target.legIndex}`}
+          result={settlement.state.data} target={target} compact={compact}
+          onChange={() => { setNonce(value => value + 1); onChange?.(); }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function Claim({ result, target, compact, onChange }: { result: WalletSettlement; target: WalletMarketSelection; compact: boolean; onChange: () => void }) {
   const wallet = useAppWallet();
   const configured = backendUrl();
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +126,7 @@ function Claim({ result, target, onChange }: { result: WalletSettlement; target:
       const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
       setPrepared(await prepareDevnetClaim(authorization.claims, target));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The claim was not prepared.");
+      setError(cause instanceof Error ? cause.message : "The payout was not prepared.");
     } finally {
       setBusy(false);
     }
@@ -91,7 +143,7 @@ function Claim({ result, target, onChange }: { result: WalletSettlement; target:
     } catch (cause) {
       setPrepared(null);
       onChange();
-      setError(cause instanceof Error ? cause.message : "Check the recorded claim before trying again.");
+      setError(cause instanceof Error ? cause.message : "Check the recorded payout before trying again.");
     } finally {
       setBusy(false);
     }
@@ -106,62 +158,65 @@ function Claim({ result, target, onChange }: { result: WalletSettlement; target:
       await reconcileDevnetClaim(authorization.claims, attempt.id);
       onChange();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The claim was not reconciled.");
+      setError(cause instanceof Error ? cause.message : "The payout status could not be checked.");
     } finally {
       setBusy(false);
     }
   };
+  const estimate = claim?.estimatedClaim ? usdMicro(claim.estimatedClaim.amount) : null;
   return (
-    <>
-      <h1 className="text-4xl font-medium tracking-tight">{result.status === "data_unavailable" ? "Settlement is unavailable" : result.status.replaceAll("_", " ")}</h1>
-      {claim && claim.estimatedClaim ? <p className="mt-6 break-all font-mono text-4xl tracking-tight sm:text-5xl">{musdc(claim.estimatedClaim.amount)}</p> : <p className="mt-6 font-mono text-4xl text-muted">—</p>}
-      <p className="mt-2 text-sm text-muted">{result.claimBlockers.length > 0 ? result.claimBlockers.join(", ") : "One claim settles this wallet’s full YES and NO balance on this market. Proceeds are allocated across baskets in acquisition order."}</p>
-      {claim?.claimAttempt ? <p className="mt-3 text-sm">Recorded claim · {claim.claimAttempt.state.replaceAll("_", " ")}</p> : null}
+    <div className="bx-claim-body" aria-live="polite">
+      <div className="bx-claim-top">
+        <span className={`chip${result.status === "claim_candidate" || result.status === "already_claimed" ? " good" : result.status === "claim_unknown" || result.status === "stale" || result.status === "inconsistent" ? " warn" : ""}`}>{statusWords[result.status] ?? result.status.replaceAll("_", " ")}</span>
+        <b className="fig">{estimate ?? "—"}</b>
+      </div>
+      {result.claimBlockers.length > 0 ? <p className="bx-warn">{result.claimBlockers.join(", ")}</p> : compact ? null : <p className="bx-note">{CLAIM_DISCLOSURE}</p>}
+      {claim?.claimAttempt ? <p className="bx-note">Recorded payout transaction · {claim.claimAttempt.state.replaceAll("_", " ")}</p> : null}
       {receipt ? <ClaimReceipt receipt={receipt} /> : null}
       {prepared ? (
-        <dl className="mt-6 space-y-2 rounded-2xl border border-line bg-slip p-5 font-mono text-sm">
-          <div className="flex justify-between gap-4"><dt className="text-muted">YES burned</dt><dd>{musdc(prepared.preview.yesBurnMicro) ?? "—"}</dd></div>
-          <div className="flex justify-between gap-4"><dt className="text-muted">NO burned</dt><dd>{musdc(prepared.preview.noBurnMicro) ?? "—"}</dd></div>
-          <div className="flex justify-between gap-4"><dt className="text-muted">Collateral proceeds</dt><dd>{musdc(prepared.preview.collateralMicro) ?? "—"} mUSDC</dd></div>
-          <div className="flex justify-between gap-4"><dt className="text-muted">Network fee</dt><dd>{sol(prepared.preview.networkFeeLamports) ?? "Unavailable"} SOL</dd></div>
+        <dl className="bx-terms">
+          <div><dt>YES shares redeemed</dt><dd className="num">{shares(prepared.preview.yesBurnMicro) ?? "—"}</dd></div>
+          <div><dt>NO shares redeemed</dt><dd className="num">{shares(prepared.preview.noBurnMicro) ?? "—"}</dd></div>
+          <div><dt>You receive</dt><dd className="num">{usdMicro(prepared.preview.collateralMicro)}</dd></div>
+          <div><dt>Network fee</dt><dd className="num">{sol(prepared.preview.networkFeeLamports) ?? "Unavailable"} SOL</dd></div>
         </dl>
       ) : null}
-      <div className="mt-6 flex flex-wrap gap-2">
-        {canClaim && !prepared ? <button type="button" className={action} disabled={busy} onClick={() => void prepare()}>{busy ? "Preparing…" : "Prepare claim"}</button> : null}
-        {prepared && !expired ? <button type="button" className={action} disabled={busy} onClick={() => void sign()}>{busy ? "Waiting for wallet…" : "Sign claim transaction"}</button> : null}
-        {prepared ? <button type="button" disabled={busy} onClick={() => setPrepared(null)}>{expired ? "Discard expired quote" : "Discard claim preview"}</button> : null}
-        {claim && "claimAttempt" in claim && claim.claimAttempt ? <button type="button" className={action} disabled={busy} onClick={() => void reconcile()}>Reconcile the claim</button> : null}
+      {prepared && expired ? <p className="bx-note" role="status">These payout terms expired. Nothing was sent.</p> : null}
+      <div className="bx-actions">
+        {canClaim && !prepared ? <button type="button" className="btn btn-buy" disabled={busy} onClick={() => void prepare()}>{busy ? "Preparing…" : `Review payout${estimate ? ` · ${estimate}` : ""}`}</button> : null}
+        {prepared && !expired ? <button type="button" className="btn btn-buy" disabled={busy} onClick={() => void sign()}>{busy ? "Waiting for wallet…" : `Collect ${usdMicro(prepared.preview.collateralMicro) ?? "payout"}`}</button> : null}
+        {prepared ? <button type="button" className="bx-quiet" disabled={busy} onClick={() => setPrepared(null)}>{expired ? "Discard expired terms" : "Discard these terms"}</button> : null}
+        {claim && "claimAttempt" in claim && claim.claimAttempt ? <button type="button" className="btn btn-ghost btn-sm bx-wide" disabled={busy} onClick={() => void reconcile()}>{busy ? "Checking…" : "Check payout status"}</button> : null}
       </div>
-      {policy.phase === "ready" && policy.data.claim.reason ? <p className="mt-3 text-sm text-muted">{policy.data.claim.reason}</p> : null}
-      {error ? <p className="mt-4 text-sm text-held">{error}</p> : null}
-
-    </>
+      {policy.phase === "ready" && policy.data.claim.reason ? <p className="bx-note">{policy.data.claim.reason}</p> : null}
+      {error ? <p role="alert" className="bx-error">{error}</p> : null}
+    </div>
   );
 }
-
 
 type ClaimReceiptData = NonNullable<Extract<WalletSettlement, { observedAtUnix: number }>["claimReceipt"]>;
 
 function ClaimReceipt({ receipt }: { receipt: ClaimReceiptData }) {
   const { claim, allocations } = receipt;
   const { cost, realized } = summarizeClaimAllocations(receipt);
+  const result = realized === null ? null : realized.toString();
 
   return (
-    <section className="mt-6 text-sm">
-      <h2>Finalized claim</h2>
-      <dl className="space-y-2">
-        <div><dt>Wallet collateral received</dt><dd>{musdc(claim.collateralMicro)} mUSDC</dd></div>
-        <div><dt>Cost basis</dt><dd>{cost === null ? "Unavailable" : `${musdc(cost)} mUSDC`}</dd></div>
-        <div><dt>Realized gain or loss</dt><dd>{realized === null ? "Unavailable" : `${signedMusdc(realized.toString())} mUSDC`}</dd></div>
-        <div><dt>Network fee</dt><dd>{sol(receipt.walletFeeLamports)} SOL</dd></div>
+    <section className="bx-receipt">
+      <h4>Confirmed payout</h4>
+      <dl className="bx-terms">
+        <div><dt>Received</dt><dd className="num">{usdMicro(claim.collateralMicro)}</dd></div>
+        <div><dt>Cost of what was redeemed</dt><dd className="num">{cost === null ? "Unavailable" : usdMicro(cost)}</dd></div>
+        <div><dt>Result</dt><dd className={`num ${toneClass(result)}`}>{result === null ? "Unavailable" : signedUsdMicro(result)}</dd></div>
+        <div><dt>Network fee</dt><dd className="num">{sol(receipt.walletFeeLamports)} SOL</dd></div>
       </dl>
-      <a className="text-rule" href={`https://explorer.solana.com/tx/${receipt.signature}?cluster=devnet`}>View receipt</a>
+      <a className="rcpt" href={`https://explorer.solana.com/tx/${receipt.signature}?cluster=devnet`} target="_blank" rel="noreferrer">View the transaction<span aria-hidden="true"> ↗</span></a>
       {allocations.length > 0 ? (
-        <ul className="mt-3">
+        <ul className="bx-alloc">
           {allocations.map(item => (
-            <li key={item.lotId} className="border-t border-line py-2">
-              {item.basketId ? <Link className="text-rule" href={`/progress?id=${item.basketId}`}>Basket allocation</Link> : "Wallet allocation"}
-              <p>Proceeds {musdc(item.proceeds?.amount) ?? "unavailable"} · Cost {musdc(item.allocatedCost?.amount) ?? "unavailable"} · Realized {signedMusdc(item.collateralResult?.amount) ?? "unavailable"}</p>
+            <li key={item.lotId}>
+              {item.basketId ? <Link className="bx-link" href={`/basket/${item.basketId}`}>Assigned to a basket</Link> : <span>Assigned to the wallet, outside any basket</span>}
+              <small>Received {usdMicro(item.proceeds?.amount) ?? "unavailable"} · Cost {usdMicro(item.allocatedCost?.amount) ?? "unavailable"} · Result {signedUsdMicro(item.collateralResult?.amount) ?? "unavailable"}</small>
             </li>
           ))}
         </ul>

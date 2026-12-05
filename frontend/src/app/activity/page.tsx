@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import { ActivityView } from "@/components/activity-view";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Activity" };
-
-export default function Page() {
-  return <ActivityView />;
+// Activity is a section of Portfolio now; old links land on it.
+export default function ActivityPage() {
+  redirect("/positions#activity");
 }

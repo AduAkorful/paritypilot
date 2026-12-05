@@ -7,7 +7,7 @@ export const metadata: Metadata = { title: "Wallet" };
 
 export default function Page() {
   return (
-    <Suspense fallback={<Shell current="Wallet" step="key"><p className="text-sm text-muted">Reading the wallet.</p></Shell>}>
+    <Suspense fallback={<Shell current="Wallet"><p className="muted" role="status">Reading the wallet.</p></Shell>}>
       <WalletView />
     </Suspense>
   );

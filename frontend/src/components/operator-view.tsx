@@ -5,7 +5,7 @@ import { groupFingerprint, type ActivityCategory, type AnalyticsReport, type Cat
 import { Shell } from "@/components/shell";
 import { useActionScope } from "@/lib/action-scope";
 import { useLiveWallet } from "@/lib/live-session";
-import { musdc, signedMusdc, sol } from "@/lib/money";
+import { signedUsdMicro, sol, usdMicro } from "@/lib/money";
 import { backendUrl } from "@/lib/backend";
 import { readOperatorAnalytics, readOperatorReadiness, readReviewQueue, reviewMarket } from "@/operator/client";
 
@@ -37,7 +37,6 @@ function OperatorSession() {
   const [normalResolution, setNormalResolution] = useState("");
   const [settlementEvidence, setSettlementEvidence] = useState("");
   const [cancellationRules, setCancellationRules] = useState("");
-  const [rulesSource, setRulesSource] = useState("");
   const [definitions, setDefinitions] = useState(["", "", ""]);
   const record = queue?.find((item) => item.groupAddress === selected) ?? queue?.[0] ?? null;
 
@@ -98,7 +97,7 @@ function OperatorSession() {
       if (status === "suspended") {
         await reviewMarket(session(), record.groupAddress, { ...basis, status, rulesNote, riskNote });
       } else {
-        if (definitions.some((item) => !item.trim()) || !normalResolution.trim() || !settlementEvidence.trim() || !cancellationRules.trim() || !rulesSource.trim()) {
+        if (definitions.some((item) => !item.trim()) || !normalResolution.trim() || !settlementEvidence.trim() || !cancellationRules.trim()) {
           setError("Approval needs the resolution evidence for all three outcomes.");
           return;
         }
@@ -113,7 +112,6 @@ function OperatorSession() {
           normalResolution,
           settlementEvidence,
           cancellationRules,
-          rulesSource,
         };
         await reviewMarket(session(), record.groupAddress, { ...basis, status, rulesNote, riskNote, reviewEvidence });
       }
@@ -127,8 +125,9 @@ function OperatorSession() {
   };
 
   return (
-    <Shell current="Help" step="start">
-      <h1 className="text-4xl font-medium tracking-tight">{record ? record.name : "Review the queue"}</h1>
+    <Shell current="Operator">
+      <div className="ac-operator">
+      <div><div><p className="pp-page-kicker">Operator workspace</p><h1 className="mt-2">{record ? record.name : "Review the queue"}</h1><p className="mt-2 text-sm text-muted">Market review, release readiness, verified trading activity and coverage.</p></div></div>
       {!wallet.session ? <p className="mt-3 max-w-xl text-sm text-muted">Connect the allowlisted operator wallet. This page does not keep an operator key.</p> : null}
       {!configured.ok ? <p className="mt-3 text-sm text-muted">{configured.reason}</p> : null}
       <button type="button" className="mt-5 rounded-2xl bg-ink px-4 py-3 text-sm font-medium text-paper" disabled={busy} onClick={() => void open()}>Load review queue</button>
@@ -142,7 +141,7 @@ function OperatorSession() {
             <select value={record?.groupAddress ?? ""} onChange={(event) => {
               setSelected(event.target.value);
               setRulesNote(""); setRiskNote(""); setNormalResolution("");
-              setSettlementEvidence(""); setCancellationRules(""); setRulesSource("");
+              setSettlementEvidence(""); setCancellationRules("");
               setDefinitions(["", "", ""]);
             }} className="mt-1 w-full rounded-xl border border-line bg-paper px-3 py-2 text-ink">
               {queue.map((item) => <option key={item.groupAddress} value={item.groupAddress}>{item.name}</option>)}
@@ -154,7 +153,6 @@ function OperatorSession() {
         <Field label="Normal resolution" value={normalResolution} onChange={setNormalResolution} />
         <Field label="Settlement evidence" value={settlementEvidence} onChange={setSettlementEvidence} />
         <Field label="Cancellation rules" value={cancellationRules} onChange={setCancellationRules} />
-        <Field label="Rules source" value={rulesSource} onChange={setRulesSource} />
         {definitions.map((definition, index) => (
           <Field key={record?.legAddresses[index] ?? index} label={record?.outcomeLabels[index] ?? `Outcome ${index + 1}`} value={definition} onChange={(value) => setDefinitions((current) => current.map((item, itemIndex) => itemIndex === index ? value : item))} />
         ))}
@@ -184,7 +182,7 @@ function OperatorSession() {
         {analytics ? <dl className="mt-4 space-y-2 text-sm">
           <div><dt>Verified claims</dt><dd>{analytics.activity.claimTransactions}</dd></div>
           <div><dt>Recovery sales</dt><dd>{analytics.activity.recoverySales}</dd></div>
-          <div><dt>Protocol fees</dt><dd>{analytics.activity.protocolFees?.amount ?? "Unavailable"} micro-mUSDC across {analytics.activity.protocolFeeSwapCount} verified swaps</dd></div>
+          <div><dt>Protocol fees</dt><dd>{usdMicro(analytics.activity.protocolFees?.amount) ?? "Unavailable"} across {analytics.activity.protocolFeeSwapCount} verified swaps</dd></div>
           <div><dt>Finalized first legs</dt><dd>{analytics.activity.matchedFirstLeg} of {analytics.activity.preparedFirstLeg} preparations</dd></div>
           {analytics.activity.conversionTruncated ? <p className="text-held">Conversion coverage capped.</p> : null}
         </dl> : null}
@@ -199,11 +197,11 @@ function OperatorSession() {
           {analytics.activity.conversion.length === 0 ? <p className="mt-2 text-sm text-muted">No preparations with a known budget in this window.</p> : null}
           <ul className="mt-2 space-y-2 text-sm">
             {analytics.activity.conversion.map(row => <li key={`${row.budgetMicro}:${row.category}`} className="border-t border-line py-2">
-              <p className="font-medium">{musdc(row.budgetMicro)} mUSDC · {labels[row.category]}</p>
+              <p className="font-medium">{usdMicro(row.budgetMicro)} · {labels[row.category]}</p>
               <p>{row.preparations} preparations · {row.firstSwaps} verified first swaps · {row.completedBaskets} completed baskets</p>
-              <p>Completed spend {musdc(row.completedSpendMicro)} mUSDC · Network fees {sol(row.walletFeeLamports)} SOL</p>
+              <p>Completed spend {usdMicro(row.completedSpendMicro)} · Network fees {sol(row.walletFeeLamports)} SOL</p>
               {row.sharedWalletFeeLamports !== "0" ? <p>Shared network fees {sol(row.sharedWalletFeeLamports)} SOL (may also appear in another row)</p> : null}
-              <p>Realized collateral {row.realizedCollateralMicro === null ? "unavailable" : `${signedMusdc(row.realizedCollateralMicro)} mUSDC`} · {row.realizedBaskets} of {row.completedBaskets} baskets fully evidenced</p>
+              <p>Realized result {row.realizedCollateralMicro === null ? "unavailable" : signedUsdMicro(row.realizedCollateralMicro)} · {row.realizedBaskets} of {row.completedBaskets} baskets fully evidenced</p>
             </li>)}
           </ul>
         </section>
@@ -213,7 +211,7 @@ function OperatorSession() {
           {analytics.opportunityCoverage.truncated ? <p className="text-sm text-held">Observation coverage capped.</p> : null}
           <ul className="mt-2 space-y-1 text-sm">
             {analytics.opportunityCoverage.rows.map(row => <li key={`${row.cohort}:${row.strategy}:${row.budgetMicro}`}>
-              {row.cohort === "candidate" ? "Candidate" : "Reviewed"} · {row.strategy.toUpperCase()} · {musdc(row.budgetMicro)} mUSDC
+              {row.cohort === "candidate" ? "Candidate" : "Reviewed"} · {row.strategy.toUpperCase()} · {usdMicro(row.budgetMicro)}
               {row.quotedSamples ? ` · ${row.positiveWindows} positive windows · ${row.sampledPositiveSeconds}s sampled positive` : " · No recorded estimates"}
             </li>)}
           </ul>
@@ -223,12 +221,13 @@ function OperatorSession() {
             <ul className="space-y-1">
               {analytics.opportunityCoverage.feeSensitivity.filter(row => row.quotedSamples > 0).map(row =>
                 <li key={`${row.source}:${row.strategy}:${row.budgetMicro}:${row.feeBps}`}>
-                  {row.source === "controlled_demo" ? "Controlled" : "Independent"} · {row.strategy.toUpperCase()} · {musdc(row.budgetMicro)} mUSDC · {row.feeBps} bps · {row.positiveWindows} passing windows · {row.sampledPositiveSeconds}s sampled positive
+                  {row.source === "controlled_demo" ? "Controlled" : "Independent"} · {row.strategy.toUpperCase()} · {usdMicro(row.budgetMicro)} · {row.feeBps} bps · {row.positiveWindows} passing windows · {row.sampledPositiveSeconds}s sampled positive
                 </li>)}
             </ul>
           </details> : null}
         </section>
       </> : null}
+      </div>
     </Shell>
   );
 }

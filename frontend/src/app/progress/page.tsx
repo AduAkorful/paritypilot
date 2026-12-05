@@ -1,14 +1,7 @@
-import type { Metadata } from "next";
-import { Suspense } from "react";
-import { ProgressView } from "@/components/progress-view";
-import { Shell } from "@/components/shell";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Progress" };
-
-export default function Page() {
-  return (
-    <Suspense fallback={<Shell current="Review" step="rehearse"><p className="text-sm text-muted">Reading the basket.</p></Shell>}>
-      <ProgressView />
-    </Suspense>
-  );
+// Buying progress now lives on the basket page. Old links keep working.
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const { id } = await searchParams;
+  redirect(typeof id === "string" && id ? `/basket/${encodeURIComponent(id)}` : "/positions");
 }

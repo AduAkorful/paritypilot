@@ -1,14 +1,7 @@
-import type { Metadata } from "next";
-import { Suspense } from "react";
-import { RecoverView } from "@/components/recover-view";
-import { Shell } from "@/components/shell";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Recovery" };
-
-export default function Page() {
-  return (
-    <Suspense fallback={<Shell current="Positions" step="rehearse"><p className="text-sm text-muted">Reading recovery.</p></Shell>}>
-      <RecoverView />
-    </Suspense>
-  );
+// Selling back now lives on the basket page. Old links keep working and open that option.
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const { id } = await searchParams;
+  redirect(typeof id === "string" && id ? `/basket/${encodeURIComponent(id)}#sell-back` : "/positions");
 }

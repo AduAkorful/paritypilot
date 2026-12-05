@@ -10,7 +10,13 @@ export function basketChallengeMessage(c: WalletBasketChallenge, expected: { wal
   return walletBasketMessage(c);
 }
 export class WalletRequestError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly detail?: Record<string, string>) { super(message); }
+}
+
+function detailOf(data: unknown): Record<string, string> | undefined {
+  const detail = (data as { detail?: unknown } | null)?.detail;
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return undefined;
+  return Object.fromEntries(Object.entries(detail).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
 type WalletRequest = {
@@ -37,7 +43,7 @@ export async function requestWalletPurpose(input: WalletRequest, authorization: 
     });
     const data = await result.json().catch(() => null);
     assertCurrent();
-    if (!result.ok) throw new WalletRequestError(result.status, data?.error ?? `Wallet request failed (${result.status}).`);
+    if (!result.ok) throw new WalletRequestError(result.status, data?.error ?? `Wallet request failed (${result.status}).`, detailOf(data));
     return data;
   }
   const read = isWalletSessionRead(authorization.path, input.body.action) ? readSession(origin, input.wallet) : null;
@@ -49,7 +55,7 @@ export async function requestWalletPurpose(input: WalletRequest, authorization: 
     const data = await result.json().catch(() => null);
     assertCurrent();
     if (result.status === 403) clearReadSession(origin, input.wallet, read.token);
-    if (!result.ok) throw new WalletRequestError(result.status, data?.error ?? `Wallet request failed (${result.status}).`);
+    if (!result.ok) throw new WalletRequestError(result.status, data?.error ?? `Wallet request failed (${result.status}).`, detailOf(data));
     return data;
   }
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
@@ -65,7 +71,7 @@ export async function requestWalletPurpose(input: WalletRequest, authorization: 
   const result = await fetch(`${origin}${authorization.path}`, { method: "POST", headers: { "content-type": "application/json", "x-wallet-public-key": input.wallet, "x-wallet-challenge": challenge.id, "x-wallet-signature": btoa(String.fromCharCode(...signature)) }, body, signal: input.signal, redirect: "error", cache: "no-store" });
   if (!result.ok) {
     const error = await result.json().catch(() => ({})) as { error?: string };
-    throw new WalletRequestError(result.status, error?.error ?? `Wallet request failed (${result.status}).`);
+    throw new WalletRequestError(result.status, error?.error ?? `Wallet request failed (${result.status}).`, detailOf(error));
   }
   // A submit may have reached the server even if the wallet changes during the request.
   const data = await result.json();
@@ -94,5 +100,5 @@ export function basketObservationFresh(observedAtUnix: number | undefined, nowUn
 
 /** Acquisition remains incomplete even when a later leg is pending. */
 export function hasIncompleteAcquisitions(legs: readonly { status: string }[]): boolean {
-  return legs.some(leg => leg.status === "reconciled") && !legs.every(leg => leg.status === "reconciled");
+  return legs.some(leg => leg.status === "reconciled") && !legs.every(leg => leg.status === "reconciled" || leg.status === "skipped");
 }

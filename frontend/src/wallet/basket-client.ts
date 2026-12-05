@@ -13,7 +13,7 @@ function matchesBasket(result: TrackedBasket | null, wallet: string) {
     Number.isSafeInteger(result.version) && result.version >= 0 &&
     (manualBasketStatus(result.basket) === result.status || (result.status === "pending" &&
       new Set(result.attempts.filter(attempt => ["broadcasting", "submitted", "unknown"].includes(attempt.state))
-        .map(attempt => attempt.leg)).size === 3));
+        .map(attempt => attempt.leg)).size === result.basket.legs.filter(leg => leg.status !== "skipped").length));
 }
 
 async function readBasket<T extends TrackedBasket>(session: Session, body: Record<string, unknown>): Promise<T> {
@@ -35,6 +35,8 @@ export async function listTrackedBaskets(session: Session): Promise<TrackedBaske
 
 export async function trackManualBasket(session: Session, input: {
   requestId: string; groupAddress: string; budgetMicro: bigint; acknowledgeManualRisk: true; strategy?: "yes" | "no"; yesRiskReviewVersion?: number;
+  /** Set together to record a position that backs one outcome instead of a basket. */
+  targetLeg?: 0 | 1 | 2; minWinPayoutMicro?: bigint;
 }): Promise<TrackedBasket> {
   const { requestId, groupAddress, budgetMicro, acknowledgeManualRisk } = input;
   if (!isSolanaAddress(groupAddress) || !validTrackingBudget(budgetMicro.toString()) || acknowledgeManualRisk !== true) {
@@ -42,8 +44,10 @@ export async function trackManualBasket(session: Session, input: {
   }
   const result = await readBasket(session, {
     action: "create", requestId, groupAddress, budgetMicro: budgetMicro.toString(), acknowledgeManualRisk, strategy: input.strategy, yesRiskReviewVersion: input.yesRiskReviewVersion,
+    ...(input.targetLeg === undefined ? {} : { targetLeg: input.targetLeg, minWinPayoutMicro: input.minWinPayoutMicro?.toString() }),
   });
-  if (result.groupAddress !== groupAddress || result.budgetMicro !== budgetMicro.toString() || (result.strategy ?? "no") !== (input.strategy ?? "no")) {
+  if (result.groupAddress !== groupAddress || result.budgetMicro !== budgetMicro.toString() || (result.strategy ?? "no") !== (input.strategy ?? "no") ||
+      (result.targetLeg ?? null) !== (input.targetLeg ?? null)) {
     throw new Error("Basket response did not match the selected market and budget.");
   }
   return result;
