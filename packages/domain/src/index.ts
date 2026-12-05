@@ -19,12 +19,16 @@ export {
   DEFAULT_BUDGET_MICRO,
   DEFAULT_SLIPPAGE_BPS,
   MAX_BUDGET_MICRO,
+  APPROVAL_WINDOW_SECONDS,
+  AUTOMATIC_BASKET_LIMIT_MICRO,
+  AUTOMATIC_WALLET_MARKET_LIMIT_MICRO,
   MUSDC_SYMBOL,
   PRESET_BUDGETS_MICRO,
   QUOTE_MAX_AGE_SECONDS,
   compareByProtectedSurplus,
   displayedDrift,
   evaluateBasket,
+  evaluateCompletion,
   evaluateFixedQuotes,
   musdc,
   protectedPayout,
@@ -68,7 +72,7 @@ export type {
   LegQuoter,
   LegQuoteResult,
 } from "./surplus.js";
-export { createManualBasket, transitionManualBasket, manualBasketStatus } from "./manual-execution.js";
+export { createManualBasket, manualBasketLegs, transitionManualBasket, manualBasketStatus } from "./manual-execution.js";
 export type { ManualBasket, ManualEvent, ManualLeg, ManualLegStatus } from "./manual-execution.js";
 export { calculateBasketExposure, calculateStrategyPayouts, minimumFillExposure } from "./exposure.js";
 export type { BasketExposure, ExposureLeg, OutcomeExposure } from "./exposure.js";
@@ -116,6 +120,8 @@ export { lpSharePercentage } from "./lp-share.js";
 export type { MarketReview, ScannerRow, ScannerCatalog, ScannerMarket, MarketHistoryWindow, HistoricalClosePrices, ScannerHistory, ScannerSizing } from "./scanner-contract.js";
 export type { PortfolioAmount, PortfolioHolding, PortfolioPosition, PortfolioBasket, WalletPositions, WalletActivityEntry, UnresolvedWalletAttempt, WalletActivity } from "./portfolio-contract.js";
 export { allowedOperatorAction, operatorChallengeMessage } from "./operator-contract.js";
+export { CREATOR_OVERDUE_LIMIT, CREATOR_OVERDUE_SECONDS, creatorBlocksListing, summarizeCreator, summarizeCreators } from "./creator.js";
+export type { CreatorMarket, CreatorRecord } from "./creator.js";
 export type { OperatorChallenge, OperatorReadinessReport, CatalogReviewDecision, CatalogReviewRecord } from "./operator-contract.js";
 export type { AlertSettings, InboxAcknowledgement, NotificationItem, WalletAlerts, WalletInbox } from "./inbox-contract.js";
 export type { ActivityClassification, AnalyticsReport } from "./intelligence-contract.js";
@@ -125,3 +131,7 @@ export type {
   WalletMarketDiscovery, WalletMarketSelection, WalletSettlement,
 } from "./wallet-workflow-contract.js";
 export { summarizeClaimAllocations } from "./wallet-workflow-contract.js";
+export { signedDriftPpm, summarizeBasketEffects, summarizeParityWindow, paritySpark, rankParity } from "./public-metrics.js";
+export type { BasketEffect, ParityWindow, ParityMarket, ParityReport, PublicStats } from "./public-metrics.js";
+export { compareOutcomeRoutes, outcomeRouteView, outcomeRouteLegs, outcomeRouteOf, outcomeRouteSide, sizeOutcomeRoute } from "./outcome.js";
+export type { HeldOutcomeLeg, OutcomeBoardView, OutcomeChoiceView, OutcomeComparison, OutcomeQuoteView, OutcomeRouteView, OutcomeLeg, OutcomeQuoter, OutcomeRoute, OutcomeRouteQuote, OutcomeRouteResult, OutcomeSide } from "./outcome.js";

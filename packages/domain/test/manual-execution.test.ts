@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createManualBasket, manualBasketStatus, transitionManualBasket as step } from "../src/manual-execution.js";
+import { createManualBasket, manualBasketLegs, manualBasketStatus, transitionManualBasket as step } from "../src/manual-execution.js";
 
 const basket = () => createManualBasket("basket", "wallet", ["a", "b", "c"]);
 const prepare = (leg: 0 | 1 | 2) => ({ type: "prepare", leg, wallet: "wallet", attemptId: `attempt${leg}`, quoteId: `quote${leg}` } as const);
@@ -82,4 +82,24 @@ test("a finalized atomic failure stops the basket without inventing acquired amo
   assert.equal(manualBasketStatus(stopped), "stopped");
   assert.ok(stopped.legs.every(leg => leg.status === "failed" && leg.acquiredMicro === null && leg.signature === "one-signature"));
   assert.throws(() => step(stopped, { type: "atomic_reconciled", attemptId: "atomic", quoteId: "quote", signature: "one-signature", acquiredMicro: ["1", "1", "1"] }));
+});
+
+test("a position on one outcome skips the legs it does not buy and completes on the rest", () => {
+  // Backing the middle outcome by buying NO on the two others.
+  let state = step(createManualBasket("basket", "wallet", ["a", "b", "c"], [0, 2]), { type: "acknowledge" });
+  assert.deepEqual(state.legs.map(leg => leg.status), ["ready", "skipped", "ready"]);
+  assert.deepEqual(manualBasketLegs(state), [0, 2]);
+  assert.throws(() => step(state, prepare(1)));
+  assert.throws(() => step(state, prepare(2)));
+  for (const leg of [0, 2] as const) {
+    state = step(step(step(step(state, prepare(leg)), submit(leg)), confirm(leg)), reconcile(leg));
+    assert.equal(manualBasketStatus(state), leg === 2 ? "complete" : "partial");
+  }
+  assert.equal(state.legs[1].status, "skipped");
+
+  // Buying YES on one outcome is a single buy.
+  let single = step(createManualBasket("single", "wallet", ["a", "b", "c"], [1]), { type: "acknowledge" });
+  assert.equal(manualBasketStatus(single), "empty");
+  single = step(step(step(step(single, prepare(1)), submit(1)), confirm(1)), reconcile(1));
+  assert.equal(manualBasketStatus(single), "complete");
 });

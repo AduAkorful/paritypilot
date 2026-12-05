@@ -17,6 +17,8 @@ export type TrackedBasket = {
   groupAddress: string;
   budgetMicro: string;
   strategy?: "yes" | "no";
+  /** Set when the position backs one outcome: YES on this leg, or NO on the two others, as `strategy` says. */
+  targetLeg?: 0 | 1 | 2 | null;
   version: number;
   basket: ManualBasket;
   status: ReturnType<typeof manualBasketStatus>;

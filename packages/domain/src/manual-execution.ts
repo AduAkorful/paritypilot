@@ -1,5 +1,6 @@
 /** Pure workflow model. It neither signs nor authorizes chain transactions. */
-export type ManualLegStatus = "ready" | "awaiting_signature" | "submitted" | "unknown" | "confirmed" | "reconciled" | "failed";
+/** "skipped" marks a leg the position does not use: backing one outcome buys one or two of the three. */
+export type ManualLegStatus = "skipped" | "ready" | "awaiting_signature" | "submitted" | "unknown" | "confirmed" | "reconciled" | "failed";
 export type ManualLeg = {
   address: string;
   status: ManualLegStatus;
@@ -30,13 +31,18 @@ export type ManualEvent =
   | { type: "atomic_failed"; attemptId: string; quoteId: string; signature: string }
   | { type: "wallet_changed" };
 
-export function createManualBasket(id: string, wallet: string, addresses: [string, string, string]): ManualBasket {
+export function createManualBasket(id: string, wallet: string, addresses: [string, string, string], active: readonly number[] = [0, 1, 2]): ManualBasket {
   if (!id || !wallet || addresses.some((address) => !address) || new Set(addresses).size !== 3) throw new Error("Invalid basket identity");
+  if (active.length === 0 || new Set(active).size !== active.length || active.some(leg => !Number.isInteger(leg) || leg < 0 || leg > 2)) throw new Error("Invalid basket legs");
   return {
     id, wallet, acknowledged: false, stopped: false,
-    legs: addresses.map((address) => ({ address, status: "ready", attemptId: null, quoteId: null, signature: null, acquiredMicro: null })) as ManualBasket["legs"],
+    legs: addresses.map((address, index) => ({ address, status: active.includes(index) ? "ready" : "skipped", attemptId: null, quoteId: null, signature: null, acquiredMicro: null })) as ManualBasket["legs"],
   };
 }
+
+/** The legs this position buys, in order. */
+export const manualBasketLegs = (basket: Pick<ManualBasket, "legs">) => basket.legs.flatMap((leg, index) => leg.status === "skipped" ? [] : [index as Index]);
+const done = (leg: ManualLeg) => leg.status === "reconciled" || leg.status === "skipped";
 
 /** Callers must persist each transition and enforce quote, simulation and chain checks separately. */
 export function transitionManualBasket(basket: ManualBasket, event: ManualEvent): ManualBasket {
@@ -73,7 +79,7 @@ export function transitionManualBasket(basket: ManualBasket, event: ManualEvent)
   if (event.type === "prepare") {
     if (next.stopped || !next.acknowledged || event.wallet !== next.wallet || !event.attemptId || !event.quoteId) throw new Error("Manual approval requirements not met");
     if (leg.status !== "ready" || next.legs.some((item) => item.attemptId === event.attemptId)) throw new Error("Attempt already used");
-    if (next.legs.some((item, index) => index < event.leg && item.status !== "reconciled") || next.legs.some((item, index) => index !== event.leg && ["awaiting_signature", "submitted", "unknown", "confirmed"].includes(item.status))) throw new Error("Previous attempt requires reconciliation");
+    if (next.legs.some((item, index) => index < event.leg && !done(item)) || next.legs.some((item, index) => index !== event.leg && ["awaiting_signature", "submitted", "unknown", "confirmed"].includes(item.status))) throw new Error("Previous attempt requires reconciliation");
     leg.status = "awaiting_signature"; leg.attemptId = event.attemptId; leg.quoteId = event.quoteId;
     return next;
   }
@@ -104,7 +110,7 @@ export function transitionManualBasket(basket: ManualBasket, event: ManualEvent)
 }
 
 export function manualBasketStatus(basket: ManualBasket): "complete" | "partial" | "pending" | "stopped" | "empty" {
-  if (basket.legs.every((leg) => leg.status === "reconciled")) return "complete";
+  if (basket.legs.every(done)) return "complete";
   if (basket.legs.some((leg) => ["submitted", "unknown", "confirmed"].includes(leg.status))) return "pending";
   if (basket.legs.some((leg) => leg.status === "reconciled")) return "partial";
   return basket.stopped ? "stopped" : "empty";
