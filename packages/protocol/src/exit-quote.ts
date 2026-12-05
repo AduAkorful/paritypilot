@@ -1,7 +1,7 @@
 import type { GroupMarketAccount, MarketAccount, PmAmmClient } from "@pm-amm/sdk";
 import { PublicKey, ComputeBudgetProgram, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { AccountLayout, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { proofQuoteMicro } from "@paritypilot/domain";
+import { APPROVAL_WINDOW_SECONDS, proofQuoteMicro } from "@paritypilot/domain";
 import { observeProofBalances } from "./proof-read.js";
 import { marketState, quoteSwap, minOutput } from "./pm-amm-helpers.js";
 import { assertDevnetSendAllowed, type NetworkConfig } from "./network.js";
@@ -94,7 +94,7 @@ export async function prepareOutcomeExit(client: PmAmmClient, network: NetworkCo
       BigInt(values[0]!) - BigInt(beforeCollateral) < BigInt(floor) || values[otherIndex] !== beforeOther)) {
     throw new Error("Recovery simulation disagreed with the committed quantities");
   }
-  const expiresAtMs = startedAt + 5_000;
+  const expiresAtMs = startedAt + APPROVAL_WINDOW_SECONDS * 1_000;
   if (limit && Date.now() >= expiresAtMs) throw new Error("Recovery quote expired");
   return { transaction: unsigned, expiresAtMs, blockhashContextSlot: blockhashContext.slot, lastValidBlockHeight: latest.lastValidBlockHeight, creatorAuthority: account.authority.toBase58(), preview: {
     mint: mint.toBase58(), quantityMicro: quantity.toString(), quotedOutputMicro: expected, minimumOutputMicro: String(floor),

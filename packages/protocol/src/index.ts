@@ -10,8 +10,9 @@ export {
   loadPublicNetworkConfig,
 } from "./network.js";
 export type { NetworkConfig } from "./network.js";
+export { createFailoverFetch, rpcFetchFor } from "./rpc-failover.js";
 export type { CatalogReadRow, QuoteAccountSnapshot } from "./groups.js";
-export { decodeAccountName, decodeQuoteSnapshot, mapGroupAccount, openReadClient, readCatalogRows, readObservedGroups, readQuoteGroup } from "./groups.js";
+export { decodeAccountName, decodeQuoteSnapshot, mapGroupAccount, openReadClient, readCatalogRows, readObservedGroups, readQuoteGroup, readQuoteGroups } from "./groups.js";
 export { fetchMarkets, marketState, minOutput, quoteSwap } from "./pm-amm-helpers.js";
 export type { MarketState, SwapQuote } from "./pm-amm-helpers.js";
 export { readSettlementSnapshot } from "./settlement-read.js";
@@ -28,9 +29,10 @@ export type { ProofWatch, ProofObservation } from "./proof-read.js";
 export { readWalletTokenInventory } from "./inventory.js";
 export { readSimulatedExit, prepareOutcomeExit } from "./exit-quote.js";
 export { analyzeMarketSizes } from "./size-analysis.js";
+export { compareOutcomeMarkets } from "./outcome-quote.js";
 export { readLpPosition, readLpPositions } from "./lp-position.js";
 export type { AtomicApproval } from "./manual-buy-preview.js";
-export { prepareAtomicBasketExit, ManualBuyPreviewBlocked, composeAtomicNoTransaction, prepareAtomicManualBuy, prepareManualBuy, previewManualBuy } from "./manual-buy-preview.js";
+export { prepareAtomicBasketExit, ManualBuyPreviewBlocked, CompletionAtLoss, composeAtomicNoTransaction, prepareAtomicManualBuy, prepareManualBuy, previewManualBuy } from "./manual-buy-preview.js";
 export type { ManualLegPreview } from "./manual-buy-preview.js";
 export { readBasketNoBalances } from "./basket-balances.js";
 export { ClaimBlocked, prepareClaim, readClaimTerms } from "./claim.js";

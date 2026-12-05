@@ -1,7 +1,7 @@
 import type { GroupMarketAccount, MarketAccount, PmAmmClient } from "@pm-amm/sdk";
 import { AccountLayout, MintLayout, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { ComputeBudgetProgram, PACKET_DATA_SIZE, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, Transaction, VersionedTransaction, type AccountInfo } from "@solana/web3.js";
-import { QUOTE_MAX_AGE_SECONDS, REGULAR_CUTOFF_SECONDS, classifyGroup, compareBasketSizes, evaluateBasket, proofQuoteGapPpb, type LegQuoter, type SourceClassification, type Strategy } from "@paritypilot/domain";
+import { APPROVAL_WINDOW_SECONDS, QUOTE_MAX_AGE_SECONDS, REGULAR_CUTOFF_SECONDS, classifyGroup, compareBasketSizes, evaluateBasket, evaluateCompletion, outcomeRouteLegs, outcomeRouteOf, proofQuoteGapPpb, sizeOutcomeRoute, type LegQuoter, type OutcomeRouteQuote, type SourceClassification, type Strategy } from "@paritypilot/domain";
 import { mapGroupAccount } from "./group-map.js";
 import { minOutput, quoteSwap } from "./pm-amm-helpers.js";
 import { tryQuoteOutcomeBuy } from "./leg-quote.js";
@@ -28,7 +28,61 @@ type PreviewInput = {
   strategy?: Strategy;
   reconciledFirstLeg?: { spent: bigint; acquired: bigint; walletNo: bigint };
   reconciledSecondLeg?: { spent: bigint; acquired: bigint; walletNo: bigint };
+  /** The user saw and accepted that finishing this partly filled basket locks in a loss. */
+  acceptLockedLoss?: boolean;
+  /**
+   * Backing one outcome instead of buying the basket: YES on the target, or NO on the two others, as
+   * `strategy` says. `held` are this position's legs already bought. `minWinPayoutMicro` is what the holder
+   * was shown when they chose the route; terms more than a slippage step worse than it are refused.
+   */
+  outcome?: { target: 0 | 1 | 2; held: readonly PriorLeg[]; minWinPayoutMicro: bigint | null };
 };
+type PriorLeg = { leg: 0 | 1 | 2; spent: bigint; acquired: bigint; walletNo: bigint };
+
+/** Which leg this preview buys, and the legs of the same position bought before it. */
+function plannedLeg(input: PreviewInput): { legIndex: 0 | 1 | 2; prior: PriorLeg[] } {
+  if (!input.outcome) {
+    const prior: PriorLeg[] = [];
+    if (input.reconciledFirstLeg) prior.push({ leg: 0, ...input.reconciledFirstLeg });
+    if (input.reconciledSecondLeg) prior.push({ leg: 1, ...input.reconciledSecondLeg });
+    return { legIndex: input.reconciledSecondLeg ? 2 : input.reconciledFirstLeg ? 1 : 0, prior };
+  }
+  const order = outcomeRouteLegs(outcomeRouteOf(input.strategy ?? "no"), input.outcome.target, 3);
+  const next = order.find(leg => !input.outcome!.held.some(held => held.leg === leg));
+  if (next === undefined) throw new ManualBuyPreviewBlocked("Every buy of this position is already complete.");
+  return { legIndex: next as 0 | 1 | 2, prior: [...input.outcome.held] };
+}
+
+// A fresh quote may be this much worse than the terms the holder chose before the buy is refused.
+const OUTCOME_TOLERANCE_BPS = 100n;
+
+function evaluateOutcome(accounts: MarketAccount[], input: PreviewInput, nowUnix: number) {
+  const outcome = input.outcome!, strategy = input.strategy ?? "no";
+  const result = sizeOutcomeRoute((side, leg, amount) => {
+    const quote = tryQuoteOutcomeBuy(accounts[leg]!, amount, nowUnix, side);
+    return quote ? { ok: true, quote: { input: amount, expectedOutput: quote.expectedOutputMicro, minimumOutput: quote.minimumOutputMicro, fee: quote.feeMicro } } : { ok: false, reason: "unquotable" };
+  }, 3, outcome.target, outcomeRouteOf(strategy), { capitalMicro: input.budgetMicro }, outcome.held.map(({ leg, spent, acquired }) => ({ leg, spent, acquired })));
+  if (!result.ok) throw new ManualBuyPreviewBlocked(result.reason === "too_small" ? "The amount left is too small to buy the next outcome." : "This market cannot be quoted right now.");
+  const quote: OutcomeRouteQuote = result.quote;
+  if (outcome.minWinPayoutMicro !== null && quote.winPayoutMicro * 10_000n < outcome.minWinPayoutMicro * (10_000n - OUTCOME_TOLERANCE_BPS)) {
+    throw new ManualBuyPreviewBlocked("The price moved since you chose this route. Go back to the market to see current terms.");
+  }
+  const legs: Array<{ input: bigint; expectedOutput: bigint; minimumOutput: bigint; fee: bigint } | undefined> = [undefined, undefined, undefined];
+  for (const leg of quote.legs) legs[leg.leg] = leg;
+  return {
+    legs, totalSpendMicro: quote.spendMicro, protectedPayoutMicro: quote.otherwisePayoutMicro,
+    // For one outcome there is no result-independent profit: these are the profit if the outcome wins.
+    protectedSurplusMicro: quote.winProfitMicro, optimisticSurplusMicro: quote.expectedWinProfitMicro, outcome: quote,
+    lockedLossMicro: 0n, worstIfStoppedMicro: null as bigint | null,
+  };
+}
+
+/** Finishing would lock in a loss that is still smaller than the worst case of stopping. */
+export class CompletionAtLoss extends ManualBuyPreviewBlocked {
+  constructor(readonly lockedLossMicro: bigint, readonly worstIfStoppedMicro: bigint) {
+    super("Finishing this basket now locks in a loss, which is smaller than the worst case of stopping. Accept the loss to continue.");
+  }
+}
 
 function evaluatePurchase(accounts: MarketAccount[], input: PreviewInput, nowUnix: number) {
   const strategy = input.strategy ?? "no";
@@ -38,9 +92,16 @@ function evaluatePurchase(accounts: MarketAccount[], input: PreviewInput, nowUni
   };
   const { budgetMicro, reconciledFirstLeg, reconciledSecondLeg } = input;
   if (strategy === "no") {
-    const result = evaluateBasket(quoter, { budgetMicro, nowUnix, quotedAtUnix: nowUnix, solFeeLamports: 0n, reconciledFirstLeg, reconciledSecondLeg });
-    if (!result.ok) throw new ManualBuyPreviewBlocked(`No positive protected basket quote is available (${result.reason}).`);
-    return result;
+    const request = { budgetMicro, nowUnix, quotedAtUnix: nowUnix, solFeeLamports: 0n, reconciledFirstLeg, reconciledSecondLeg };
+    const result = evaluateBasket(quoter, request);
+    if (result.ok) return { ...result, lockedLossMicro: 0n, worstIfStoppedMicro: null };
+    // A partly filled basket may be worth finishing at a small loss to remove directional exposure.
+    const completion = reconciledFirstLeg ? evaluateCompletion(quoter, request) : null;
+    if (completion?.ok) {
+      if (completion.lockedLossMicro > 0n && input.acceptLockedLoss !== true) throw new CompletionAtLoss(completion.lockedLossMicro, completion.worstIfStoppedMicro);
+      return completion;
+    }
+    throw new ManualBuyPreviewBlocked(`No positive protected basket quote is available (${result.reason}).`);
   }
 
   const committed = [reconciledFirstLeg, reconciledSecondLeg].flatMap(leg => leg ? [{ input: leg.spent, expectedOutput: leg.acquired, minimumOutput: leg.acquired, fee: 0n }] : []);
@@ -99,7 +160,7 @@ export async function prepareManualBuy(input: PreviewInput) {
 
   // A changed account or unaligned simulation bank requires a completely new quote.
   for (let attempt = 0; attempt < 3; attempt++) {
-    const preview = await previewAtCurrentBank(input, markets[input.reconciledSecondLeg ? 2 : input.reconciledFirstLeg ? 1 : 0]);
+    const preview = await previewAtCurrentBank(input, markets[plannedLeg(input).legIndex]);
     if (preview) return preview;
   }
   throw new ManualBuyPreviewBlocked("Devnet moved before simulation could use the quote snapshot. Verify and preview again.");
@@ -289,10 +350,9 @@ async function prepareAtomicBasket(input: PreviewInput, exit?: readonly { sell: 
 }
 
 async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
-  const { client, wallet, groupAddress, markets, budgetMicro, reconciledFirstLeg, reconciledSecondLeg } = input;
-  const legIndex: 0 | 1 | 2 = reconciledSecondLeg ? 2 : reconciledFirstLeg ? 1 : 0;
-  const priorLegs = [reconciledFirstLeg, reconciledSecondLeg];
-  const alreadySpent = priorLegs.reduce((sum, leg) => sum + (leg?.spent ?? 0n), 0n);
+  const { client, wallet, groupAddress, markets, budgetMicro } = input;
+  const { legIndex, prior: priorLegs } = plannedLeg(input);
+  const alreadySpent = priorLegs.reduce((sum, leg) => sum + leg.spent, 0n);
   const { connection } = client;
   const mints = [client.collateralMint, client.yesMint(market), client.noMint(market)] as const;
   const atas = mints.map(mint => getAssociatedTokenAddressSync(mint, wallet));
@@ -301,7 +361,7 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
   const strategy = input.strategy ?? "no";
   const selected = strategy === "yes" ? 1 : 2;
   const other = selected === 1 ? 2 : 1;
-  const priorMints = markets.slice(0, legIndex).map(key => strategy === "yes" ? client.yesMint(key) : client.noMint(key));
+  const priorMints = priorLegs.map(prior => strategy === "yes" ? client.yesMint(markets[prior.leg]) : client.noMint(markets[prior.leg]));
   const keys = [groupAddress, ...markets, SYSVAR_CLOCK_PUBKEY, wallet, ...mints, ...atas];
   keys.push(...priorMints.map(mint => getAssociatedTokenAddressSync(mint, wallet)));
   const { context, value } = await connection.getMultipleAccountsInfoAndContext(keys, {
@@ -339,7 +399,7 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
     throw new ManualBuyPreviewBlocked("Live group failed the basket identity, lifecycle or cutoff checks.");
   }
 
-  const basket = evaluatePurchase(accounts, input, nowUnix);
+  const basket = input.outcome ? evaluateOutcome(accounts, input, nowUnix) : evaluatePurchase(accounts, input, nowUnix);
 
   accountData(walletInfo, SystemProgram.programId, "Wallet needs a funded devnet SOL account.");
   const availableLamports = checkedLamports(walletInfo!.lamports);
@@ -375,7 +435,7 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
   if (packetBytes > PACKET_DATA_SIZE) throw new ManualBuyPreviewBlocked("Unsigned transaction exceeds the Solana packet limit.");
 
   const cutoff = observed.endUnix - (decision.lane === "regular" ? REGULAR_CUTOFF_SECONDS : 0);
-  const expiresAtMs = readStartedAtMs + Math.min(QUOTE_MAX_AGE_SECONDS, cutoff - nowUnix) * 1_000;
+  const expiresAtMs = readStartedAtMs + Math.min(APPROVAL_WINDOW_SECONDS, cutoff - nowUnix) * 1_000;
   if (Date.now() >= expiresAtMs) return null;
   const [fee, simulation, baseline] = await Promise.all([
     connection.getFeeForMessage(message, "confirmed"),
@@ -439,12 +499,20 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
     decimals: 6, quoteSlot: String(slot), simulationSlot: String(simulationSlot), quotedAtChainUnix: nowUnix, simulatedAtChainUnix: simulationUnix, cutoffUnix: cutoff, expiresAtMs,
     budgetMicro: budgetMicro.toString(), totalQuotedBasketSpendMicro: basket.totalSpendMicro.toString(),
     protectedSurplusMicro: basket.protectedSurplusMicro.toString(), optimisticSurplusMicro: basket.optimisticSurplusMicro.toString(),
+    lockedLossMicro: ("lockedLossMicro" in basket ? basket.lockedLossMicro : 0n).toString(),
+    worstIfStoppedMicro: "worstIfStoppedMicro" in basket && basket.worstIfStoppedMicro !== null ? basket.worstIfStoppedMicro.toString() : null,
     inputMicro: leg.input.toString(), expectedOutputMicro: leg.expectedOutput.toString(), minimumOutputMicro: leg.minimumOutput.toString(),
     quotedSwapFeeMicro: leg.fee.toString(), simulatedSpendMicro: simulatedSpend.toString(), simulatedOutputMicro: simulatedOutput.toString(),
     observedQuoteGapPpb: proofQuoteGapPpb(leg.expectedOutput.toString(), simulatedOutput.toString()),
     networkFeeLamports: networkFee.toString(), accountRentLamports: accountRent.toString(),
     simulatedAccountCreations: atas.filter((_, i) => !before[i]).map(String),
     packetBytes, unitsConsumed: simulation.value.unitsConsumed ?? null,
+    // Present only when backing one outcome: the position's payouts once every buy has filled at its minimum.
+    outcome: "outcome" in basket ? {
+      target: basket.outcome.target, route: basket.outcome.route, spendMicro: basket.outcome.spendMicro.toString(),
+      winPayoutMicro: basket.outcome.winPayoutMicro.toString(), otherwisePayoutMicro: basket.outcome.otherwisePayoutMicro.toString(),
+      allNoPayoutMicro: basket.outcome.allNoPayoutMicro.toString(), atRiskMicro: basket.outcome.atRiskMicro.toString(),
+    } : null,
   };
   return { preview, transaction: unsigned, blockhashContextSlot: recent.context.slot, lastValidBlockHeight: recent.value.lastValidBlockHeight };
 }
