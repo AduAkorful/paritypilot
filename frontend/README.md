@@ -1,7 +1,13 @@
-# Frontend integration shell
+# ParityPilot web app
 
-The temporary ParityPilot presentation has been removed pending the UI prototype. The Next.js App Router shell intentionally renders no product screens.
+Next.js App Router frontend for ParityPilot. It covers market discovery, basket sizing, trade review, per-leg wallet signing, execution progress and recovery, positions, claims and alerts.
 
-Wallet connection, message-authentication, transaction-signing, and funding integration modules remain under `src/wallet`; they contain no market fixtures and do not enable application trading. Protocol and devnet configuration remain owned by `packages/protocol`.
+```bash
+NEXT_PUBLIC_BACKEND_URL=http://localhost:4000 pnpm --filter frontend dev
+```
 
-Diagnostic quote scripts require explicit `PARITY_QUOTE_WALLET` and `PARITY_QUOTE_MARKET` inputs. Test-only synthetic fixtures stay within test files and protocol fixture data.
+- Market data, quotes, holdings and transaction results come from the backend API and the chain. The runtime UI contains no mock market data. Synthetic fixtures live only in tests.
+- `src/wallet` holds wallet connection (Wallet Standard wallets such as Phantom and Solflare, plus an optional browser-only Guest wallet), read sessions, transaction verification and signing.
+- Devnet, program and collateral configuration come from `NEXT_PUBLIC_` variables and are checked by `packages/protocol`.
+
+See the [root README](../README.md) for the product overview and setup.
