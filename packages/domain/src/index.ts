@@ -127,7 +127,7 @@ export type { AlertSettings, InboxAcknowledgement, NotificationItem, WalletAlert
 export type { ActivityClassification, AnalyticsReport } from "./intelligence-contract.js";
 export type { WalletLpDirectoryPage, WalletLpMarket, WalletLpPosition } from "./lp-contract.js";
 export type {
-  TrackedBasket, TrackedBasketInspection, TrackedBasketList, WalletExitEstimate, WalletMarketDirectoryEntry,
+  BasketSaleQuote, TrackedBasket, TrackedBasketInspection, TrackedBasketList, WalletExitEstimate, WalletMarketDirectoryEntry,
   WalletMarketDiscovery, WalletMarketSelection, WalletSettlement,
 } from "./wallet-workflow-contract.js";
 export { summarizeClaimAllocations } from "./wallet-workflow-contract.js";
@@ -135,3 +135,4 @@ export { signedDriftPpm, summarizeBasketEffects, summarizeParityWindow, paritySp
 export type { BasketEffect, ParityWindow, ParityMarket, ParityReport, PublicStats } from "./public-metrics.js";
 export { compareOutcomeRoutes, outcomeRouteView, outcomeRouteLegs, outcomeRouteOf, outcomeRouteSide, sizeOutcomeRoute } from "./outcome.js";
 export type { HeldOutcomeLeg, OutcomeBoardView, OutcomeChoiceView, OutcomeComparison, OutcomeQuoteView, OutcomeRouteView, OutcomeLeg, OutcomeQuoter, OutcomeRoute, OutcomeRouteQuote, OutcomeRouteResult, OutcomeSide } from "./outcome.js";
+export { profitRate, type ProfitRate } from "./profit-rate.js";

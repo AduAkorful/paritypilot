@@ -34,7 +34,24 @@ export type TrackedBasketList = {
   executionEnabled: false;
 };
 
+/**
+ * What selling everything a basket still holds returns now, beside what holding it pays. Quoted from pool state
+ * after fees and price impact; every sale is priced again before it is sent.
+ */
+export type BasketSaleQuote = {
+  observedAtUnix: number; validUntilUnix: number;
+  legs: { leg: number; quantityMicro: string; expectedMicro: string; minimumMicro: string }[];
+  expectedMicro: string; minimumMicro: string;
+  /** What the holdings being sold cost, when the records cover all of it. */
+  costMicro: string | null;
+  /** The lowest payout these holdings return if held to a normal resolution. */
+  holdMinimumMicro: string | null;
+  /** When trading closes. No settlement time is announced onchain, so this is the earliest it can settle. */
+  endUnix: number;
+};
+
 export type TrackedBasketInspection<Amount extends string | bigint = string> = TrackedBasket & {
+  sale?: BasketSaleQuote | null;
   receipts?: {
     acquisitionMicro: Amount | null; reductionMicro: Amount | null; claimMicro: Amount | null;
     realizedMicro: Amount | null; feeLamports: Amount; sharedFeeLamports: Amount;

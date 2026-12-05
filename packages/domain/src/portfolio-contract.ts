@@ -1,6 +1,7 @@
 import type { WalletReceipt } from "./ledger.js";
 import type { ManualBasket, manualBasketStatus } from "./manual-execution.js";
 import type { SettlementView } from "./settlement.js";
+import type { BasketSaleQuote } from "./wallet-workflow-contract.js";
 import type { settlementLifecycle } from "./settlement-preview.js";
 
 export type PortfolioAmount = { amount: string; decimals: number; symbol: string };
@@ -43,6 +44,8 @@ export type PortfolioBasket = {
   groupName?: string | null;
   createdAtUnix?: number | null;
   version: number;
+  /** Present for a complete basket on a market that is trading and priced. */
+  sale?: BasketSaleQuote | null;
   basket: ManualBasket;
   status: ReturnType<typeof manualBasketStatus>;
 } | {
