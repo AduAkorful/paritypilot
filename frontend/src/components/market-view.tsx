@@ -1,162 +1,298 @@
 "use client";
 
+import { marketOrigin } from "@/components/markets-shared";
+import { AlertMeButton } from "@/components/panel-dialog";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { type ScannerMarket } from "@paritypilot/domain";
-import { HundredLine, OutcomeMark } from "@/components/hundred-line";
-import { BasketQuoteSummary } from "@/components/basket-quote-summary";
+import { SCANNER_MAX_AGE_SECONDS, signedDriftPpm, type ScannerMarket } from "@paritypilot/domain";
+import { BasketDetails, BuyTicket, MobileBuyBar, useBuyTicket } from "@/components/buy-ticket";
+import { OutcomeTicket } from "@/components/outcome-ticket";
 import { LastRecordedPrices } from "@/components/last-recorded-prices";
+import { outcomeClass, ParityBar, pricePoints } from "@/components/parity-bar";
 import { Shell } from "@/components/shell";
 import { backendUrl } from "@/lib/backend";
 import { useQuoteClock } from "@/lib/quote-clock";
-import { useLoad } from "@/lib/load";
-import { musdc, surplusTone, yesPercent } from "@/lib/money";
-import { reasonLine, routeBudget } from "@/lib/rows";
-import { readScannerMarket } from "@/scanner/client";
+import { useLoad, type SeededLoad } from "@/lib/load";
+import { yesPercent } from "@/lib/money";
+import { gapMeaning, yesSumLabel } from "@/lib/parity";
+import { formatUtcDateTime, isoFromUnix } from "@/lib/time";
+import { routeBudget } from "@/lib/rows";
+import { readScannerMarket, type ScannerSizeView } from "@/scanner/client";
+import { creatorSummary, waitLabel } from "@/lib/creator";
 import { readMarketAvailability } from "@/wallet/market-availability";
 import { listenForMarketChanges } from "@/lib/live-events";
 
 const MarketHistory = dynamic(() => import("@/components/market-history").then(module => module.MarketHistory), {
-  loading: () => <p className="mt-8 text-sm text-muted">Market history loads when you reach it.</p>,
+  loading: () => <div className="card panel"><div className="skel" aria-hidden="true"><i /><i style={{ height: 150 }} /></div><p className="sr-only" role="status">Loading recorded history.</p></div>,
 });
 
-const hostedActions = [["buy", "Basket entry"], ["reduce", "Recovery sales"], ["claim", "Claims"]] as const;
+const hostedActions = [["buy", "Buying a basket"], ["reduce", "Selling back"], ["claim", "Collecting a payout"]] as const;
 
-export function MarketView({ group, initialMarket }: { group: string; initialMarket: ScannerMarket | null }) {
+const lifecycleChip: Record<ScannerMarket["lifecycle"], { label: string; tone: string }> = {
+  active: { label: "Open", tone: " good" },
+  pending_start: { label: "Not started", tone: " warn" },
+  resolution_pending: { label: "Awaiting result", tone: " warn" },
+  resolved: { label: "Settled", tone: "" },
+  cancelled: { label: "Cancelled", tone: " warn" },
+  unavailable: { label: "Unavailable", tone: " warn" },
+};
+
+type Side = "yes" | "no";
+
+export function MarketView({ group, initialMarket, initialSize = null }: {
+  group: string; initialMarket: ScannerMarket | null; initialSize?: SeededLoad<ScannerSizeView> | null;
+}) {
   const configured = backendUrl();
   const params = useSearchParams();
   const budget = routeBudget(params.get("budget"));
-  const strategy = params.get("strategy") === "yes" ? "yes" : "no";
+  const strategy: Side = params.get("strategy") === "yes" ? "yes" : "no";
   const [refresh, setRefresh] = useState(0);
   const marketKey = `${group}:${budget}:${strategy}`;
   const market = useLoad(configured.ok ? marketKey : null, (signal) => {
     if (!configured.ok) return Promise.reject(new Error(configured.reason));
     return readScannerMarket({ backend: configured.origin, group, budgetMicro: budget, strategy, signal });
-  }, refresh, initialMarket ? { key: marketKey, data: initialMarket } : undefined);
+  }, refresh, initialMarket ? { key: marketKey, data: initialMarket } : undefined, { keepDataOnError: true });
+  const refreshFailed = market.phase === "ready" && Boolean(market.refreshError);
+  // While a failed refresh is retried, the last good market stays on screen with a notice.
+  useEffect(() => {
+    if (!refreshFailed) return;
+    const timer = window.setTimeout(() => setRefresh(value => value + 1), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [refreshFailed, refresh]);
   useEffect(() => listenForMarketChanges(() => setRefresh(value => value + 1), group), [group]);
   const row = market.phase === "ready" ? market.data : null;
+  const closed = row !== null && row.lifecycle !== "active" && row.lifecycle !== "pending_start";
   return (
-    <Shell current="Market" step={row && surplusTone(row.protectedSurplusMicro) === "text-surplus" && row.quoteState === "fresh" ? "market" : "board"} connection={row ? (row.quoteState === "stale" ? "stale" : row.quoteState === "unavailable" ? "unavailable" : "current") : undefined} group={row ? { address: row.groupAddress, name: row.name, budget } : null}>
-      {market.phase === "loading" || market.phase === "idle" ? <p className="text-sm text-muted">Reading the market.</p> : null}
-      {market.phase === "error" ? <Blocked name="This market" figure="—" body={market.message} /> : null}
-      {!configured.ok ? <Blocked name="This market" figure="—" body={configured.reason} /> : null}
-      {row ? <Open row={row} budget={budget} strategy={strategy} refresh={() => setRefresh(value => value + 1)} /> : null}
+    <Shell current="Market" connection={row ? (closed ? "closed" : row.quoteState === "stale" ? "stale" : row.quoteState === "unavailable" ? "unavailable" : "current") : undefined}>
+      {refreshFailed ? <div className="banner warn mt-banner" role="status"><b>Update failed</b><span>Retrying. This is the last market data that loaded.</span></div> : null}
+      {configured.ok && (market.phase === "loading" || market.phase === "idle") ? <Reading /> : null}
+      {market.phase === "error" ? <Unavailable body={market.message} /> : null}
+      {!configured.ok ? <Unavailable body={configured.reason} /> : null}
+      {row && closed ? <Closed row={row} budget={budget} strategy={strategy} /> : null}
+      {row && !closed ? <Open key={group} row={row} budget={budget} strategy={strategy} initialMarket={initialMarket} initialSize={initialSize} initialBacking={/^[012]$/.test(params.get("back") ?? "") ? Number(params.get("back")) : null} /> : null}
     </Shell>
   );
 }
 
-function Open({ row, budget, strategy, refresh }: { row: ScannerMarket; budget: bigint; strategy: "yes" | "no"; refresh: () => void }) {
+function Open({ row, budget, strategy, initialMarket, initialSize, initialBacking }: {
+  row: ScannerMarket; budget: bigint; strategy: Side; initialMarket: ScannerMarket | null; initialSize: SeededLoad<ScannerSizeView> | null;
+  /** An outcome named in the link opens its ticket straight away. */
+  initialBacking: number | null;
+}) {
+  const ticket = useBuyTicket({ group: row.groupAddress, budget, strategy, initialMarket, initialSize });
+  // Backing one outcome takes over the ticket; the basket ticket's own state is kept for the way back.
+  const [backing, setBacking] = useState<number | null>(initialBacking);
+  const back = (index: number) => {
+    setBacking(index);
+    // On a phone the ticket sits below the prices, so bring it into view.
+    window.requestAnimationFrame(() => document.getElementById("ticket")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+  };
+  // The ticket's quote arrives with its own market snapshot; show whichever price observation is newer.
+  const seen = ticket.market && (ticket.market.priceObservedAtUnix ?? 0) > (row.priceObservedAtUnix ?? 0) ? ticket.market : row;
+  const priceExpired = useQuoteClock(seen.priceObservedAtUnix === null ? null : seen.priceObservedAtUnix + SCANNER_MAX_AGE_SECONDS);
+  // The last prices stay on screen; the ticket prices the basket again before anything is bought.
+  const live = seen.yesPrices !== null && seen.lifecycle === "active";
+  void priceExpired;
+  const prices = live ? seen.yesPrices : null;
+  const drift = prices ? signedDriftPpm(prices) : null;
+  const profitable = !ticket.expired && (ticket.hasPositiveEstimate ||
+    (ticket.otherSide?.status === "estimate" && /^[1-9]\d*$/.test(ticket.otherSide.protectedSurplusMicro ?? "")));
+  const chip = lifecycleChip[row.lifecycle];
+  return (
+    <>
+      <Link className="crumb" href={`/scanner?budget=${budget}&strategy=${strategy}`}>← Markets</Link>
+      <div className="mk">
+        <div className="mt-col">
+          <Heading row={row} chip={chip} />
+          <section className="card gapcard" aria-label="Outcome prices against 100%">
+            <div className="gapcard-top">
+              <div><div className="lab">Sum of the three YES prices{live ? "" : " · no live price"}</div><div className="big fig">{yesSumLabel(drift)}</div></div>
+              <p className="say">{live ? <>{gapMeaning(drift)} Fees and price impact decide whether a basket still pays; the ticket shows the result after both.</>
+                : "Live prices are not available right now. The 100% mark stays in place; figures return with the next price."}</p>
+            </div>
+            <ParityBar size="lg" labels flat={!profitable} outcomes={row.outcomeLabels.map((name, index) => ({ name, price: prices ? prices[index] ?? null : null }))} />
+          </section>
+          <div className="outs">
+            {row.outcomeLabels.map((name, index) => {
+              const yes = prices ? prices[index] ?? null : null;
+              const no = live && seen.noPrices ? seen.noPrices[index] ?? null : null;
+              return (
+                <div key={`${name}-${index}`} className={`card out ${outcomeClass(index)}`}>
+                  <div className="out-name"><i className="dot" />{name}</div>
+                  <div className="out-price">
+                    {yes === null ? <b className="fig" aria-label="Live price unavailable">—</b> : <b className="fig" title={`${yesPercent(yes)}%`}>{pricePoints(yes)}¢</b>}
+                    <span>{yes === null ? "YES price" : no === null ? "YES" : `YES · NO ${pricePoints(no)}¢`}</span>
+                  </div>
+                  <div className="out-foot">
+                    <span>{row.winningLeg === index ? "Winning outcome" : row.legsFinalized?.[index] ? "Finalized" : `One of the three ${strategy.toUpperCase()} buys`}</span>
+                    {index < 3 && !(ticket.run && !ticket.runComplete) ? <button type="button" className="pp-link" aria-pressed={backing === index} onClick={() => back(index)}>Back this outcome</button> : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p className="mt-fine">{strategy === "yes"
+            ? "A YES basket buys YES on every outcome. If the market resolves normally, only the YES shares on the winning outcome pay. A cancelled market is treated separately, under the rules below."
+            : "A NO basket buys NO on every outcome. If the market resolves normally, the two NO positions on outcomes that do not win pay."}</p>
+          <BasketDetails ticket={ticket} />
+          <History group={row.groupAddress} budget={budget} strategy={strategy} />
+          <Rules row={row} budget={budget} />
+        </div>
+        {backing !== null ? <OutcomeTicket row={row} target={backing} onClose={() => setBacking(null)} /> : <BuyTicket ticket={ticket} />}
+      </div>
+      {backing === null ? <MobileBuyBar ticket={ticket} /> : null}
+    </>
+  );
+}
+
+function Closed({ row, budget, strategy }: { row: ScannerMarket; budget: bigint; strategy: Side }) {
+  const chip = lifecycleChip[row.lifecycle];
+  const winner = row.lifecycle === "resolved" && row.winningLeg !== null ? row.outcomeLabels[row.winningLeg] : null;
+  return (
+    <>
+      <Link className="crumb" href={`/scanner?budget=${budget}&strategy=${strategy}`}>← Markets</Link>
+      <div className="mk">
+        <div className="mt-col">
+          <Heading row={row} chip={chip} winner={winner} />
+          <LastRecordedPrices group={row.groupAddress} winningLeg={row.lifecycle === "resolved" ? row.winningLeg : null} cancelled={row.lifecycle === "cancelled"} />
+          <History group={row.groupAddress} budget={budget} strategy={strategy} />
+          <Rules row={row} budget={budget} />
+        </div>
+        <aside className="card ticket mt-ticket" aria-label="Trading closed">
+          <h3>Trading closed <span className={`chip${chip.tone}`}>{chip.label}</span></h3>
+          {winner ? <div className="done-box"><span className="muted">Result</span><b className="fig mt-done">{winner} won</b><p>Payouts follow the rules on this page.</p></div> : null}
+          <p className="mt-note">{row.lifecycle === "cancelled" ? "This market was cancelled. What a cancelled market pays is set out in the rules on this page."
+            : row.lifecycle === "resolution_pending" ? "Trading has ended and the final outcome is not recorded yet."
+            : row.lifecycle === "unavailable" ? "This market cannot be read right now, so nothing can be bought."
+            : "Trading has ended. The prices beside this are the last ones recorded, with the time they were observed, not live quotes."}</p>
+          <Link className="btn btn-buy" href="/positions">See your baskets in Portfolio</Link>
+          <Link className="btn btn-ghost mt-wide" href={`/scanner?budget=${budget}&strategy=${strategy}`}>Back to markets</Link>
+          <p className="assure">A basket you hold here, and any payout to collect, is listed in Portfolio.</p>
+        </aside>
+      </div>
+    </>
+  );
+}
+
+function Heading({ row, chip, winner = null }: { row: ScannerMarket; chip: { label: string; tone: string }; winner?: string | null }) {
+  const evidence = row.review;
+  return (
+    <>
+      <h1 className="title">{row.name}</h1>
+      <div className="mk-title">
+        <span className={`chip${chip.tone}`}>{chip.label}</span>
+        {winner ? <span className="chip good">{winner} won</span> : null}
+        <span>{marketOrigin(row)}</span><span aria-hidden="true">·</span>
+        <span>{row.lifecycle === "active" || row.lifecycle === "pending_start" ? "Closes" : "Closed"} <time dateTime={isoFromUnix(row.endUnix)}>{formatUtcDateTime(row.endUnix)}</time></span>
+      </div>
+      <p className="mt-sub">Expected settlement: {evidence.expectedSettlement && evidence.settlementTimingSource ? <>{evidence.expectedSettlement} · <a href={evidence.settlementTimingSource} className="pp-link">Source</a></> : "not announced"}</p>
+    </>
+  );
+}
+
+function History({ group, budget, strategy }: { group: string; budget: bigint; strategy: Side }) {
+  const [visible, setVisible] = useState(false);
+  const anchor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = anchor.current;
+    if (!node || typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); }
+    }, { rootMargin: "500px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [group]);
+  return <div ref={anchor} className="mt-history">{visible ? <MarketHistory group={group} budget={budget} strategy={strategy} /> : <p className="mt-note">Recorded history loads when you reach it.</p>}</div>;
+}
+
+function Rules({ row, budget }: { row: ScannerMarket; budget: bigint }) {
   const configured = backendUrl();
+  const evidence = row.review;
+  const automatic = row.reviewedBy === "automatic";
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [historyVisible, setHistoryVisible] = useState(false);
-  const historyAnchor = useRef<HTMLDivElement>(null);
   const availability = useLoad(configured.ok && detailsOpen ? `${row.groupAddress}:${row.slot}` : null, signal => {
     if (!configured.ok) throw new Error(configured.reason);
     return readMarketAvailability(configured.origin, row.groupAddress, signal);
   });
-  const expired = useQuoteClock(row.quoteValidUntilUnix);
-  const priceExpired = useQuoteClock(row.priceObservedAtUnix === null ? null : row.priceObservedAtUnix + 5);
-  const displayQuote = !expired && row.quoteState === "fresh";
-  const showLivePrices = !priceExpired && row.figuresAreLive;
-  const marketClosed = row.lifecycle !== "active" && row.lifecycle !== "pending_start";
-  const positive = displayQuote && row.quoteEligible && surplusTone(row.protectedSurplusMicro) === "text-surplus";
-  const evidence = row.review;
-  useEffect(() => {
-    const node = historyAnchor.current;
-    if (!node || typeof IntersectionObserver === "undefined") { setHistoryVisible(true); return; }
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) { setHistoryVisible(true); observer.disconnect(); }
-    }, { rootMargin: "500px" });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [row.groupAddress]);
   return (
-    <div>
-      <Link href={`/scanner?budget=${budget}&strategy=${strategy}`} className="text-sm text-rule">← Markets</Link>
-      <div className="mt-6 flex flex-wrap items-start justify-between gap-4 border-b border-line pb-6">
-        <div><p className="text-sm text-rule">{row.source === "controlled_demo" ? "Controlled Devnet market" : "Reviewed market"}</p><h1 className="mt-2 text-3xl font-medium tracking-tight sm:text-4xl">{row.name}</h1><p className="mt-2 text-sm text-muted">{row.lifecycle.replaceAll("_", " ")}</p></div>
-        <dl className="flex flex-wrap gap-x-8 gap-y-3 text-sm"><div><dt className="text-muted">Market closes</dt><dd className="mt-1"><time dateTime={new Date(row.endUnix * 1000).toISOString()}>{new Date(row.endUnix * 1000).toLocaleString()}</time></dd></div><div><dt className="text-muted">Expected settlement</dt><dd className="mt-1">{evidence.expectedSettlement && evidence.settlementTimingSource ? <>{evidence.expectedSettlement} · <a href={evidence.settlementTimingSource} className="text-rule">Source</a></> : "Settlement timing unannounced"}</dd></div></dl>
+    <section className="card panel" aria-labelledby="mt-rules-title">
+      <div className="panel-head"><h3 id="mt-rules-title">How this market settles</h3><span className="chip">{automatic ? "Checked automatically" : "Reviewed"}</span></div>
+      <div className="rules">
+        {automatic ? <p><strong>Not reviewed by a person:</strong> this market was listed after automatic onchain checks. Its creator wrote the outcomes and is the only one who can name the winner.</p> : null}
+        <p><strong>Result:</strong> {evidence.normalResolution}</p>
+        <p><strong>If it is cancelled:</strong> {evidence.cancellationRules}</p>
+        <p><strong>After it settles:</strong> your payout waits in <Link href="/positions" className="pp-link">Portfolio</Link> until you collect it.</p>
       </div>
-      <div className="mt-6 grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,0.8fr)]">
-      <div className="order-2 min-w-0 lg:order-1">
-      <h2 className="text-xl font-medium">Outcomes</h2>
-      <p className="mt-2 max-w-xl text-sm leading-6 text-muted">A NO basket holds a position on each outcome. Under normal resolution, the two NO positions for outcomes that do not win pay out.</p>
-      <ol className="mt-8 divide-y divide-line border-y border-line">
-        {row.outcomeLabels.map((name, index) => (
-          <li key={`${name}-${index}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 py-5">
-            <OutcomeMark index={index} />
-            <div className="min-w-0">
-              <p className="truncate text-lg">{name}</p>
-              <p className="text-sm text-muted">{row.lifecycle === "cancelled" ? "Cancelled" : row.winningLeg === index ? "Winning outcome" : row.legsFinalized?.[index] ? "Finalized" : "NO leg"}</p>
-            </div>
-            <p className="text-right">
-              <span className="font-mono text-2xl">{showLivePrices && row.yesPrices ? yesPercent(row.yesPrices[index] ?? Number.NaN) ?? "—" : "—"}</span>
-              <span className="block font-mono text-[11px] text-muted">% YES</span>
-            </p>
-          </li>
-        ))}
-      </ol>
-      <div className="mt-6">
-        <HundredLine prices={showLivePrices && row.yesPrices ? row.yesPrices.map(price => price * 100) : null} size="row" />
-      </div>
-      {marketClosed ? <LastRecordedPrices group={row.groupAddress} /> : null}
-      <div ref={historyAnchor} className="min-h-8">{historyVisible ? <MarketHistory group={row.groupAddress} budget={budget} /> : <p className="mt-8 text-sm text-muted">Market history loads as you reach it.</p>}</div>
-      <section className="mt-8 rounded-2xl border border-line p-5 text-sm"><h2 className="font-medium">Market rules</h2><p className="mt-3 leading-6 text-muted">{evidence.normalResolution}</p><h3 className="mt-4 font-medium">Cancellation</h3><p className="mt-2 leading-6 text-muted">{evidence.cancellationRules}</p><a href={evidence.rulesSource} className="mt-4 inline-block text-rule">Read reviewed rules ↗</a></section>
-      <details className="mt-6 text-sm text-muted" onToggle={event => setDetailsOpen(event.currentTarget.open)}>
-        <summary className="cursor-pointer text-ink">More market details</summary>
-        <dl className="mt-4 max-w-xl space-y-4">
-          <div><dt className="text-ink">Normal resolution</dt><dd>{evidence?.normalResolution ?? "The resolution terms are not on this record."}</dd></div>
-          <div><dt className="text-ink">Market closes</dt><dd>{new Date(row.endUnix * 1000).toLocaleString()}</dd></div>
-          <div><dt className="text-ink">Expected settlement</dt><dd>{evidence?.expectedSettlement && evidence.settlementTimingSource ? <>{evidence.expectedSettlement} · <a href={evidence.settlementTimingSource} className="text-rule">Source</a></> : "Settlement timing unannounced"}</dd></div>
-          <div><dt className="text-ink">Cancellation</dt><dd>{evidence?.cancellationRules ?? "Cancellation terms are not on this record."}</dd></div>
-          <div><dt className="text-ink">Authority</dt><dd className="break-all font-mono text-xs">{row.authority}</dd></div>
-          <div><dt className="text-ink">Reviewed rules</dt><dd><a href={evidence.rulesSource} className="text-rule">Rules source</a> · {evidence.settlementEvidence}</dd></div>
-        </dl>
-        {availability.phase === "ready" ? <dl className="mt-4 max-w-xl space-y-2">
-          {hostedActions.map(([action, label]) => <div key={action}>
-            <dt className="text-ink">{label}</dt>
+      <Creator row={row} />
+      <details className="mt-more" onToggle={event => setDetailsOpen(event.currentTarget.open)}>
+        <summary>More about this market</summary>
+        <dl className="mt-details">
+          <div><dt>Market closes</dt><dd><time dateTime={isoFromUnix(row.endUnix)}>{formatUtcDateTime(row.endUnix)}</time></dd></div>
+          <div><dt>Expected settlement</dt><dd>{evidence.expectedSettlement && evidence.settlementTimingSource ? <>{evidence.expectedSettlement} · <a href={evidence.settlementTimingSource} className="pp-link">Source</a></> : "Settlement timing not announced"}</dd></div>
+          <div><dt>Settlement evidence</dt><dd>{evidence.settlementEvidence}</dd></div>
+          <div><dt>Market authority</dt><dd className="num mt-break">{row.authority}</dd></div>
+          {availability.phase === "loading" ? <div><dt>What is available</dt><dd>Checking…</dd></div> : null}
+          {availability.phase === "error" ? <div><dt>What is available</dt><dd>Availability could not be checked.</dd></div> : null}
+          {availability.phase === "ready" ? hostedActions.map(([action, label]) => <div key={action}>
+            <dt>{label}</dt>
             <dd>{availability.data[action].enabled ? "Available" : availability.data[action].reason ?? "Unavailable"}</dd>
-          </div>)}
-        </dl> : null}
-        <div className="mt-4 flex flex-wrap gap-4">
-          <Link href={`/quality/${row.groupAddress}`} className="text-rule">Open the quality series</Link>
-          <Link href={`/size/${row.groupAddress}?budget=${budget}&strategy=${strategy}`} className="text-rule">Change the budget</Link>
-        </div>
+          </div>) : null}
+        </dl>
+        <p className="mt-links">
+          <Link href={`/quality/${row.groupAddress}`} className="pp-link">See where the price record has gaps</Link>
+          <AlertMeButton budget={String(budget)} className="pp-link">Alert me about this amount</AlertMeButton>
+        </p>
       </details>
-      </div>
-      <section className="order-1 rounded-2xl border border-line bg-slip p-5 lg:sticky lg:top-6 lg:order-2">
-        {marketClosed ? <>
-          <p className="text-sm text-muted">Trading closed</p>
-          <h2 className="mt-2 text-xl font-medium">Market record</h2>
-          <p className="mt-3 text-sm leading-6 text-muted">Live quotes have ended. The outcome prices shown here are the last recorded values before the trading cutoff.</p>
-          {row.lifecycle === "resolved" && row.winningLeg !== null ? <p className="mt-4 text-sm text-surplus">Resolved · {row.outcomeLabels[row.winningLeg]}</p> : null}
-          {row.lifecycle === "cancelled" ? <p className="mt-4 text-sm text-muted">Cancelled · cancellation treatment is shown in the reviewed rules.</p> : null}
-          {row.lifecycle === "resolution_pending" ? <p className="mt-4 text-sm text-muted">Resolution pending · final outcome not recorded yet.</p> : null}
-          <Link href={`/scanner?budget=${budget}&strategy=${strategy}`} className="mt-6 block text-center text-sm text-rule">Back to markets</Link>
-        </> : <>
-          <p className="text-sm text-rule">{strategy.toUpperCase()} basket</p><h2 className="mt-2 text-xl font-medium">Quote at {musdc(budget)} mUSDC</h2>
-          <BasketQuoteSummary spend={row.spendMicro} payout={row.protectedPayoutMicro} protectedSurplus={row.protectedSurplusMicro} optimisticSurplus={row.optimisticSurplusMicro} expiresAt={displayQuote ? row.quoteValidUntilUnix : null} status={displayQuote ? undefined : expired ? "Quote expired. Refresh to see current amounts." : reasonLine(row)} />
-          {displayQuote && !positive ? <p className="mt-4 text-sm text-muted">{reasonLine(row)}</p> : null}
-          <Link href={`/size/${row.groupAddress}?budget=${budget}&strategy=${strategy}`} className="mt-6 block rounded-xl bg-rule px-4 py-3 text-center text-sm font-medium text-paper">Size basket</Link>
-          <button type="button" onClick={refresh} className="mt-4 w-full text-center text-sm text-rule">Refresh quote</button>
-        </>}
-      </section>
-      </div>
+    </section>
+  );
+}
+
+/** Who names the result, and what they did with every other market of theirs that was observed. */
+function Creator({ row }: { row: ScannerMarket }) {
+  const record = row.creator;
+  if (!record) return null;
+  return (
+    <div className="mt-creator" aria-labelledby="mt-creator-title">
+      <h4 id="mt-creator-title">Who decides the result</h4>
+      <p>One account, the market&rsquo;s creator: <span className="num mt-break">{row.authority}</span>. Nobody else can name the winner or cancel.</p>
+      <p className="mt-creator-sum">{creatorSummary(record)}</p>
+      {record.ended > 0 ? <dl className="facts mt-creator-facts">
+        <div><dt>Winner named</dt><dd className="num">{record.settled}</dd></div>
+        <div><dt>Cancelled</dt><dd className="num">{record.cancelled}</dd></div>
+        <div><dt>Still waiting</dt><dd className={`num${record.awaiting > 0 ? " warn" : ""}`}>{record.awaiting}</dd></div>
+        <div><dt>Longest wait so far</dt><dd className="num">{record.longestWaitSeconds === null ? "None" : waitLabel(record.longestWaitSeconds)}</dd></div>
+        <div><dt>Typical time to a result</dt><dd className="num">{record.typicalResultSeconds === null ? "Not recorded yet" : waitLabel(record.typicalResultSeconds)}</dd></div>
+      </dl> : null}
+      <p className="mt-fine">Counted from every market by this creator seen on PREDICT&rsquo;s Devnet program. {record.timedResults > 0
+        ? `Time to a result is the middle value of the ${record.timedResults} result${record.timedResults === 1 ? "" : "s"} ParityPilot saw arrive.`
+        : "Time to a result is recorded only for results ParityPilot sees arrive."} A good record is not a promise about this market.</p>
     </div>
   );
 }
 
-function Blocked({ name, figure, body, prices = null, muted = false }: { name: string; figure: string; body: string; prices?: number[] | null; muted?: boolean }) {
+function Reading() {
   return (
-    <div className="max-w-3xl">
-      <p className="text-sm text-muted">Comparison</p>
-      <h1 className="mt-2 text-4xl font-medium tracking-tight">{name}</h1>
-      <p className={`mt-6 font-mono text-4xl tracking-tight sm:text-5xl ${figure === "Held" ? "text-held" : ""}`}>{figure}</p>
-      <p className="mt-2 max-w-xl text-sm leading-6 text-muted">{body}</p>
-      <div className="mt-6"><HundredLine prices={prices} muted={muted} size="row" /></div>
-      <Link href="/scanner" className="mt-8 inline-block rounded-2xl bg-ink px-4 py-3 text-sm font-medium text-paper">Back to the board</Link>
+    <div aria-busy="true">
+      <div className="skel" aria-hidden="true">
+        <i style={{ width: 90 }} />
+        <i style={{ maxWidth: 560, height: 46, marginTop: 16 }} />
+        <i style={{ maxWidth: 380, marginTop: 14 }} />
+        <i style={{ height: 190, marginTop: 26, borderRadius: 16 }} />
+        <i style={{ height: 120, marginTop: 12, borderRadius: 16 }} />
+      </div>
+      <p className="sr-only" role="status">Reading the market.</p>
+    </div>
+  );
+}
+
+function Unavailable({ body }: { body: string }) {
+  return (
+    <div className="card empty" role="status">
+      <h3>This market could not be loaded</h3>
+      <p>{body}</p>
+      <Link href="/scanner" className="btn btn-primary">Back to markets</Link>
     </div>
   );
 }

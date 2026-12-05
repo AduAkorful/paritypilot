@@ -1,24 +1,14 @@
-import type { Metadata } from "next";
-import { Suspense } from "react";
-import { Shell } from "@/components/shell";
-import { SizeView } from "@/components/size-view";
-import { loadInitialSizeView } from "@/scanner/server";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Size" };
+type Search = Promise<Record<string, string | string[] | undefined>>;
 
-export const dynamic = "force-dynamic";
-
-export default function Page({ params, searchParams }: { params: Promise<{ group: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  return (
-    <Suspense fallback={<Shell current="Market" step="size"><p className="text-sm text-muted">Reading the size.</p></Shell>}>
-      <SizePage params={params} searchParams={searchParams} />
-    </Suspense>
-  );
-}
-
-async function SizePage({ params, searchParams }: { params: Promise<{ group: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+/** Sizing now happens in the buy ticket on the market page; old links keep their amount and side. */
+export default async function Page({ params, searchParams }: { params: Promise<{ group: string }>; searchParams: Search }) {
   const { group } = await params;
   const search = await searchParams;
-  const initial = await loadInitialSizeView(group, search);
-  return <SizeView group={group} initial={initial} />;
+  const query = new URLSearchParams();
+  if (typeof search.budget === "string" && /^\d{1,9}$/.test(search.budget)) query.set("budget", search.budget);
+  if (search.strategy === "yes" || search.strategy === "no") query.set("strategy", search.strategy);
+  const suffix = query.toString();
+  redirect(`/market/${encodeURIComponent(group)}${suffix ? `?${suffix}` : ""}`);
 }
