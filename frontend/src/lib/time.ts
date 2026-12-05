@@ -10,6 +10,7 @@ const timeWithSeconds = new Intl.DateTimeFormat("en-US", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone: "UTC",
 });
 const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
 function valid(unixSeconds: number): Date | null {
   if (!Number.isFinite(unixSeconds)) return null;
@@ -48,4 +49,16 @@ export function isoFromUnix(unixSeconds: number): string | undefined {
 
 export function unixFromIso(value: string): number {
   return Date.parse(value) / 1000;
+}
+
+/** "14:03" — a clock time on a chart axis that says it is UTC once, elsewhere. */
+export function formatUtcClock(unixSeconds: number): string {
+  const value = valid(unixSeconds);
+  return value ? time.format(value) : "";
+}
+
+/** "Dec 5" (UTC calendar day) */
+export function formatUtcDay(unixSeconds: number): string {
+  const value = valid(unixSeconds);
+  return value ? day.format(value) : "";
 }
