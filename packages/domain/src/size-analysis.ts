@@ -1,5 +1,6 @@
 import { evaluateBasket, MAX_BUDGET_MICRO, type LegQuote, type LegQuoter } from "./surplus.js";
 import { calculateStrategyPayouts } from "./exposure.js";
+import { searchBestQuantity } from "./quantity-search.js";
 export type Strategy = "no" | "yes";
 export type Scenario = { budgetMicro: string; strategy: Strategy; status: "estimate" | "unavailable"; reason?: string; inputMicro?: string; protectedPayoutMicro?: string; protectedSurplusMicro?: string; optimisticPayoutMicro?: string; optimisticSurplusMicro?: string; cancellationPayoutMicro?: string; protectedReturnBps?: string; allocations?: Array<{ inputMicro: string; expectedOutputMicro: string; minimumOutputMicro: string; feeMicro: string }>; coverage?: string; baseline?: { inputMicro: string; protectedPayoutMicro: string; protectedSurplusMicro: string }; optimizationNote?: string };
 /** Independent candidate budgets against one observation; values cannot be added. */
@@ -58,21 +59,22 @@ export function compareBasketSizes(quoter: (strategy: Strategy) => LegQuoter, bu
       if (found === "quote_failed") { failed = true; break; }
       if (found) { feasible = mid; lo = mid + 1n; } else hi = mid - 1n;
     }
-    const exhaustive = feasible <= 64n;
-    const count = exhaustive ? Number(feasible) : 32;
-    const targets = new Set<bigint>();
-    for (let i = 1; i <= count; i++) targets.add(exhaustive ? BigInt(i) : 1n + (feasible - 1n) * BigInt(i - 1) / BigInt(count - 1));
-    for (const target of targets) {
-      if (failed) break;
+    const search = failed ? "quote_failed" as const : searchBestQuantity(feasible, target => {
       const found = size(target);
-      if (found === "quote_failed") { failed = true; break; }
-      if (!found) continue;
-      const value = yesValue(found);
-      if (value.protectedSurplus > bestValue.protectedSurplus || (value.protectedSurplus === bestValue.protectedSurplus && (value.minimum > bestValue.minimum || (value.minimum === bestValue.minimum && value.spend < bestValue.spend)))) { best = found; bestValue = value; }
+      return found === "quote_failed" || found === null ? found : { surplus: yesValue(found).protectedSurplus, value: found };
+    }, (a, b) => {
+      const left = yesValue(a.value), right = yesValue(b.value);
+      return left.minimum > right.minimum || (left.minimum === right.minimum && left.spend < right.spend);
+    });
+    if (search === "quote_failed") failed = true;
+    const exhaustive = search !== "quote_failed" && search.exhaustive;
+    if (search !== "quote_failed" && search.best) {
+      const value = yesValue(search.best.value);
+      if (value.protectedSurplus > bestValue.protectedSurplus || (value.protectedSurplus === bestValue.protectedSurplus && (value.minimum > bestValue.minimum || (value.minimum === bestValue.minimum && value.spend < bestValue.spend)))) { best = search.best.value; bestValue = value; }
     }
     // If any search quote was unavailable, expose only the independently verified baseline.
     if (failed) { best = baseline; bestValue = baselineValue; }
-    return { ...base, status: "estimate" as const, inputMicro: bestValue.spend.toString(), protectedPayoutMicro: bestValue.minimum.toString(), protectedSurplusMicro: bestValue.protectedSurplus.toString(), optimisticPayoutMicro: bestValue.expected.toString(), optimisticSurplusMicro: bestValue.optimisticSurplus.toString(), allocations: best.map(formatLeg), coverage: failed ? "equal_spend_only" : exhaustive ? "exhaustive_equal_quantity" : "bounded_equal_quantity", baseline: equalSpend, ...(failed ? { optimizationNote: "A search quote was unavailable; showing equal-spend baseline only." } : !exhaustive ? { optimizationNote: "The equal-quantity search tested a bounded set of sizes; other sizes may perform better." } : {}) };
+    return { ...base, status: "estimate" as const, inputMicro: bestValue.spend.toString(), protectedPayoutMicro: bestValue.minimum.toString(), protectedSurplusMicro: bestValue.protectedSurplus.toString(), optimisticPayoutMicro: bestValue.expected.toString(), optimisticSurplusMicro: bestValue.optimisticSurplus.toString(), allocations: best.map(formatLeg), coverage: failed ? "equal_spend_only" : exhaustive ? "exhaustive_equal_quantity" : "bounded_equal_quantity", baseline: equalSpend, ...(failed ? { optimizationNote: "A search quote was unavailable; showing equal-spend baseline only." } : !exhaustive ? { optimizationNote: "Sizes were searched around the best region found; nearby sizes may differ slightly." } : {}) };
 
   });
 }

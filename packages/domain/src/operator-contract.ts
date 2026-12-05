@@ -11,6 +11,8 @@ export type CatalogReviewRecord = {
   outcomeLabels: string[]; legAddresses: string[]; startUnix: number; endUnix: number; source: SourceClassification;
   approvalStatus: ApprovalStatus; decisionVersion: number; approvedFingerprint: string | null; observation: ObservedGroup | null;
   latest: CatalogDecision | null; quote: GroupQuote | null;
+  /** When the market was first seen resolved, if that change was observed. */
+  resolvedSeenUnix?: number | null;
 };
 export type CatalogReviewDecision = {
   rulesNote: string; riskNote: string; decisionVersion: number; observedFingerprint: string | null;

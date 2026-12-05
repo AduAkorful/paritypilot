@@ -1,3 +1,4 @@
+import { SCANNER_MAX_AGE_SECONDS } from "./catalog.js";
 import {
   QUOTE_MAX_AGE_SECONDS,
   compareByProtectedSurplus,
@@ -60,6 +61,7 @@ export function groupQuoteFromEvaluation(
 export function rankFreshQuotes<T extends { integrityOk: boolean; quote: GroupQuote | null }>(
   rows: readonly T[],
   nowUnix: number,
+  maxAgeSeconds: number = SCANNER_MAX_AGE_SECONDS,
 ): T[] {
   return rows
     .filter((row) => {
@@ -67,7 +69,7 @@ export function rankFreshQuotes<T extends { integrityOk: boolean; quote: GroupQu
       if (!row.integrityOk || !quote?.eligible || quote.protectedSurplusMicro === null) return false;
       const age = nowUnix - quote.quotedAtUnix;
       if (!/^[0-9]+$/.test(quote.protectedSurplusMicro) || BigInt(quote.protectedSurplusMicro) <= 0n) return false;
-      return age >= 0 && age <= QUOTE_MAX_AGE_SECONDS;
+      return age >= 0 && age <= maxAgeSeconds;
     })
     .sort((a, b) =>
       compareByProtectedSurplus(

@@ -1,4 +1,5 @@
 import type { ApprovalStatus, CatalogLane, CatalogReason } from "./catalog.js";
+import type { CreatorRecord } from "./creator.js";
 import type { MarketHistoryPoint, summarizeMarketHistory } from "./market-intelligence.js";
 import type { Scenario, Strategy } from "./size-analysis.js";
 import type { SourceClassification } from "./types.js";
@@ -12,6 +13,10 @@ export type ScannerRow = {
   collateralMint: string | null;
   source: SourceClassification;
   approvalStatus: ApprovalStatus;
+  /** Who approved the listing: an operator who read the rules, or the automatic onchain checks. */
+  reviewedBy?: "operator" | "automatic";
+  /** How this market's creator has handled the results of their other markets. */
+  creator?: CreatorRecord;
   outcomeLabels: string[];
   legAddresses: string[];
   endUnix: number;
@@ -59,7 +64,6 @@ export type MarketReview = {
   resolutionModel?: "exactly_one_yes_all_no_on_cancellation";
   settlementEvidence: string;
   cancellationRules: string;
-  rulesSource: string;
   expectedSettlement?: string | null;
   settlementTimingSource?: string | null;
 };

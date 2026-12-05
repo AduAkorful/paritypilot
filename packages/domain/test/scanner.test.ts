@@ -26,7 +26,7 @@ test("fresh quotes rank by protected surplus and leave a higher optimistic figur
     [
       { id: "optimistic", integrityOk: true, quote: quote("1000", "9000", now) },
       { id: "protected", integrityOk: true, quote: quote("4000", "1000", now) },
-      { id: "stale", integrityOk: true, quote: quote("8000", "8000", now - 6) },
+      { id: "stale", integrityOk: true, quote: quote("8000", "8000", now - 16) },
       { id: "blocked", integrityOk: false, quote: quote("7000", "7000", now) },
     ],
     now,
