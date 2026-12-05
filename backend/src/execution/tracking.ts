@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { basketSaleQuote, type SaleSnapshot } from "./sale-quote.js";
 import type { PrismaClient, TrackedBasketPlan } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
 import { basketPosition, calculateStrategyPayouts, groupFingerprint, UNRESOLVED_WINNING_LEG, validTrackingBudget, commitmentFitsBudget, receiptMatchesManualPurchase, createManualBasket, manualBasketLegs, manualBasketStatus, outcomeRouteLegs, outcomeRouteOf, transitionManualBasket, type ManualBasket, type TrackedBasket, type TrackedBasketInspection, type TrackedBasketList, type WalletReceipt } from "@paritypilot/domain";
@@ -19,7 +20,7 @@ const reads = { open: openReadClient, receipt: readCommittedManualReceipt, atomi
 type TrackingReads = Omit<typeof reads, "basketBalances" | "atomicReceipts"> & { basketBalances?: typeof readBasketNoBalances; atomicReceipts?: typeof readAtomicCommittedReceipts };
 
 export class BasketTrackingService {
-  constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly chain: TrackingReads = reads) { assertDevnetSendAllowed(network); }
+  constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly chain: TrackingReads = reads, private readonly saleSnapshot: SaleSnapshot = () => null) { assertDevnetSendAllowed(network); }
   private async owned(wallet: string, id: string) {
     const plan = await this.db.trackedBasketPlan.findFirst({ where: { id, wallet } });
     const row = plan && await this.db.manualBasket.findFirst({ where: { id, wallet } });
@@ -211,9 +212,8 @@ export class BasketTrackingService {
   }
   private async reductionTarget(wallet: string, basketId: string, version: number, index: 0 | 1 | 2) {
     const current = await this.owned(wallet, basketId);
-    if (current.version !== version || current.basket.legs[index].status !== "reconciled" ||
-        // A complete basket is sold back as a whole; a position backing one outcome is sold leg by leg.
-        (current.targetLeg === null && current.basket.legs.every(leg => leg.status === "reconciled"))) return bad("Reduce requires a current incomplete basket with a settled acquisition.");
+    // Any confirmed holding can be sold back on its own; selling part of a complete basket ends its protection.
+    if (current.version !== version || current.basket.legs[index].status !== "reconciled") return bad("Selling needs a current basket with a confirmed buy on this outcome.");
     const group = await this.exitable(current.plan.groupAddress, current.plan.fingerprint);
     const leg = current.legs[index];
     const reservation = await this.db.manualExecutionReservation.findFirst({
@@ -701,6 +701,10 @@ export class BasketTrackingService {
     }
     const receipts = { acquisitionMicro: complete ? acquisition : null, reductionMicro: complete ? reduction : null,
       claimMicro: complete ? claim : null, realizedMicro: complete && realizedKnown && hasAllocation ? realized - settledLossCost : null, feeLamports, sharedFeeLamports };
-    return { ...latest, receipts, position: { observedAtUnix, unresolved, ...position } };
+    // Nothing is offered for sale while a transaction is unconfirmed or the records have gaps.
+    const sale = !complete || catalogGroup?.observation?.resolved ? null : await basketSaleQuote({
+      ledger, wallet, basketId: id, strategy: current.strategy, legs: current.legs, snapshot: this.saleSnapshot(current.plan.groupAddress), nowUnix: observedAtUnix,
+    }).catch(() => null);
+    return { ...latest, receipts, sale, position: { observedAtUnix, unresolved, ...position } };
   }
 }

@@ -277,7 +277,7 @@ const walletRoute = db && portfolio && settlementService
     const directory = new WalletMarketDirectory(db, service, network);
     const exits = new WalletExitEstimates(db, network);
     const lpDirectory = publicRoutes ? null : new WalletLpDirectory(service, network);
-    const positions = new WalletPositionOverview(db, directory, network, service);
+    const positions = new WalletPositionOverview(db, directory, network, service, group => scannerQuotes.snapshot(group));
     const walletUsage = new WindowLimiter(20);
     const limitVerifiedWallet = publicRoutes ? (wallet: string) => {
       if (!walletUsage.take(wallet)) throw new CatalogRequestError("Too many wallet operations. Retry shortly.", 429);
@@ -294,7 +294,7 @@ const walletRoute = db && portfolio && settlementService
     });
     const alertSettings = alertPreferenceRoutes(new WalletReadAuth(db, walletAudience, undefined, "alert-settings", limitVerifiedWallet),new AlertPreferences(db));
     const notifications = notificationRoutes(new WalletReadAuth(db, walletAudience, undefined, "notifications", limitVerifiedWallet), new WalletNotifications(db));
-    const tracking = new BasketTrackingService(db, service, network);
+    const tracking = new BasketTrackingService(db, service, network, undefined, group => scannerQuotes.snapshot(group));
     const localSend = hostedPolicy ? new LocalManualSend(tracking, network, 10_000_000n, hostedPolicy)
       : localGap === undefined ? undefined : new LocalManualSend(tracking, network, BigInt(localGap));
     const trackingRoutes = basketRoutes(new WalletReadAuth(db, walletAudience, undefined, "baskets", limitVerifiedWallet), tracking, localSend);

@@ -1,4 +1,5 @@
 import { OPEN_ATTEMPT_STATES } from "../execution/send-state.js";
+import { basketSaleQuote, type SaleSnapshot } from "../execution/sale-quote.js";
 import type { PrismaClient } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
 import {
@@ -48,7 +49,7 @@ function recordedDispositions(ledger: Ledger | null, balancesMatched: boolean) {
 export class WalletPositionOverview {
   private readonly ledger: PortfolioLedger;
 
-  constructor(private readonly db: PrismaClient, private readonly directory: WalletMarketDirectory, private readonly network: NetworkConfig, private readonly catalog: CatalogService) {
+  constructor(private readonly db: PrismaClient, private readonly directory: WalletMarketDirectory, private readonly network: NetworkConfig, private readonly catalog: CatalogService, private readonly saleSnapshot: SaleSnapshot = () => null) {
     this.ledger = new PortfolioLedger(db, network.collateralMint);
   }
 
@@ -85,7 +86,7 @@ export class WalletPositionOverview {
     const plans = await this.db.trackedBasketPlan.findMany({
       where: { wallet, browserScope, ...(cursor ? { id: { gt: cursor } } : {}) },
       orderBy: { id: "asc" }, take: BASKET_PAGE + 1,
-      select: { id: true, groupAddress: true, budgetMicro: true, strategy: true, createdAt: true },
+      select: { id: true, groupAddress: true, budgetMicro: true, strategy: true, createdAt: true, legs: true, targetLeg: true },
     });
     const page = plans.slice(0, BASKET_PAGE);
     const groupNames = new Map(await Promise.all([...new Set(page.map(plan => plan.groupAddress))].map(async address => {
@@ -94,7 +95,8 @@ export class WalletPositionOverview {
     })));
     const records = await this.db.manualBasket.findMany({ where: { wallet, id: { in: page.map(plan => plan.id) } } });
     const byId = new Map(records.map(record => [record.id, record]));
-    const baskets = page.map((plan): PortfolioBasket => {
+    const nowUnix = Math.floor(Date.now() / 1000);
+    const baskets = await Promise.all(page.map(async (plan): Promise<PortfolioBasket> => {
       const record = byId.get(plan.id);
       if (record) {
         try {
@@ -102,15 +104,24 @@ export class WalletPositionOverview {
           if (basket.id === plan.id && basket.wallet === wallet && basket.legs.length === 3) {
             return { id: plan.id, groupAddress: plan.groupAddress, budgetMicro: plan.budgetMicro, ...(plan.strategy === "yes" ? { strategy: "yes" as const } : {}),
               groupName: groupNames.get(plan.groupAddress) ?? null, createdAtUnix: Math.floor(plan.createdAt.getTime() / 1000),
-              version: record.version, basket, status: manualBasketStatus(basket) };
+              version: record.version, basket, status: manualBasketStatus(basket), sale: await this.sale(wallet, plan, basket, nowUnix, browserScope) };
           }
         } catch { /* Preserve the plan when its workflow state is unavailable. */ }
       }
       return { id: plan.id, groupAddress: plan.groupAddress, budgetMicro: plan.budgetMicro, ...(plan.strategy === "yes" ? { strategy: "yes" as const } : {}),
         groupName: groupNames.get(plan.groupAddress) ?? null, createdAtUnix: Math.floor(plan.createdAt.getTime() / 1000),
         version: null, basket: null, status: "unavailable" };
-    });
+    }));
     return { baskets, nextBasketCursor: plans.length > BASKET_PAGE ? page.at(-1)!.id : null };
+  }
+
+  /** A complete, untouched basket is the only kind the portfolio offers to sell whole, so only that is priced here. */
+  private async sale(wallet: string, plan: { id: string; groupAddress: string; strategy: string; legs: string; targetLeg: number | null }, basket: ManualBasket, nowUnix: number, browserScope?: string) {
+    if (basket.stopped || plan.targetLeg !== null || manualBasketStatus(basket) !== "complete") return null;
+    try {
+      const legs = JSON.parse(plan.legs) as { market: string; mint: string }[];
+      return await basketSaleQuote({ ledger: this.ledger, wallet, basketId: plan.id, strategy: plan.strategy === "yes" ? "yes" : "no", browserScope, legs, snapshot: this.saleSnapshot(plan.groupAddress), nowUnix });
+    } catch { return null; }
   }
 
   private async position(client: ReturnType<typeof openReadClient>["client"], wallet: string, row: DirectoryRow, liveReads: boolean, browserScope?: string): Promise<PortfolioPosition> {
