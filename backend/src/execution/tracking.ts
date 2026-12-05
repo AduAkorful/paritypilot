@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient, TrackedBasketPlan } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
-import { basketPosition, calculateStrategyPayouts, groupFingerprint, UNRESOLVED_WINNING_LEG, validTrackingBudget, commitmentFitsBudget, receiptMatchesManualPurchase, createManualBasket, manualBasketStatus, transitionManualBasket, type ManualBasket, type TrackedBasket, type TrackedBasketInspection, type TrackedBasketList, type WalletReceipt } from "@paritypilot/domain";
-import { assertDevnetSendAllowed, prepareAtomicBasketExit, readQuoteGroup, ManualBuyPreviewBlocked, openReadClient, prepareAtomicManualBuy, prepareManualBuy, prepareOutcomeExit, readFinalizedAbsence, readBasketNoBalances, readCommittedManualReceipt, readAtomicCommittedReceipts, readWalletOutcomeBalances, verifyAtomicBuyCommitment, verifyManualBuyCommitment, type AtomicApproval, type NetworkConfig } from "@paritypilot/protocol";
+import { basketPosition, calculateStrategyPayouts, groupFingerprint, UNRESOLVED_WINNING_LEG, validTrackingBudget, commitmentFitsBudget, receiptMatchesManualPurchase, createManualBasket, manualBasketLegs, manualBasketStatus, outcomeRouteLegs, outcomeRouteOf, transitionManualBasket, type ManualBasket, type TrackedBasket, type TrackedBasketInspection, type TrackedBasketList, type WalletReceipt } from "@paritypilot/domain";
+import { assertDevnetSendAllowed, prepareAtomicBasketExit, readQuoteGroup, ManualBuyPreviewBlocked, CompletionAtLoss, openReadClient, prepareAtomicManualBuy, prepareManualBuy, prepareOutcomeExit, readFinalizedAbsence, readBasketNoBalances, readCommittedManualReceipt, readAtomicCommittedReceipts, readWalletOutcomeBalances, verifyAtomicBuyCommitment, verifyManualBuyCommitment, type AtomicApproval, type NetworkConfig } from "@paritypilot/protocol";
 import type { CatalogService } from "../catalog/service.js";
 import { CatalogRequestError } from "../catalog/service.js";
 import { PortfolioLedger, walletReceiptPayload } from "../portfolio/service.js";
@@ -28,16 +28,36 @@ export class BasketTrackingService {
     const legs = JSON.parse(plan.legs) as [Leg, Leg, Leg];
     if (basket.wallet !== wallet || basket.id !== id || legs.length !== 3 || legs.some((l, i) => l.market !== basket.legs[i]?.address)) throw new Error("Stored basket identity mismatch");
     if (plan.strategy !== "yes" && plan.strategy !== "no") throw new Error("Invalid stored basket strategy");
-    return { plan, strategy: plan.strategy as Strategy, basket, legs, version: row.version };
+    const targetLeg: 0 | 1 | 2 | null = plan.targetLeg === 0 || plan.targetLeg === 1 || plan.targetLeg === 2 ? plan.targetLeg : null;
+    if ((plan.targetLeg !== null) !== (targetLeg !== null)) throw new Error("Invalid stored outcome");
+    return { plan, strategy: plan.strategy as Strategy, basket, legs, version: row.version, targetLeg };
   }
   private async eligible(groupAddress: string) {
     const group = await this.catalog.get(groupAddress);
-    const decision = group && this.catalog.currentDecision(group, Math.floor(Date.now() / 1000));
+    const decision = group && this.catalog.tradable(group, Math.floor(Date.now() / 1000));
     const audits = group && await this.catalog.approvals(groupAddress);
-    if (!group || !decision?.integrityOk || group.approvalStatus !== "approved" || !group.approvedFingerprint || decision.fingerprint !== group.approvedFingerprint || !audits?.some(a => a.newStatus === "approved" && a.fingerprint === group.approvedFingerprint && a.reviewEvidence)) return bad("A fresh group with reviewed rules and matching approval is required.");
+    if (!group || !decision || group.approvalStatus !== "approved" || !group.approvedFingerprint || decision.fingerprint !== group.approvedFingerprint || !audits?.some(a => a.newStatus === "approved" && a.fingerprint === group.approvedFingerprint && a.reviewEvidence)) return bad("A fresh group with reviewed rules and matching approval is required.");
     return group;
   }
-  async create(wallet: string, input: { requestId: string; groupAddress: string; budgetMicro: string; acknowledgeManualRisk: boolean; strategy?: Strategy; yesRiskReviewVersion?: number }, browserScope?: string): Promise<TrackedBasket> {
+  /**
+   * Selling basket lots only reduces risk, so it needs a market that was reviewed for this
+   * basket and is still trading, not a current approval. A suspension blocks new buys while
+   * leaving holders a way out; every sale still gets a fresh simulation and output floor.
+   */
+  private async exitable(groupAddress: string, planFingerprint: string) {
+    const group = await this.catalog.get(groupAddress);
+    const observation = group?.observation;
+    const audits = group && await this.catalog.approvals(groupAddress);
+    if (!group || !observation || observation.resolved || Math.floor(Date.now() / 1000) >= observation.endUnix || this.catalog.health.tradingSuspended ||
+        !audits?.some(a => a.newStatus === "approved" && a.fingerprint === planFingerprint && a.reviewEvidence)) {
+      return bad("Recovery sales need a reviewed market that is still trading.");
+    }
+    return group;
+  }
+  async create(wallet: string, input: { requestId: string; groupAddress: string; budgetMicro: string; acknowledgeManualRisk: boolean; strategy?: Strategy; yesRiskReviewVersion?: number; targetLeg?: 0 | 1 | 2; minWinPayoutMicro?: string }, browserScope?: string): Promise<TrackedBasket> {
+    // Backing one outcome names the outcome, the side that sets the route, and the win payout that was shown.
+    if (input.targetLeg !== undefined && (!input.strategy || !input.minWinPayoutMicro || !/^[1-9]\d{0,14}$/.test(input.minWinPayoutMicro))) return bad("Backing one outcome needs the route and the payout that was shown.", 400);
+    if (input.targetLeg === undefined && input.minWinPayoutMicro !== undefined) return bad("Unsupported basket request.", 400);
     if (!uuid(input.requestId) || input.acknowledgeManualRisk !== true || !validTrackingBudget(input.budgetMicro)) return bad("Tracking requires a request ID, manual-risk acknowledgement and a budget up to 100 mUSDC.", 400);
     const existing = await this.db.trackedBasketPlan.findUnique({ where: { wallet_requestId: { wallet, requestId: input.requestId } } });
     if (existing) { if (existing.browserScope !== (browserScope ?? null)) return bad("Basket not found.", 404); this.sameCreation(existing, input); return this.get(wallet, existing.id); }
@@ -54,10 +74,11 @@ export class BasketTrackingService {
     const legs = group.observation!.legs.map(({ address: market }) => ({ market, mint: (strategy === "yes" ? client.yesMint(new PublicKey(market)) : client.noMint(new PublicKey(market))).toBase58() }));
     if (legs.length !== 3) return bad("Expected three reviewed legs.");
     const id = randomUUID();
-    const basket = transitionManualBasket(createManualBasket(id, wallet, legs.map(l => l.market) as [string, string, string]), { type: "acknowledge" });
+    const active = input.targetLeg === undefined ? [0, 1, 2] : outcomeRouteLegs(outcomeRouteOf(strategy), input.targetLeg, legs.length);
+    const basket = transitionManualBasket(createManualBasket(id, wallet, legs.map(l => l.market) as [string, string, string], active), { type: "acknowledge" });
     // Stable request identity survives lost responses and duplicate browser clicks.
     const actualId = await this.db.$transaction(async tx => {
-      const made = await tx.trackedBasketPlan.createMany({ data: [{ id, wallet, browserScope, requestId: input.requestId, groupAddress: group.groupAddress, fingerprint: group.approvedFingerprint!, budgetMicro: input.budgetMicro, strategy, yesRiskReviewVersion: strategy === "yes" ? group.decisionVersion : null, legs: JSON.stringify(legs) }], skipDuplicates: true });
+      const made = await tx.trackedBasketPlan.createMany({ data: [{ id, wallet, browserScope, requestId: input.requestId, groupAddress: group.groupAddress, fingerprint: group.approvedFingerprint!, budgetMicro: input.budgetMicro, strategy, yesRiskReviewVersion: strategy === "yes" ? group.decisionVersion : null, legs: JSON.stringify(legs), targetLeg: input.targetLeg ?? null, minWinPayoutMicro: input.minWinPayoutMicro ?? null }], skipDuplicates: true });
       if (!made.count) {
         const old = await tx.trackedBasketPlan.findUniqueOrThrow({ where: { wallet_requestId: { wallet, requestId: input.requestId } } });
         if (old.browserScope !== (browserScope ?? null)) return bad("Basket not found.", 404);
@@ -68,8 +89,8 @@ export class BasketTrackingService {
     });
     return this.get(wallet, actualId);
   }
-  private sameCreation(plan: TrackedBasketPlan, input: { groupAddress: string; budgetMicro: string; strategy?: Strategy; yesRiskReviewVersion?: number }) {
-    if (plan.groupAddress !== input.groupAddress || plan.budgetMicro !== input.budgetMicro || plan.strategy !== (input.strategy ?? "no") || plan.yesRiskReviewVersion !== (input.yesRiskReviewVersion ?? null)) bad("Request ID was used for a different plan.");
+  private sameCreation(plan: TrackedBasketPlan, input: { groupAddress: string; budgetMicro: string; strategy?: Strategy; yesRiskReviewVersion?: number; targetLeg?: number; minWinPayoutMicro?: string }) {
+    if (plan.targetLeg !== (input.targetLeg ?? null) || plan.minWinPayoutMicro !== (input.minWinPayoutMicro ?? null) || plan.groupAddress !== input.groupAddress || plan.budgetMicro !== input.budgetMicro || plan.strategy !== (input.strategy ?? "no") || plan.yesRiskReviewVersion !== (input.yesRiskReviewVersion ?? null)) bad("Request ID was used for a different plan.");
   }
   async browserOwns(wallet: string, id: string, browserScope: string) {
     return !!await this.db.trackedBasketPlan.findFirst({ where: { id, wallet, browserScope }, select: { id: true } });
@@ -79,7 +100,7 @@ export class BasketTrackingService {
     return { wallet, baskets: await Promise.all(plans.slice(0, 25).map(p => this.get(wallet, p.id))), truncated: plans.length > 25, executionEnabled: false };
   }
   async get(wallet: string, id: string): Promise<TrackedBasket> {
-    const { plan, basket, version } = await this.owned(wallet, id);
+    const { plan, basket, version, targetLeg } = await this.owned(wallet, id);
     const attempts = await this.db.trackedExecutionAttempt.findMany({ where: { wallet, basketId: id }, orderBy: [{ leg: "asc" }, { createdAt: "desc" }, { id: "desc" }], select: { id: true, leg: true, signature: true, state: true, kind: true } });
     const atomicAttempts = await this.db.atomicExecutionAttempt.findMany({ where: { wallet, basketId: id, state: { not: "reconciled" } }, include: { effects: true } });
     for (const atomic of atomicAttempts) for (const effect of atomic.effects) attempts.push({ id: `${atomic.id}:${effect.leg}`, leg: effect.leg, signature: atomic.signature, state: atomic.state, kind: atomic.selling ? "reduce" : "buy" });
@@ -93,7 +114,7 @@ export class BasketTrackingService {
       : basket.legs.some(leg => ["submitted", "unknown", "confirmed"].includes(leg.status)) ? "Reconcile the recorded signature before approving another leg."
       : basket.legs.some(leg => leg.status === "reconciled") ? "Review current exposure before authorizing another leg."
       : "No leg has settled yet.";
-    return { id, wallet, groupAddress: plan.groupAddress, budgetMicro: plan.budgetMicro, strategy: plan.strategy as Strategy, version, basket,
+    return { id, wallet, groupAddress: plan.groupAddress, budgetMicro: plan.budgetMicro, strategy: plan.strategy as Strategy, targetLeg, version, basket,
       status: atomicPending ? "pending" : manualBasketStatus(basket), attempts, executionEnabled: false, recovery };
   }
   async previewFirstLeg(wallet: string, id: string, version: number) {
@@ -119,10 +140,10 @@ export class BasketTrackingService {
   async previewSecondLeg(wallet: string, id: string, version: number) {
     return (await this.prepareLeg(wallet, id, version, 1)).preview;
   }
-  async prepareLeg(wallet: string, id: string, version: number, legIndex: 0 | 1 | 2) {
+  async prepareLeg(wallet: string, id: string, version: number, legIndex: 0 | 1 | 2, acceptLockedLoss = false) {
     const current = await this.owned(wallet, id);
     if (current.version !== version || current.basket.stopped || !current.basket.acknowledged ||
-      current.basket.legs.some((leg, i) => leg.status !== (i < legIndex ? "reconciled" : "ready"))) {
+      current.basket.legs.some((leg, i) => leg.status !== "skipped" && leg.status !== (i < legIndex ? "reconciled" : "ready")) || current.basket.legs[legIndex].status === "skipped") {
       return bad("Preview requires an unchanged acknowledged basket with reconciled prior legs and no pending attempt.");
     }
     const group = await this.eligible(current.plan.groupAddress);
@@ -134,16 +155,26 @@ export class BasketTrackingService {
       if (reserved) return bad("A conflicting wallet market has an unresolved attempt.");
     };
     await assertUnreserved();
-    const [reconciledFirstLeg, reconciledSecondLeg] = await Promise.all([
+    const outcomePlan = current.targetLeg !== null;
+    const [reconciledFirstLeg, reconciledSecondLeg] = outcomePlan ? [undefined, undefined] : await Promise.all([
       legIndex > 0 ? this.reconciledLeg(wallet, id, 0) : undefined,
       legIndex > 1 ? this.reconciledLeg(wallet, id, 1) : undefined,
     ]);
+    const outcome = current.targetLeg === null ? undefined : {
+      target: current.targetLeg,
+      held: await Promise.all(manualBasketLegs(current.basket).filter(leg => leg < legIndex).map(async leg => ({ leg, ...await this.reconciledLeg(wallet, id, leg) }))),
+      minWinPayoutMicro: current.plan.minWinPayoutMicro ? BigInt(current.plan.minWinPayoutMicro) : null,
+    };
     const { client } = this.chain.open(this.network);
     const { preview: result, transaction, lastValidBlockHeight, blockhashContextSlot } = await prepareManualBuy({
       client, network: this.network, wallet: new PublicKey(wallet), groupAddress: new PublicKey(current.plan.groupAddress),
       markets: current.legs.map(leg => new PublicKey(leg.market)) as [PublicKey, PublicKey, PublicKey],
-      fingerprint: current.plan.fingerprint, source: group.source, strategy: current.strategy, budgetMicro: BigInt(current.plan.budgetMicro), reconciledFirstLeg, reconciledSecondLeg,
+      fingerprint: current.plan.fingerprint, source: group.source, strategy: current.strategy, budgetMicro: BigInt(current.plan.budgetMicro), reconciledFirstLeg, reconciledSecondLeg, outcome,
+      acceptLockedLoss: !outcomePlan && legIndex > 0 && acceptLockedLoss,
     }).catch(error => {
+      if (error instanceof CompletionAtLoss) {
+        throw new CatalogRequestError(error.message, 409, { code: "completion_at_loss", lockedLossMicro: error.lockedLossMicro.toString(), worstIfStoppedMicro: error.worstIfStoppedMicro.toString() });
+      }
       if (error instanceof ManualBuyPreviewBlocked) return bad(error.message);
       return bad("Devnet could not verify the leg simulation. Try again with fresh state.", 503);
     });
@@ -152,7 +183,7 @@ export class BasketTrackingService {
       result.outputMint !== current.legs[legIndex].mint || Date.now() >= result.expiresAtMs) return bad("Basket state, approval or quote changed during simulation.");
     return { preview: { id, version, executionEnabled: false, ...result }, transaction, lastValidBlockHeight, blockhashContextSlot, source: group.source, decisionVersion: group.decisionVersion };
   }
-  private async reconciledLeg(wallet: string, basketId: string, leg: 0 | 1) {
+  private async reconciledLeg(wallet: string, basketId: string, leg: 0 | 1 | 2) {
     const attempt = await this.db.trackedExecutionAttempt.findFirst({ where: { wallet, basketId, leg, state: "reconciled", kind: "buy" } });
     if (!attempt?.receiptHash) return bad("A reconciled prior-leg receipt is required.");
     const stored = await this.db.walletReceipt.findUnique({
@@ -181,9 +212,9 @@ export class BasketTrackingService {
   private async reductionTarget(wallet: string, basketId: string, version: number, index: 0 | 1 | 2) {
     const current = await this.owned(wallet, basketId);
     if (current.version !== version || current.basket.legs[index].status !== "reconciled" ||
-        current.basket.legs.every(leg => leg.status === "reconciled")) return bad("Reduce requires a current incomplete basket with a settled acquisition.");
-    const group = await this.eligible(current.plan.groupAddress);
-    if (group.approvedFingerprint !== current.plan.fingerprint) return bad("Basket approval changed.");
+        // A complete basket is sold back as a whole; a position backing one outcome is sold leg by leg.
+        (current.targetLeg === null && current.basket.legs.every(leg => leg.status === "reconciled"))) return bad("Reduce requires a current incomplete basket with a settled acquisition.");
+    const group = await this.exitable(current.plan.groupAddress, current.plan.fingerprint);
     const leg = current.legs[index];
     const reservation = await this.db.manualExecutionReservation.findFirst({
       where: { wallet, OR: [{ basketId }, { market: { in: current.legs.map(item => item.market) } }] },
@@ -212,8 +243,7 @@ export class BasketTrackingService {
     if (current.version !== version || current.basket.stopped || current.basket.legs.some(leg => leg.status !== "reconciled")) {
       return bad("A current completed basket is required.");
     }
-    const group = await this.eligible(current.plan.groupAddress);
-    if (group.approvedFingerprint !== current.plan.fingerprint) return bad("Basket approval changed.");
+    const group = await this.exitable(current.plan.groupAddress, current.plan.fingerprint);
     const ensureUnreserved = async () => {
       if (await this.db.manualExecutionReservation.findFirst({ where: { wallet, market: { in: current.legs.map(leg => leg.market) } } })) {
         return bad("Reconcile pending transactions before estimating an exit.");
@@ -232,7 +262,7 @@ export class BasketTrackingService {
     });
     const estimate = prepared.preview;
     await ensureUnreserved();
-    const latest = await this.eligible(current.plan.groupAddress);
+    const latest = await this.exitable(current.plan.groupAddress, current.plan.fingerprint);
     if (latest.decisionVersion !== group.decisionVersion || Date.now() >= estimate.expiresAtMs || (await this.owned(wallet, id)).version !== version) {
       return bad("The basket or quote changed. Request a fresh exit estimate.");
     }
@@ -242,7 +272,7 @@ export class BasketTrackingService {
       noTokens: current.strategy === "no" ? targets[i]!.sell : null,
     })), current.strategy);
     const review = [...await this.catalog.approvals(current.plan.groupAddress)].reverse()
-      .find(event => event.newStatus === "approved" && event.fingerprint === group.approvedFingerprint);
+      .find(event => event.newStatus === "approved" && event.fingerprint === current.plan.fingerprint);
     const cancellation = review?.reviewEvidence?.resolutionModel === "exactly_one_yes_all_no_on_cancellation"
       ? (current.strategy === "yes" ? 0n : targets.reduce((sum, target) => sum + target.sell, 0n)).toString()
       : null;
@@ -355,8 +385,8 @@ export class BasketTrackingService {
     const prior=await this.db.atomicExecutionAttempt.findUnique({where:{id:input.id},include:{effects:true}});
     if(prior){if(prior.selling!==selling||prior.wallet!==input.wallet||prior.basketId!==input.basketId||prior.signature!==input.signature||prior.messageHash!==input.messageHash||prior.quoteId!==input.quoteId||prior.decisionVersion!==input.decisionVersion||prior.effects.length!==3||prior.effects.some((effect,index)=>effect.leg!==index||effect.inputMicro!==input.effects[index]!.inputMicro||effect.minimumMicro!==input.effects[index]!.minimumMicro))return bad("Atomic attempt identity was reused.");return {id:prior.id,state:"existing" as const};}
     if(current.version!==input.version||current.basket.stopped||current.basket.legs.some(leg=>leg.status!==(selling ? "reconciled" : "ready")))return bad("Basket state does not support this atomic action.");
-    const group=await this.eligible(current.plan.groupAddress);
-    if(group.approvedFingerprint!==current.plan.fingerprint)return bad("Basket approval changed.");
+    const group = selling ? await this.exitable(current.plan.groupAddress, current.plan.fingerprint) : await this.eligible(current.plan.groupAddress);
+    if (!selling && group.approvedFingerprint !== current.plan.fingerprint) return bad("Basket approval changed.");
     const totals=input.effects.reduce((sum,effect)=>sum+BigInt(effect.inputMicro),0n);
     if((!selling && totals>BigInt(current.plan.budgetMicro))||input.effects.some(effect=>!/^\d+$/.test(effect.inputMicro)||!/^\d+$/.test(effect.minimumMicro)||BigInt(effect.inputMicro)<=0n||BigInt(effect.minimumMicro)<=0n))return bad("Atomic leg limits exceed the basket budget or are invalid.");
     await this.db.$transaction(async tx=>{
@@ -364,7 +394,7 @@ export class BasketTrackingService {
       const [locked]=await tx.$queryRaw<Array<{version:number;state:string}>>`SELECT "version","state" FROM "ManualBasket" WHERE "id"=${input.basketId} FOR UPDATE`;
       if(locked?.version!==input.version||JSON.parse(locked.state).stopped)return bad("Basket changed before atomic reservation.");
       const [review]=await tx.$queryRaw<Array<{source:string;approvalStatus:string;decisionVersion:number;approvedFingerprint:string|null}>>`SELECT "source","approvalStatus","decisionVersion","approvedFingerprint" FROM "CatalogGroup" WHERE "groupAddress"=${current.plan.groupAddress} FOR UPDATE`;
-      if(!review||review.source!=="controlled_demo"||review.approvalStatus!=="approved"||review.decisionVersion!==input.decisionVersion||review.approvedFingerprint!==current.plan.fingerprint)return bad("Atomic market approval changed before reservation.");
+      if(!review||review.approvalStatus!=="approved"||review.decisionVersion!==input.decisionVersion||review.approvedFingerprint!==current.plan.fingerprint)return bad("Atomic market approval changed before reservation.");
       if(await tx.atomicExecutionAttempt.findUnique({where:{id:input.id}}))return bad("Atomic attempt identity already exists.");
       if(await tx.trackedExecutionAttempt.count({where:{signature:input.signature}})||await tx.atomicExecutionAttempt.findUnique({where:{signature:input.signature}}))return bad("Transaction signature is already bound to another attempt.");
       if (input.hosted) {
@@ -518,9 +548,9 @@ export class BasketTrackingService {
         message: state === "reconciled" ? attempt.kind === "reduce" ? "The finalized receipt matched the approved exposure reduction." : "The finalized receipt matched the recorded basket leg."
           : released ? "No purchase settled. Review current exposure and fresh terms before approving another leg."
           : "Review the recorded signature before further action.",
-        href: `/progress?id=${id}&group=${current.plan.groupAddress}`,
+        href: `/basket/${id}`,
       });
-      if (basket.legs.some(l => l.status === "reconciled") && !basket.legs.every(l => l.status === "reconciled")) await publishNotification(tx, { wallet: current.plan.browserScope ? `browser:${current.plan.browserScope}` : wallet, eventKey: `basket:${id}:partial:${attempt.id}`, kind: "basket_incomplete", severity: "critical", title: "Incomplete basket observed", message: "Only some leg acquisitions were reconciled at this point. Review current exposure before another action.", href: `/progress?id=${id}&group=${current.plan.groupAddress}` });
+      if (basket.legs.some(l => l.status === "reconciled") && manualBasketStatus(basket) !== "complete") await publishNotification(tx, { wallet: current.plan.browserScope ? `browser:${current.plan.browserScope}` : wallet, eventKey: `basket:${id}:partial:${attempt.id}`, kind: "basket_incomplete", severity: "critical", title: "Incomplete basket observed", message: "Only some leg acquisitions were reconciled at this point. Review current exposure before another action.", href: `/basket/${id}` });
     });
     return this.inspect(wallet, id);
   }
@@ -577,7 +607,7 @@ export class BasketTrackingService {
         await tx.atomicExecutionAttempt.update({ where: { id: attempt.id }, data: { state: "failed" } });
         await tx.manualExecutionReservation.deleteMany({ where: { wallet: attempt.wallet, attemptId: attempt.id } });
         if (!await compareAndSetBasket(tx, current.version, basket)) return bad("Basket changed during atomic failure reconciliation; reload.");
-        await publishNotification(tx, { wallet: current.plan.browserScope ? `browser:${current.plan.browserScope}` : attempt.wallet, eventKey: `atomic:${attempt.id}:failed`, kind: "execution_failed", severity: "critical", title: "Atomic transaction failed", message: "The finalized transaction made no token changes. Its SOL fee is recorded; review the market before starting again.", href: `/progress?id=${attempt.basketId}&group=${current.plan.groupAddress}` });
+        await publishNotification(tx, { wallet: current.plan.browserScope ? `browser:${current.plan.browserScope}` : attempt.wallet, eventKey: `atomic:${attempt.id}:failed`, kind: "execution_failed", severity: "critical", title: "Atomic transaction failed", message: "The finalized transaction made no token changes. Its SOL fee is recorded; review the market before starting again.", href: `/basket/${attempt.basketId}` });
         return;
       }
       const acquired: [string, string, string] = ["", "", ""];
@@ -596,7 +626,7 @@ export class BasketTrackingService {
       await tx.atomicExecutionAttempt.update({ where: { id: attempt.id }, data: { state: "reconciled" } });
       await tx.manualExecutionReservation.deleteMany({ where: { wallet: attempt.wallet, attemptId: attempt.id } });
       if (!await compareAndSetBasket(tx, current.version, basket)) return bad("Basket changed during atomic reconciliation; reload.");
-      await publishNotification(tx, { wallet: current.plan.browserScope ? `browser:${current.plan.browserScope}` : attempt.wallet, eventKey: `atomic:${attempt.id}:reconciled`, kind: "trade_confirmed", severity: "info", title: attempt.selling ? "Basket exit reconciled" : "Atomic basket reconciled", message: attempt.selling ? "The three finalized sales matched the approved exit." : "All three finalized buys matched the approved basket and were added to your positions.", href: `/progress?id=${attempt.basketId}&group=${current.plan.groupAddress}` });
+      await publishNotification(tx, { wallet: current.plan.browserScope ? `browser:${current.plan.browserScope}` : attempt.wallet, eventKey: `atomic:${attempt.id}:reconciled`, kind: "trade_confirmed", severity: "info", title: attempt.selling ? "Basket exit reconciled" : "Atomic basket reconciled", message: attempt.selling ? "The three finalized sales matched the approved exit." : "All three finalized buys matched the approved basket and were added to your positions.", href: `/basket/${attempt.basketId}` });
     });
     return this.inspect(attempt.wallet, attempt.basketId);
   }

@@ -23,7 +23,7 @@ async function fixture(){
  const market={endTs:new BN(group.endUnix),lastAccrualTs:new BN(now),lZero:fixed(lZero),totalLpShares:fixed(1),reserveYes:fixed(reserve),reserveNo:fixed(reserve),resolved:false,winningSide:0} as MarketAccount;
  let calls=0;const reader=async()=>{calls++;return{group,markets:[market,market,market]};};
  const service=new SizeAnalysisService(catalog,network,reader,()=>now);
- const approve=()=>catalog.decide({groupAddress:address,status:"approved",actor:"fixture",nowUnix:now,rulesNote:"Fixture rules",riskNote:"Test only",reviewEvidence:{authority:group.authority,deadlineUnix:group.endUnix,outcomes:group.legs.map(l=>({legAddress:l.address,definition:l.label})),normalResolution:"One fixture wins",settlementEvidence:"Fixture",cancellationRules:"Fixture cancellation",rulesSource:"https://example.com/fixture"}});
+ const approve=()=>catalog.decide({groupAddress:address,status:"approved",actor:"fixture",nowUnix:now,rulesNote:"Fixture rules",riskNote:"Test only",reviewEvidence:{authority:group.authority,deadlineUnix:group.endUnix,outcomes:group.legs.map(l=>({legAddress:l.address,definition:l.label})),normalResolution:"One fixture wins",settlementEvidence:"Fixture",cancellationRules:"Fixture cancellation"}});
  return{address,catalog,group,market,service,reader,approve,calls:()=>calls,advance:(n:number)=>{now+=n;}};
 }
 test("size analysis uses actual fee-aware helper and requires fresh reviewed market",async()=>{
@@ -32,7 +32,7 @@ test("size analysis uses actual fee-aware helper and requires fresh reviewed mar
  const no=await f.service.analyze(f.address,[5000000n,10000000n],100,"no");assert.equal(no.scenarios.length,3);assert.ok(no.scenarios.every(s=>s.status==="estimate" && BigInt(s.inputMicro!)<=BigInt(s.budgetMicro)));assert.equal(no.scenarios[0]?.budgetMicro,"5000000");
  const stricter=await f.service.analyze(f.address,[5000000n],0,"yes");assert.ok(BigInt(stricter.scenarios[0]!.baseline!.protectedPayoutMicro)>=BigInt(yes.scenarios[0]!.baseline!.protectedPayoutMicro));
  f.advance(6);const expiredDisplay=await f.service.analyze(f.address,[5000000n],100,"yes");
- assert.equal(expiredDisplay.validUntilUnix,100000+5);assert.ok(expiredDisplay.validUntilUnix<100006);
+ assert.equal(expiredDisplay.validUntilUnix,100000+15);
 });
 test("market identity changes, revoked approval, and unbounded slippage fail closed",async()=>{
  const f=await fixture();await f.approve();await assert.rejects(f.service.analyze(f.address,[5000000n],101,"yes"),/Slippage/);

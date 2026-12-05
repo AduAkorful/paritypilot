@@ -106,7 +106,7 @@ test("HTTP rejects spoofed headers and the local signing CLI authorizes a review
       const row = (await catalog.get(group))!;
       return { decisionVersion: row.decisionVersion, observedFingerprint: row.latest?.fingerprint };
     };
-    assert.equal((await signed(`/catalog/${group}/decision`, { ...await basis(), status: "approved", rulesNote: "Reviewed rules", riskNote: "Devnet", reviewEvidence: { authority: "authority", deadlineUnix: end, outcomes: ["a", "b", "c"].map(legAddress => ({ legAddress, definition: legAddress })), normalResolution: "One outcome wins", settlementEvidence: "Test fixture results", cancellationRules: "Cancel if abandoned", rulesSource: "https://example.com/test-fixture-rules" } }))[0]?.status, 200);
+    assert.equal((await signed(`/catalog/${group}/decision`, { ...await basis(), status: "approved", rulesNote: "Reviewed rules", riskNote: "Devnet", reviewEvidence: { authority: "authority", deadlineUnix: end, outcomes: ["a", "b", "c"].map(legAddress => ({ legAddress, definition: legAddress })), normalResolution: "One outcome wins", settlementEvidence: "Test fixture results", cancellationRules: "Cancel if abandoned" } }))[0]?.status, 200);
     assert.equal((await catalog.get(group))?.approvalStatus, "approved");
     assert.equal((await signed(`/catalog/${group}/decision`, { ...await basis(), status: "suspended", rulesNote: "", riskNote: "Review" }))[0]?.status, 200);
     assert.equal((await catalog.get(group))?.approvalStatus, "suspended");

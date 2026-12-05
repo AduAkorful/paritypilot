@@ -3,7 +3,7 @@ import { SCANNER_MAX_AGE_SECONDS, type OperatorReadinessReport } from "@paritypi
 import type { PrismaClient } from "@prisma/client";
 import { openReadClient, assertDevnetSendAllowed, type NetworkConfig } from "@paritypilot/protocol";
 import type { CatalogService } from "../catalog/service.js";
-const REQUIRED_MIGRATION = "0033_custom_alert_budgets";
+const REQUIRED_MIGRATION = "0035_outcome_positions";
 
 export async function catalogReadiness(db: PrismaClient | null, catalog: CatalogService, nowUnix: number) {
   if (!db) return { ready: false, reason: "postgres_required" } as const;
@@ -61,6 +61,9 @@ export class OperatorReadiness {
   }
   async pruneExpired() {
     const now = this.clock(), where = { expiresAt: { lte: now } };
+    // Hosted preparations only gate a broadcast before they expire; keep a day for diagnosis.
+    const preparationCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1_000);
+    await this.db.hostedPreparation.deleteMany({ where: { expiresAt: { lte: preparationCutoff } } });
     const rows = await this.db.$transaction([this.db.operatorChallenge.deleteMany({ where }), this.db.walletReadChallenge.deleteMany({ where }), this.db.walletBasketChallenge.deleteMany({ where }), this.db.walletSettlementChallenge.deleteMany({ where }), this.db.walletNotificationChallenge.deleteMany({ where }), this.db.walletAlertPreferenceChallenge.deleteMany({ where }), this.db.walletClaimChallenge.deleteMany({ where }), this.db.walletReadSession.deleteMany({ where })]);
     return { at: now.toISOString(), removed: { operator: rows[0]!.count, portfolio: rows[1]!.count, baskets: rows[2]!.count, settlement: rows[3]!.count, notifications: rows[4]!.count, alertSettings: rows[5]!.count, claims: rows[6]!.count } };
   }

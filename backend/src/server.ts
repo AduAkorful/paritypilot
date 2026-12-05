@@ -10,6 +10,7 @@ import { historyWindow } from "./intelligence/history.js";
 import type { SizeSnapshot } from "./catalog/size-analysis.js";
 import { OperatorAuth } from "./operator-auth/auth.js";
 import type { RealtimeHub } from "./realtime/hub.js";
+import { ConnectionBudget, WindowLimiter, clientKey } from "./rate-limit.js";
 
 export function createCatalogHandler(options: {
   service: CatalogService;
@@ -25,9 +26,13 @@ export function createCatalogHandler(options: {
   isOperator: (key: string) => boolean;
   refresh: () => Promise<void>;
   intelligence?: { history: (group: string, window: "24h" | "7d" | "30d", maximum: number) => Promise<unknown>; lastRecordedPrices?: (group: string) => Promise<unknown>; report: (body: Record<string, unknown>) => Promise<unknown>; classify: (operator: string, body: Record<string, unknown>) => Promise<unknown> };
+  publicMetrics?: { stats: () => Promise<unknown>; parity: () => Promise<unknown> };
   quoteAtBudget?: (record: CatalogRecord, budget: bigint, nowUnix: number, strategy?: "yes" | "no") => GroupQuote | null;
   sizeAnalysis?: (group: string, budgets: bigint[], slippageBps: number, strategy: Strategy, compare?: boolean, snapshot?: SizeSnapshot) => Promise<unknown>;
   marketSnapshot?: (group: string) => SizeSnapshot | null;
+  outcomeQuotes?: (group: string, amountMicro: bigint) => Promise<unknown>;
+  /** Both ways to back every outcome of every market that is trading, for the board. */
+  outcomeBoard?: (amountMicro: bigint) => Promise<unknown>;
   operations?: { inspect: () => Promise<unknown>; pruneExpired: () => Promise<unknown> };
   walletRoute?: (path: string, body: unknown, bytes: Uint8Array, headers: IncomingMessage["headers"]) => Promise<{ status: number; body: unknown }>;
   realtime?: RealtimeHub;
@@ -35,11 +40,20 @@ export function createCatalogHandler(options: {
   liveHealth?: () => unknown;
   watchWallet?: (wallet: string, onChange: () => void) => (() => void) | undefined;
 }) {
-  const publicCostRate = new Map<string, { count: number; until: number }>();
-  const walletRate = new Map<string, { count: number; until: number }>();
+  // Pages refetch on every price update (about ten a minute). Sizing is cached per snapshot, so only
+  // history and the uncached analysis stay expensive.
+  const publicCostRate = new WindowLimiter(300);
+  const walletRate = new WindowLimiter(options.trustedLocalProxy ? 60 : 20);
+  const streamAttempts = new WindowLimiter(30);
+  // Long-lived event streams: a few tabs per client, bounded overall so streams cannot exhaust sockets.
+  const marketStreams = new ConnectionBudget(6, 2_000);
+  const walletStreams = new ConnectionBudget(6, 1_000);
+  const walletStreamsPerWallet = new ConnectionBudget(4, Number.MAX_SAFE_INTEGER);
   let walletReadsActive = 0;
   let analysisActive = false;
-  const partnerRate = new Map<string, { count: number; until: number }>();
+  const partnerRate = new WindowLimiter(60);
+  // Sends and reconciliation get their own pool so slow portfolio reads cannot starve them.
+  let walletWritesActive = 0;
   let partnerReadsActive = 0;
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const send = (status: number, body: unknown) => {
@@ -55,27 +69,28 @@ export function createCatalogHandler(options: {
       } else if (!options.publicPreview) response.setHeader("access-control-allow-origin", "*");
       const peer = request.socket.remoteAddress;
       const forwarded = request.headers["x-parity-client-ip"];
-      const clientIp = options.trustedLocalProxy && partnerLoopback(peer) && typeof forwarded === "string" && isIP(forwarded)
-        ? forwarded : peer ?? "unknown";
+      const clientIp = clientKey(options.trustedLocalProxy && partnerLoopback(peer) && typeof forwarded === "string" && isIP(forwarded)
+        ? forwarded : peer ?? "unknown");
       if (options.publicPreview && method === "GET" && (/^\/catalog(?:\/|$)/.test(url.pathname) || (url.pathname === "/capabilities" && url.searchParams.has("group")))) {
-        const now = Date.now();
-        for (const [key, entry] of publicCostRate) if (entry.until <= now) publicCostRate.delete(key);
-        const entry = publicCostRate.get(clientIp) ?? { count: 0, until: now + 60_000 };
         const batchPriceCost = url.pathname === "/catalog/last-recorded-prices"
           ? Math.max(1, Math.ceil(url.searchParams.getAll("group").length / 10)) : 0;
-        entry.count += /\/(size-analysis|size-view|history)$/.test(url.pathname) ? 5 : batchPriceCost || 1;
-        if (entry.count > 60 || (!publicCostRate.has(clientIp) && publicCostRate.size >= 1000)) {
+        if (!publicCostRate.take(clientIp, /\/(size-analysis|history)$/.test(url.pathname) ? 5 : /\/(size-view|outcomes)$/.test(url.pathname) ? 2 : url.pathname === "/outcome-board" ? 3 : batchPriceCost || 1)) {
           response.setHeader("retry-after", "60"); send(429, { error: "Market request limit reached." }); return;
         }
-        publicCostRate.set(clientIp, entry);
       }
       response.setHeader("access-control-allow-headers", "content-type, x-operator-pubkey, x-operator-challenge, x-operator-signature, x-wallet-public-key, x-wallet-challenge, x-wallet-signature, x-wallet-read-session, x-paritypilot-browser");
       response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
       if (method === "OPTIONS") { response.writeHead(204); response.end(); return; }
       if (method === "GET" && url.pathname === "/live") { send(200, { live: true }); return; }
       if (method === "GET" && url.pathname === "/realtime-health") { send(200, options.liveHealth?.() ?? { configured: false, fallbackMode: true }); return; }
+      if (method === "GET" && url.pathname.startsWith("/events/") && !streamAttempts.take(clientIp)) {
+        response.setHeader("retry-after", "60"); send(429, { error: "Too many live-update connections. Retry shortly." }); return;
+      }
       if (method === "GET" && url.pathname === "/events/markets") {
         if (url.search || !options.realtime) { send(503, { error: "Live market updates are unavailable." }); return; }
+        const release = marketStreams.acquire(clientIp);
+        if (!release) { send(429, { error: "Too many open live-update streams." }); return; }
+        response.once("close", release);
         options.realtime.attachMarket(response); return;
       }
       if (method === "GET" && url.pathname === "/events/wallet") {
@@ -87,6 +102,10 @@ export function createCatalogHandler(options: {
         let key: PublicKey;
         try { key = new PublicKey(wallet); if (key.toBase58() !== wallet || !PublicKey.isOnCurve(key.toBytes())) throw Error(); }
         catch { send(400, { error: "A canonical wallet address is required." }); return; }
+        const releaseClient = walletStreams.acquire(clientIp);
+        const releaseWallet = releaseClient && walletStreamsPerWallet.acquire(key.toBase58());
+        if (!releaseClient || !releaseWallet) { releaseClient?.(); send(429, { error: "Too many open live-update streams." }); return; }
+        response.once("close", () => { releaseClient(); releaseWallet(); });
         options.realtime.attachWallet(key.toBase58(), response);
         const stopWalletWatch = options.watchWallet?.(key.toBase58(), () => options.realtime?.walletChanged(key.toBase58(), Math.floor(Date.now() / 1000)));
         if (stopWalletWatch) response.once("close", stopWalletWatch);
@@ -134,10 +153,7 @@ export function createCatalogHandler(options: {
         if (!partnerLoopback(request.socket.remoteAddress)) { send(403, { error: "Local API access only." }); return; }
         if (options.cluster !== "devnet") { send(503, { error: "Devnet API unavailable." }); return; }
         const now = Date.now(), ip = request.socket.remoteAddress ?? "unknown";
-        for (const [key, bucket] of partnerRate) if (bucket.until <= now) partnerRate.delete(key);
-        const bucket = partnerRate.get(ip) ?? { count: 0, until: now + 60_000 };
-        if (bucket.count >= 60 || (!partnerRate.has(ip) && partnerRate.size >= 1000)) { response.setHeader("retry-after", "60"); send(429, { error: "API request limit reached." }); return; }
-        bucket.count++; partnerRate.set(ip, bucket);
+        if (!partnerRate.take(ip)) { response.setHeader("retry-after", "60"); send(429, { error: "API request limit reached." }); return; }
         if (partnerReadsActive >= 4) { send(503, { error: "API reads are busy." }); return; }
         partnerReadsActive++;
         try { const result = await partnerRead({url,service:options.service,history:options.intelligence?.history,nowUnix:Math.floor(now/1000)}); send(result.status,result.body); }
@@ -164,15 +180,15 @@ export function createCatalogHandler(options: {
       if (["/wallet/challenge", "/wallet/portfolio", "/wallet/baskets/challenge", "/wallet/baskets", "/wallet/settlement/challenge", "/wallet/settlement", "/wallet/claims/challenge", "/wallet/claims", "/wallet/notifications/challenge", "/wallet/notifications", "/wallet/alert-settings/challenge", "/wallet/alert-settings"].includes(url.pathname)) {
         if (method !== "POST") { send(405, { error: "Wallet requests require POST." }); return; }
         if (!options.walletRoute) { send(503, { error: "Wallet portfolio is unavailable." }); return; }
-        const now = Date.now(), ip = clientIp;
-        for (const [key, bucket] of walletRate) if (bucket.until <= now) walletRate.delete(key);
-        const bucket = walletRate.get(ip) ?? { count: 0, until: now + 60_000 };
-        if (bucket.count >= (options.trustedLocalProxy ? 60 : 20) || (!walletRate.has(ip) && walletRate.size >= 1000)) { send(429, { error: "Too many wallet requests. Try again shortly." }); return; }
-        bucket.count += 1; walletRate.set(ip, bucket);
-        if (walletReadsActive >= (options.publicPreview ? 12 : 2)) { send(503, { error: "Wallet reads are busy. Try again shortly." }); return; }
-        walletReadsActive += 1;
+        if (!walletRate.take(clientIp)) { send(429, { error: "Too many wallet requests. Try again shortly." }); return; }
+        const action = body && typeof body === "object" && !Array.isArray(body) && "action" in body ? String((body as { action: unknown }).action) : "";
+        const writing = /^(submit|reconcile|stop|prepare)/.test(action);
+        if (writing ? walletWritesActive >= (options.publicPreview ? 16 : 2) : walletReadsActive >= (options.publicPreview ? 12 : 2)) {
+          send(503, { error: writing ? "Transaction requests are busy. Try again shortly." : "Wallet reads are busy. Try again shortly." }); return;
+        }
+        if (writing) walletWritesActive += 1; else walletReadsActive += 1;
         try { const result = await options.walletRoute(url.pathname, body, bytes, request.headers); send(result.status, result.body); }
-        finally { walletReadsActive -= 1; }
+        finally { if (writing) walletWritesActive -= 1; else walletReadsActive -= 1; }
         return;
       }
       if (method === "POST" && url.pathname === "/operator/challenge") {
@@ -187,6 +203,25 @@ export function createCatalogHandler(options: {
           if (error instanceof Error && error.message === "Invalid operator challenge request") { send(403, { ok: false, error: "Challenge refused." }); return; }
           throw error;
         }
+        return;
+      }
+      if (method === "GET" && url.pathname === "/outcome-board") {
+        if (!options.outcomeBoard) { send(503, { error: "Outcome pricing is unavailable." }); return; }
+        const amount = url.searchParams.get("amount") ?? "";
+        if ([...url.searchParams.keys()].some(key => key !== "amount") || url.searchParams.getAll("amount").length !== 1 || !/^(?:[1-9][0-9]{4,7}|100000000)$/.test(amount)) {
+          send(400, { error: "Invalid amount." }); return;
+        }
+        send(200, await options.outcomeBoard(BigInt(amount)));
+        return;
+      }
+      const outcomesPath = url.pathname.match(/^\/catalog\/([^/]+)\/outcomes$/);
+      if (method === "GET" && outcomesPath) {
+        if (!options.outcomeQuotes) { send(503, { error: "Outcome pricing is unavailable." }); return; }
+        const amount = url.searchParams.get("amount") ?? "";
+        if ([...url.searchParams.keys()].some(key => key !== "amount") || url.searchParams.getAll("amount").length !== 1 || !/^(?:[1-9][0-9]{4,7}|100000000)$/.test(amount)) {
+          send(400, { error: "Invalid amount." }); return;
+        }
+        send(200, await options.outcomeQuotes(decodeURIComponent(outcomesPath[1]!), BigInt(amount)));
         return;
       }
       const sizeViewPath = url.pathname.match(/^\/catalog\/([^/]+)\/size-view$/);
@@ -224,6 +259,11 @@ export function createCatalogHandler(options: {
         try { send(200,await options.sizeAnalysis(decodeURIComponent(analysis[1]!),budgets.map(BigInt),Number(slippage),strategy,url.searchParams.has("compare"))); }
         finally { analysisActive=false; }
         return;
+      }
+      if (method === "GET" && (url.pathname === "/catalog/stats" || url.pathname === "/catalog/parity")) {
+        if (!options.publicMetrics) { send(503, { error: "Public metrics unavailable." }); return; }
+        if (url.search) { send(400, { error: "This report does not accept query parameters." }); return; }
+        send(200, await (url.pathname === "/catalog/stats" ? options.publicMetrics.stats() : options.publicMetrics.parity())); return;
       }
       const history = url.pathname.match(/^\/catalog\/([^/]+)\/history$/);
       if (method === "GET" && history) {
@@ -298,7 +338,9 @@ export function createCatalogHandler(options: {
       });
       send(result.status, result.body);
     } catch (error) {
-      if (error instanceof CatalogRequestError) { send(error.status, { ok: false, error: error.message }); return; }
+      if (error instanceof CatalogRequestError) { send(error.status, { ok: false, error: error.message, ...(error.detail ? { detail: error.detail } : {}) }); return; }
+      // Unexpected failures go to the server log only; the response stays generic.
+      console.error(`request failed: ${request.method} ${(request.url ?? "").split("?")[0]}`, error);
       send(503, { ok: false, error: "Request could not be completed." });
     }
   };

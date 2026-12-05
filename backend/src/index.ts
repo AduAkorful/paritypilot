@@ -1,3 +1,4 @@
+import type { OutcomeBoardView } from "@paritypilot/domain";
 import { PublicKey } from "@solana/web3.js";
 import { TrackedMarketAlerts } from "./notifications/alerts.js";
 import { AlertPreferences, alertPreferenceRoutes } from "./notifications/preferences.js";
@@ -6,11 +7,13 @@ import { ScannerQuotes } from "./catalog/scanner-quotes.js";
 import { SizeAnalysisService } from "./catalog/size-analysis.js";
 import { MarketIntelligence } from "./intelligence/history.js";
 import { IntelligenceAnalytics } from "./intelligence/analytics.js";
+import { PublicMetrics } from "./intelligence/public.js";
 import { createServer } from "node:http";
 import { PrismaClient } from "@prisma/client";
 import { assertDevnetSendAllowed, DEVNET_MUSDC_MINT, PREDICT_PROGRAM_ID, loadNetworkConfig, openReadClient, readLpPosition } from "@paritypilot/protocol";
 import { isOperator, operatorAllowlist } from "./operators.js";
 import { OperatorAuth, PrismaChallengeStore, validAudience } from "./operator-auth/auth.js";
+import { AutomaticApproval } from "./catalog/auto-approval.js";
 import { readDevnetCatalog } from "./catalog/chain.js";
 import { approvedRefreshTargets } from "./catalog/refresh-policy.js";
 import { PrismaCatalogStore } from "./catalog/prisma-store.js";
@@ -40,6 +43,7 @@ import { createCatalogHandler } from "./server.js";
 import { RealtimeHub } from "./realtime/hub.js";
 import { HeliusAccountWatch } from "./realtime/helius.js";
 import { bodyDigest } from "./operator-auth/auth.js";
+import { WindowLimiter } from "./rate-limit.js";
 
 const network = loadNetworkConfig();
 const port = Number(process.env.PORT ?? 4000);
@@ -57,10 +61,35 @@ const sizing = new SizeAnalysisService(service, network, async address => {
   if (!row) throw new Error("Market snapshot is refreshing. Retry shortly.");
   return row;
 });
+
+// The board asks for every market at once. Sizing is cached per snapshot; this keeps the listing lookups to one pass every few seconds.
+const OUTCOME_BOARD_SECONDS = 3;
+const outcomeBoards = new Map<string, { atMs: number; view: Promise<OutcomeBoardView> }>();
+function outcomeBoard(amountMicro: bigint): Promise<OutcomeBoardView> {
+  const key = amountMicro.toString(), cached = outcomeBoards.get(key);
+  if (cached && Date.now() - cached.atMs < OUTCOME_BOARD_SECONDS * 1000) return cached.view;
+  const view = (async () => {
+    const markets: OutcomeBoardView["markets"] = [];
+    for (const record of await service.list()) {
+      if (record.approvalStatus !== "approved") continue;
+      const snapshot = scannerQuotes.snapshot(record.groupAddress);
+      if (!snapshot) continue;
+      // A market that is closed, unpriced or above its limit at this amount is simply not on the board.
+      const quotes = await sizing.outcomes(record.groupAddress, amountMicro, snapshot).catch(() => null);
+      if (quotes) markets.push({ ...quotes, name: snapshot.group.name });
+    }
+    return { amountMicro: key, markets };
+  })();
+  if (outcomeBoards.size >= 8) outcomeBoards.delete(outcomeBoards.keys().next().value!);
+  outcomeBoards.set(key, { atMs: Date.now(), view });
+  view.catch(() => outcomeBoards.delete(key));
+  return view;
+}
 const intelligence = db ? new MarketIntelligence(db, service, network) : null;
 const alerts = db ? new TrackedMarketAlerts(db,service,(record,budget,nowUnix,strategy)=>scannerQuotes.quote(record,budget,nowUnix,strategy)) : null;
 const pushDelivery = db ? new PushDelivery(db) : null;
 const analytics = db && intelligence ? new IntelligenceAnalytics(db, service, network, intelligence) : null;
+const publicMetrics = db && intelligence ? new PublicMetrics(db, service, network, intelligence) : null;
 const realtime = new RealtimeHub();
 const accountWatch = network.wsUrl ? new HeliusAccountWatch(network) : null;
 
@@ -75,48 +104,119 @@ function queueSecondary(name: string, task: () => Promise<unknown>) {
   secondaryInFlight.set(name, running);
 }
 
+// Full program discovery is the most expensive RPC read; reviewed markets are re-priced every refresh regardless.
+const discoverySeconds = Math.max(30, Number(process.env.CATALOG_DISCOVERY_SECONDS ?? 300) || 300);
+// One call reads up to this many markets; they are priced and published together.
+const REFRESH_BATCH_SIZE = 24;
+const READ_DEADLINE_MS = 8_000;
+const refreshSeconds = Math.min(30, Math.max(2, Number(process.env.CATALOG_REFRESH_SECONDS ?? 5) || 5));
+// Off unless asked for: third-party markets that pass every onchain check are listed without an operator's signature.
+const automaticLimit = Math.min(40, Math.max(1, Number(process.env.CATALOG_AUTO_APPROVE_LIMIT ?? 12) || 12));
+const automaticApproval = process.env.CATALOG_AUTO_APPROVE === "1" ? new AutomaticApproval(service, automaticLimit) : null;
 let discoveredAt = 0;
-let refreshInFlight: Promise<void> | null = null;
+let refreshInFlight: Promise<boolean> | null = null;
 let streamRefreshRequested = false;
-async function refresh(): Promise<void> {
-  if (stopping) return;
+// One missed pass leaves prices at most this old before the service is reported as unavailable.
+const MISSED_PASS_GRACE_SECONDS = 20;
+const RETRY_DELAY_MS = 500;
+async function refresh(): Promise<boolean> {
+  if (stopping) return true;
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = performRefresh();
-  try { await refreshInFlight; } finally { refreshInFlight = null; }
+  try { return await refreshInFlight; } finally { refreshInFlight = null; }
 }
 
-async function performRefresh(): Promise<void> {
+/**
+ * Paces the price passes from when each one started. A fixed timer skipped a whole interval whenever a pass
+ * overran it, and waited a full interval after a missed pass, which is how quotes aged past their window.
+ * A pass that overran is followed at once; a missed one is retried after a short pause.
+ */
+let refreshTimer: NodeJS.Timeout | null = null;
+function scheduleRefresh(delayMs: number) {
+  if (stopping) return;
+  refreshTimer = setTimeout(async () => {
+    const startedAt = Date.now();
+    const ok = await refresh().catch(() => false);
+    scheduleRefresh(ok ? Math.max(0, refreshSeconds * 1_000 - (Date.now() - startedAt)) : RETRY_DELAY_MS);
+  }, delayMs);
+}
+
+/**
+ * Reads every group on the program to find new markets. It takes far longer than a price update, so it runs
+ * beside the fast refresh and leaves the markets that refresh owns untouched.
+ */
+let discoveryInFlight: Promise<void> | null = null;
+async function discover(): Promise<void> {
+  try {
+    const read = await Promise.race([readDevnetCatalog(network), new Promise<null>(resolve => setTimeout(() => resolve(null), 120_000).unref())]);
+    if (!read) return;
+    if (read.chainHalted || stopping) return;
+    const publishedAt = Math.floor(Date.now() / 1000);
+    const keep = new Set(approvedRefreshTargets(await service.list(), publishedAt));
+    await scannerQuotes.publish(service, read, publishedAt, true, keep);
+    // Only a discovery pass prices candidates, so that is the only pass with the fresh quote an approval needs.
+    if (automaticApproval) await automaticApproval.run(publishedAt);
+    realtime.marketChanged(publishedAt);
+  } catch (error) {
+    process.stderr.write("catalog_discovery_failed "+(error instanceof Error?error.message.slice(0,200):"")+"\n");
+  }
+}
+
+async function performRefresh(): Promise<boolean> {
   try {
     const started = Math.floor(Date.now() / 1000);
-    const discovery = started - discoveredAt >= 60;
-    if (discovery) discoveredAt = started;
-    const approved = discovery ? undefined : approvedRefreshTargets(await service.list(), started);
-    if (approved?.length === 0 && service.health.tradingSuspended) return;
-    const result = await readDevnetCatalog(network, approved);
-    const publishedAt = Math.floor(Date.now() / 1000);
-    if (result.chainHalted) {
-      scannerQuotes.replace([]);
-      service.noteAttempt(publishedAt, true, result.reason);
-      return;
+    if (started - discoveredAt >= discoverySeconds && !discoveryInFlight) {
+      discoveredAt = started;
+      discoveryInFlight = discover().finally(() => { discoveryInFlight = null; });
     }
-
-    await scannerQuotes.publish(service, result, publishedAt, discovery);
+    const listed = await service.list();
+    const approved = approvedRefreshTargets(listed, started);
+    const knownLegs = new Map(listed.filter(record => record.legAddresses.length === 3).map(record => [record.groupAddress, record.legAddresses]));
+    if (approved.length === 0) {
+      // Nothing is listed yet, so the discovery read is the only source of chain health.
+      await discoveryInFlight;
+      service.noteAttempt(Math.floor(Date.now() / 1000), false, null);
+      return true;
+    }
+    // Reading, pricing and publishing a few markets at a time keeps each quote young when it is published.
+    const batches = Array.from({ length: Math.ceil(approved.length / REFRESH_BATCH_SIZE) }, (_, index) => approved.slice(index * REFRESH_BATCH_SIZE, (index + 1) * REFRESH_BATCH_SIZE));
+    let publishedAt = started;
+    const reads = await Promise.all(batches.map(async batch => {
+      // A provider call that never answers must not freeze the loop: the batch is skipped and its last prices stay.
+      const read = await Promise.race([readDevnetCatalog(network, batch, knownLegs), new Promise<null>(resolve => setTimeout(() => resolve(null), READ_DEADLINE_MS).unref())]);
+      if (!read) return null;
+      if (read.chainHalted) return read;
+      publishedAt = Math.floor(Date.now() / 1000);
+      await scannerQuotes.publish(service, read, publishedAt, false);
+      return read;
+    }));
+    const answered = reads.filter(read => read !== null);
+    if (answered.length === 0) { service.noteMissedAttempt(Math.floor(Date.now() / 1000), "devnet_catalog_unavailable", MISSED_PASS_GRACE_SECONDS); return false; }
+    const halted = answered.find(read => read.chainHalted);
+    if (halted) {
+      service.noteMissedAttempt(Math.floor(Date.now() / 1000), halted.reason ?? "devnet_catalog_unavailable", MISSED_PASS_GRACE_SECONDS);
+      return false;
+    }
+    const result = { groups: answered.flatMap(read => read.groups), rows: answered.flatMap(read => read.rows) };
     service.noteAttempt(Math.floor(Date.now() / 1000), false, null);
-    if (streamRefreshRequested) { realtime.marketChanged(publishedAt); streamRefreshRequested = false; }
-    if (accountWatch) {
-      const records = await service.list();
-      const targets = approvedRefreshTargets(records, publishedAt);
-      const addresses = records.filter(record => targets.includes(record.groupAddress) && record.observation)
+    // Every pass carries new quotes, so open pages are told to refetch right away instead of waiting for their poll.
+    realtime.marketChanged(publishedAt);
+    streamRefreshRequested = false;
+    // Keeping the account subscriptions in step is bookkeeping; the next price pass does not wait for it.
+    if (accountWatch) queueSecondary("account_watch", async () => {
+      const addresses = (await service.list()).filter(record => approved.includes(record.groupAddress) && record.observation)
         .flatMap(record => [record.groupAddress, ...record.observation!.legs.map(leg => leg.address)]);
       await accountWatch.sync(addresses);
-    }
+    });
     if (intelligence) queueSecondary("history", () => intelligence.capture(result.groups.map(group => group.observedAtUnix), result.rows));
     if (alerts) queueSecondary("alerts", () => alerts.run(Math.floor(Date.now() / 1000)));
     if (pushDelivery) queueSecondary("push", () => pushDelivery.run());
   } catch {
-    scannerQuotes.replace([]);
-    service.noteAttempt(Math.floor(Date.now() / 1000), true, "catalog_persistence_failed");
+    // The last prices stay readable while the chain or the store is unreachable; responses mark them as delayed.
+    service.noteMissedAttempt(Math.floor(Date.now() / 1000), "catalog_persistence_failed", MISSED_PASS_GRACE_SECONDS);
+    return false;
   }
+  return true;
 }
 
 const walletAudience = process.env.WALLET_AUTH_AUDIENCE ?? "";
@@ -152,16 +252,19 @@ const controlledGroup = process.env.HOSTED_DEVNET_GROUP || undefined;
 if ((publicPreview || hostedExecution) && controlledGroup && new PublicKey(controlledGroup).toBase58() !== controlledGroup) {
   throw new Error("The current controlled market must use a canonical address.");
 }
+// Wallet kinds whose one-transaction basket passed a recorded measurement, e.g. "guest,phantom".
+const atomicWallets = [...new Set((process.env.HOSTED_ATOMIC_WALLETS ?? "").split(",").map(kind => kind.trim().toLowerCase()).filter(Boolean))];
+if (atomicWallets.some(kind => !/^[a-z0-9-]{1,32}$/.test(kind))) throw new Error("HOSTED_ATOMIC_WALLETS must be a comma-separated list of wallet kinds.");
 let hostedPolicy: HostedPolicy | undefined;
 if (hostedExecution) {
   const group = controlledGroup;
   if (!db || localExecution || process.env.CATALOG_REFRESH !== "1" ||
-      !allowsHostedOrigin(frontendOrigin) || !allowsHostedOrigin(walletAudience) ||
-      !group) {
-    throw new Error("Hosted Devnet execution requires HTTPS origins (or trusted HTTP loopback), a single market, Postgres and catalog refresh.");
+      !allowsHostedOrigin(frontendOrigin) || !allowsHostedOrigin(walletAudience)) {
+    throw new Error("Hosted Devnet execution requires HTTPS origins (or trusted HTTP loopback), Postgres and catalog refresh.");
   }
   assertDevnetSendAllowed({ ...network, genesisHash: await openReadClient(network, 5_000).connection.getGenesisHash() });
-  hostedPolicy = new HostedPolicy(db, service, group);
+  // HOSTED_DEVNET_GROUP is optional: set, it limits buying to that one market; unset, every listed market can be bought.
+  hostedPolicy = new HostedPolicy(db, service, group ?? null, atomicWallets);
 }
 const publicRoutes = publicPreview || hostedExecution;
 const portfolio = db ? new WalletPortfolioService(db, network) : null;
@@ -175,16 +278,9 @@ const walletRoute = db && portfolio && settlementService
     const exits = new WalletExitEstimates(db, network);
     const lpDirectory = publicRoutes ? null : new WalletLpDirectory(service, network);
     const positions = new WalletPositionOverview(db, directory, network, service);
-    const walletUsage = new Map<string, { count: number; reset: number }>();
+    const walletUsage = new WindowLimiter(20);
     const limitVerifiedWallet = publicRoutes ? (wallet: string) => {
-      const now = Date.now();
-      for (const [key, entry] of walletUsage) if (entry.reset <= now) walletUsage.delete(key);
-      const entry = walletUsage.get(wallet) ?? { count: 0, reset: now + 60_000 };
-      if (entry.count >= 20 || (!walletUsage.has(wallet) && walletUsage.size >= 2000)) {
-        throw new CatalogRequestError("Too many wallet operations. Retry shortly.", 429);
-      }
-      entry.count++;
-      walletUsage.set(wallet, entry);
+      if (!walletUsage.take(wallet)) throw new CatalogRequestError("Too many wallet operations. Retry shortly.", 429);
     } : undefined;
     const portfolioRoutes = walletRoutes(new WalletReadAuth(db, walletAudience, undefined, "portfolio", limitVerifiedWallet), (wallet, market, mode, scope) => portfolio.readBatch(wallet, market, mode, scope), {
       discover: (wallet, cursor, scope) => directory.discover(wallet, cursor, undefined, scope),
@@ -222,14 +318,53 @@ const walletRoute = db && portfolio && settlementService
     };
   })() : undefined;
 const operations = db ? new OperatorReadiness(db, service, network, { operator: auth !== null, wallet: walletRoute !== undefined }) : undefined;
-const server = createServer(createCatalogHandler({ service, publicPreview: publicRoutes, frontendOrigin, controlledGroupAddress: publicRoutes ? controlledGroup : undefined, trustedLocalProxy: publicRoutes && process.env.TRUST_LOCAL_PROXY === "1", marketAvailability: hostedPolicy && (group => hostedPolicy!.availability(group)), readiness: () => catalogReadiness(db, service, Math.floor(Date.now() / 1000)), capabilities: { manualTrade: walletRoute !== undefined && (localGap !== undefined || !!hostedPolicy), claims: walletRoute !== undefined && (localClaims || !!hostedPolicy), atomic: !!hostedPolicy }, cluster: network.cluster, auth, isOperator, refresh, walletRoute, realtime, authorizeWalletStream: async (wallet, token) => !!db && !!await db.walletReadSession.findFirst({ where: { tokenHash: bodyDigest(Buffer.from(token)), wallet, audience: walletAudience, expiresAt: { gt: new Date() } }, select: { tokenHash: true } }), watchWallet: accountWatch ? (wallet, onChange) => accountWatch.watchWallet(wallet, onChange) : undefined, liveHealth: () => ({ helius: accountWatch?.health() ?? { configured: false, connected: false, subscriptionCount: 0, lastNotificationUnix: null, reconnects: 0, fallbackMode: true }, clients: realtime.counts() }), operations, quoteAtBudget: (record, budget, now, strategy) => scannerQuotes.quote(record, budget, now, strategy), sizeAnalysis: (group,budgets,slippage,strategy,compare,snapshot) => sizing.analyze(group,budgets,slippage,strategy,compare,snapshot), marketSnapshot: group => scannerQuotes.snapshot(group), intelligence: intelligence && analytics ? { history: (group, window, maximum) => intelligence.history(group, window, maximum), lastRecordedPrices: group => intelligence.lastRecordedPrices(group), report: body => analytics.report(body), classify: (operator, body) => analytics.classify(operator, body) } : undefined })).listen(port, localExecution || publicRoutes ? "127.0.0.1" : undefined, () => {
+const fallbackLiveHealth = { configured: false, connected: false, subscriptionCount: 0, lastNotificationUnix: null, reconnects: 0, fallbackMode: true };
+const server = createServer(createCatalogHandler({
+  service,
+  publicPreview: publicRoutes,
+  frontendOrigin,
+  controlledGroupAddress: publicRoutes ? controlledGroup : undefined,
+  trustedLocalProxy: publicRoutes && process.env.TRUST_LOCAL_PROXY === "1",
+  marketAvailability: hostedPolicy && (group => hostedPolicy!.availability(group)),
+  readiness: () => catalogReadiness(db, service, Math.floor(Date.now() / 1000)),
+  capabilities: {
+    manualTrade: walletRoute !== undefined && (localGap !== undefined || !!hostedPolicy),
+    claims: walletRoute !== undefined && (localClaims || !!hostedPolicy),
+    atomic: !!hostedPolicy && atomicWallets.length > 0,
+  },
+  cluster: network.cluster,
+  auth,
+  isOperator,
+  refresh: async () => { await refresh(); },
+  walletRoute,
+  realtime,
+  authorizeWalletStream: async (wallet, token) => !!db && !!await db.walletReadSession.findFirst({
+    where: { tokenHash: bodyDigest(Buffer.from(token)), wallet, audience: walletAudience, expiresAt: { gt: new Date() } },
+    select: { tokenHash: true },
+  }),
+  watchWallet: accountWatch ? (wallet, onChange) => accountWatch.watchWallet(wallet, onChange) : undefined,
+  liveHealth: () => ({ helius: accountWatch?.health() ?? fallbackLiveHealth, clients: realtime.counts() }),
+  operations,
+  quoteAtBudget: (record, budget, now, strategy) => scannerQuotes.quote(record, budget, now, strategy),
+  sizeAnalysis: (group, budgets, slippage, strategy, compare, snapshot) => sizing.analyze(group, budgets, slippage, strategy, compare, snapshot),
+  marketSnapshot: group => scannerQuotes.snapshot(group),
+  outcomeQuotes: (group, amount) => sizing.outcomes(group, amount, scannerQuotes.snapshot(group)),
+  outcomeBoard,
+  publicMetrics: publicMetrics ?? undefined,
+  intelligence: intelligence && analytics ? {
+    history: (group, window, maximum) => intelligence.history(group, window, maximum),
+    lastRecordedPrices: group => intelligence.lastRecordedPrices(group),
+    report: body => analytics.report(body),
+    classify: (operator, body) => analytics.classify(operator, body),
+  } : undefined,
+})).listen(port, localExecution || publicRoutes ? "127.0.0.1" : undefined, () => {
   process.stdout.write(`paritypilot-backend listening on ${port} (${service.health.store}, operator auth ${auth ? "configured" : "disabled"})\n`);
 });
 
 if (process.env.CATALOG_REFRESH === "1") {
-  // Keep market quotes inside their five-second freshness window for the scanner.
-  scheduledTasks.push(setInterval(() => { void refresh(); }, 5_000));
-  void refresh();
+  // Shown quotes last for the scanner window (15 seconds); this interval keeps two or three passes inside it.
+  // Account changes heard over the websocket trigger a pass at once.
+  scheduleRefresh(0);
   accountWatch?.start(() => { streamRefreshRequested = true; void refresh(); });
 }
 
@@ -249,13 +384,14 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   scheduledTasks.forEach(timer => clearInterval(timer));
+  if (refreshTimer) clearTimeout(refreshTimer);
   // Each sender commits its broadcasting state before RPC dispatch, including across forced shutdown.
   const deadline = setTimeout(() => {
     process.stderr.write("Shutdown deadline exceeded. Pending broadcasts require reconciliation.\n");
     process.exit(1);
   }, 25_000).unref();
   const closed = new Promise<void>(resolve => server.close(() => resolve()));
-  await Promise.allSettled([closed, refreshInFlight, accountWatch?.stop(), ...secondaryInFlight.values()]);
+  await Promise.allSettled([closed, refreshInFlight, discoveryInFlight, accountWatch?.stop(), ...secondaryInFlight.values()]);
   try { await db?.$disconnect(); }
   finally { clearTimeout(deadline); }
 }
