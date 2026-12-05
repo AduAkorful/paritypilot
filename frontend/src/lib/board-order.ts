@@ -1,8 +1,8 @@
-import { signedDriftPpm, type ScannerRow } from "@paritypilot/domain";
+import { profitRate, signedDriftPpm, type ProfitRate, type ScannerRow } from "@paritypilot/domain";
 
 type Rankable = Pick<ScannerRow, "groupAddress" | "protectedSurplusMicro">;
 
-function surplus(row: Rankable): bigint | null {
+function surplus(row: Pick<Rankable, "protectedSurplusMicro">): bigint | null {
   return row.protectedSurplusMicro !== null && /^-?\d+$/.test(row.protectedSurplusMicro) ? BigInt(row.protectedSurplusMicro) : null;
 }
 
@@ -53,4 +53,23 @@ export function widestGap<T extends Pick<ScannerRow, "lifecycle" | "yesPrices">>
     if (gap > bestGap) { best = row; bestGap = gap; }
   }
   return best;
+}
+
+type Timed = Pick<ScannerRow, "protectedSurplusMicro" | "spendMicro" | "endUnix">;
+
+/** A row's minimum profit per day until trading closes, or null when it has no priced basket. */
+export function rowProfitRate(row: Timed, nowUnix: number): ProfitRate | null {
+  const profit = surplus(row);
+  if (profit === null || !row.spendMicro || !/^\d+$/.test(row.spendMicro)) return null;
+  return profitRate(profit, BigInt(row.spendMicro), row.endUnix, nowUnix);
+}
+
+/** Highest minimum profit per day first; rows without a rate keep their order after the rest. */
+export function orderByProfitPerDay<T extends Timed>(rows: readonly T[], nowUnix: number): T[] {
+  return rows
+    .map((row, index) => ({ row, index, rate: rowProfitRate(row, nowUnix)?.perDayMicro ?? null }))
+    .sort((left, right) => left.rate === null || right.rate === null
+      ? (left.rate === null ? 1 : 0) - (right.rate === null ? 1 : 0) || left.index - right.index
+      : left.rate === right.rate ? left.index - right.index : left.rate > right.rate ? -1 : 1)
+    .map(({ row }) => row);
 }

@@ -124,3 +124,4 @@
 .ot-off { margin-top: 10px; }
 .ot-why { margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: var(--soft); font-size: 13px; line-height: 1.45; }
 .out-foot button { font-size: 12.5px; }
+.mt-rate { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--muted); }

@@ -12,7 +12,8 @@ import { creatorHasSettled } from "@/lib/creator";
 import { backendUrl } from "@/lib/backend";
 import { budgetInputText, budgetMessage, readBudget, reasonLine, routeBudget, showPrices } from "@/lib/rows";
 import { signedUsdMicro, usdMicro } from "@/lib/money";
-import { orderByProtectedRanking } from "@/lib/board-order";
+import { orderByProtectedRanking, orderByProfitPerDay, rowProfitRate } from "@/lib/board-order";
+import { daysLabel, perDayLabel, yearLabel } from "@/lib/profit-rate";
 import { yesSumLabel } from "@/lib/parity";
 import { formatUtcDateTime, formatUtcShortDateTime, formatUtcTime, isoFromUnix } from "@/lib/time";
 import { glossary } from "@/lib/glossary";
@@ -31,6 +32,7 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
   const strategy = sides === "yes" || sides === "no" ? sides : "both";
   const [refresh, setRefresh] = useState(0);
   const [view, setView] = useState<"baskets" | "outcomes">("baskets");
+  const [sort, setSort] = useState<"profit" | "perDay">("profit");
   const [search, setSearch] = useState("");
   const [marketFilter, setMarketFilter] = useState<"all" | "open" | "archive">("all");
   const [settledCreators, setSettledCreators] = useState(false);
@@ -72,7 +74,10 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
   const active = listed.filter(row => row.lifecycle === "active" || row.lifecycle === "pending_start");
   const past = listed.filter(row => row.lifecycle !== "active" && row.lifecycle !== "pending_start");
   const matchesSearch = (row: ScannerRow) => (!settledCreators || creatorHasSettled(row.creator)) && (!search.trim() || [row.name, row.groupAddress, ...row.outcomeLabels].some(value => value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
-  const visibleActive = active.filter(row => matchesSearch(row) && marketFilter !== "archive");
+  const shownActive = active.filter(row => matchesSearch(row) && marketFilter !== "archive").map(row => qualifying.get(row.groupAddress) ?? row);
+  const nowUnix = Math.floor(now / 1000);
+  // Ranking by profit per day only reorders the open markets; which baskets qualify is unchanged.
+  const visibleActive = sort === "perDay" ? orderByProfitPerDay(shownActive, nowUnix) : shownActive;
   const visiblePast = past.filter(row => matchesSearch(row) && marketFilter !== "open");
   const pastKey = past.map(row => row.groupAddress).join(",");
   const [pastPricesState, setPastPrices] = useState<{ key: string; data: Map<string, HistoricalClosePrices>; failed?: boolean }>(() => ({ key: "", data: new Map() }));
@@ -112,7 +117,7 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
           <div className="mk-lede">
             <h1 id="markets-title" className="title">Markets</h1>
             <p className="sub">
-              <span>{catalog.phase !== "ready" ? "Ranked by minimum profit" : active.length === 0 ? "No markets are open right now" : `${active.length} open, ranked by minimum profit on ${amount}`}</span>
+              <span>{catalog.phase !== "ready" ? "Ranked by minimum profit" : active.length === 0 ? "No markets are open right now" : `${active.length} open, ranked by minimum profit${sort === "perDay" ? " per day" : ""} on ${amount}`}</span>
               {connection === "current"
                 ? <span className="pulse-dot">{lastUpdate !== null ? <>Prices updated <time dateTime={isoFromUnix(lastUpdate)}>{formatUtcTime(lastUpdate)}</time></> : "Prices current"}</span>
                 : connection === "stale" ? <span className="chip warn">Prices delayed</span>
@@ -153,6 +158,11 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
             {(["all", "open", "archive"] as const).map(value => <button key={value} type="button" aria-pressed={marketFilter === value} onClick={() => setMarketFilter(value)}>{value === "all" ? "All" : value === "open" ? "Open" : "Closed"}<span>{shownCount[value]}</span></button>)}
           </div>
           <div className="ha-tools">
+            {view === "baskets" ? <label className="ha-sort"><span>Sort by</span>
+              <select value={sort} onChange={event => setSort(event.target.value === "perDay" ? "perDay" : "profit")}>
+                <option value="profit">Minimum profit</option>
+                <option value="perDay">Profit per day</option>
+              </select></label> : null}
             <label className="ha-check" title="Show only markets whose creator has named a winner in an earlier market."><input type="checkbox" checked={settledCreators} onChange={event => setSettledCreators(event.target.checked)} /> Creator has settled before</label>
             <label className="ha-search"><span className="sr-only">Search markets</span><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search markets" /></label>
             <button type="button" className="ha-refresh" onClick={() => setRefresh(value => value + 1)}><span className="ha-refresh-word">Refresh</span> <span aria-hidden="true">↻</span></button>
@@ -186,7 +196,7 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
           {visibleActive.length + visiblePast.length > 0 ? <>
             <div className="mhead" aria-hidden="true"><span>Market</span><span>Three prices against 100%</span><span>Minimum profit on {amount}</span><span /></div>
             <ul className="mlist ha-list">
-              {visibleActive.map(row => <QuoteRow key={row.groupAddress} row={qualifying.get(row.groupAddress) ?? row} budget={budget} boardStrategy={strategy} current={connection === "current"} qualifying={qualifying.has(row.groupAddress)} />)}
+              {visibleActive.map(row => <QuoteRow key={row.groupAddress} row={row} budget={budget} boardStrategy={strategy} current={connection === "current"} qualifying={qualifying.has(row.groupAddress)} nowUnix={nowUnix} />)}
               {visiblePast.map(row => <QuoteRow key={row.groupAddress} row={row} budget={budget} boardStrategy={strategy} current={connection === "current"} historical={pastPrices.get(row.groupAddress)} historicalFailed={pastPricesFailed} />)}
             </ul>
           </> : (
@@ -210,7 +220,7 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
   );
 }
 
-function QuoteRow({ row, budget, boardStrategy, current, qualifying = false, historical, historicalFailed = false }: { row: ScannerRow; budget: bigint; boardStrategy: "yes" | "no" | "both"; current: boolean; qualifying?: boolean; historical?: HistoricalClosePrices; historicalFailed?: boolean }) {
+function QuoteRow({ row, budget, boardStrategy, current, qualifying = false, historical, historicalFailed = false, nowUnix = 0 }: { row: ScannerRow; budget: bigint; boardStrategy: "yes" | "no" | "both"; current: boolean; qualifying?: boolean; nowUnix?: number; historical?: HistoricalClosePrices; historicalFailed?: boolean }) {
   const expired = useQuoteClock(row.quoteValidUntilUnix);
   const active = row.lifecycle === "active" || row.lifecycle === "pending_start";
   // The last quote stays on screen until a newer one replaces it; an older one is labelled with its time.
@@ -231,11 +241,13 @@ function QuoteRow({ row, budget, boardStrategy, current, qualifying = false, his
   const outcomes = outcomesOf(recorded?.outcomeLabels ?? row.outcomeLabels, prices);
   const drift = driftOf(prices);
 
+  const rate = figures && qualifying && nowUnix > 0 ? rowProfitRate(row, nowUnix) : null;
   let edge: React.ReactNode;
   if (figures && qualifying) {
     edge = <div className="edge">
       <b className="fig profit">{protectedValue ?? "—"}</b>
       <div className="under">{sideChip}{optimisticValue ? <span className="num">up to {optimisticValue}</span> : null}</div>
+      {rate ? <p className="ha-rate"><span className="ha-rate-fig num">{perDayLabel(rate)}</span> over {daysLabel(rate)} until trading closes · {yearLabel(rate)}</p> : null}
       <p className="ha-sub">Pay {usdMicro(row.spendMicro) ?? "—"}, get back at least {usdMicro(row.protectedPayoutMicro) ?? "—"}. {quoteTime}</p>
     </div>;
   } else if (figures) {

@@ -133,3 +133,9 @@
   .ob-price::before { content: attr(data-label); display: block; margin-bottom: 4px; font-size: 12px; color: var(--faint); }
   .ob-row .go { display: none; }
 }
+
+/* Profit per day: how long the money is tied up for the profit offered. */
+.ha-sort { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.ha-sort select { padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--slip); color: var(--ink); font: inherit; font-size: 13px; }
+.ha-rate { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+.ha-rate-fig { color: var(--ink); font-weight: 600; }

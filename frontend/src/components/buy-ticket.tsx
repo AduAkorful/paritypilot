@@ -4,7 +4,7 @@ import { AlertMeButton } from "@/components/panel-dialog";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { AUTOMATIC_BASKET_LIMIT_MICRO, AUTOMATIC_WALLET_MARKET_LIMIT_MICRO, calculateStrategyPayouts, DEFAULT_SLIPPAGE_BPS, MAX_BUDGET_MICRO, minimumFillExposure, PRESET_BUDGETS_MICRO, type Scenario, type ScannerMarket } from "@paritypilot/domain";
+import { AUTOMATIC_BASKET_LIMIT_MICRO, AUTOMATIC_WALLET_MARKET_LIMIT_MICRO, calculateStrategyPayouts, DEFAULT_SLIPPAGE_BPS, MAX_BUDGET_MICRO, minimumFillExposure, PRESET_BUDGETS_MICRO, profitRate, type Scenario, type ScannerMarket } from "@paritypilot/domain";
 import { ExposureTable } from "@/components/basket-exposure";
 import { outcomeClass } from "@/components/parity-bar";
 import { TermHint } from "@/components/term-hint";
@@ -16,6 +16,7 @@ import { listenForMarketChanges } from "@/lib/live-events";
 import { useLiveWallet } from "@/lib/live-session";
 import { useLoad, usePollingLoad, type SeededLoad } from "@/lib/load";
 import { shares, signedUsdMicro, usdMicro } from "@/lib/money";
+import { daysLabel, perDayLabel, yearLabel } from "@/lib/profit-rate";
 import { useClockMs, useQuoteClock } from "@/lib/quote-clock";
 import { budgetInputText, budgetMessage, readBudget, reasonLine } from "@/lib/rows";
 import { mandateStore } from "@/wallet/basket-mandate";
@@ -323,6 +324,9 @@ function Composer({ ticket: t }: { ticket: BuyTicketState }) {
     : null;
   const positive = !figuresHidden && t.hasPositiveEstimate;
   const lead = leadingSide(scenario, t.otherSide);
+  // No settlement time is announced onchain, so the rate runs to the end of trading and says so.
+  const rate = positive && now > 0 && scenario?.inputMicro && scenario.protectedSurplusMicro
+    ? profitRate(BigInt(scenario.protectedSurplusMicro), BigInt(scenario.inputMicro), row.endUnix, Math.floor(now / 1000)) : null;
   const seconds = quote && !expired && now > 0 ? Math.max(0, Math.ceil((quote.validUntilUnix * 1000 - now) / 1000)) : null;
   const money = (value: string | null | undefined) => (figuresHidden ? null : usdMicro(value, true)) ?? "Unavailable";
   const balance = t.session ? (t.wallet.balances ? `Balance ${usdMicro(t.wallet.balances.musdcMicro ?? 0n)}` : t.wallet.balanceError ? "Balance unavailable" : "Reading balance…") : "Wallet not connected";
@@ -384,6 +388,7 @@ function Composer({ ticket: t }: { ticket: BuyTicketState }) {
           : "This side costs more than it pays"}</small></span>
         <b className="fig">{figuresHidden ? "—" : signedUsdMicro(scenario?.protectedSurplusMicro) ?? "—"}</b>
       </div>
+      {rate ? <div><span>Profit per day<small className="mt-rate">{daysLabel(rate)} until trading closes; settlement can come later</small></span><b className="num">{perDayLabel(rate)} · {yearLabel(rate)}</b></div> : null}
     </div>
     <p className="mt-quote" role="status">
       <span>{expired ? "Updating the quote…" : seconds !== null ? <>Quote good for <span className="num">{seconds}s</span>{t.refreshing ? " · refreshing" : ""}</> : t.refreshing || t.loading ? "Getting a quote…" : status ?? "Live quote"}</span>
