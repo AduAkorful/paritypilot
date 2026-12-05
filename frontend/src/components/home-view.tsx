@@ -1,59 +1,147 @@
-import Link from "next/link";
-import { Shell } from "@/components/shell";
+"use client";
 
-const steps = [
-  { title: "Explore reviewed markets", detail: "Open the scanner to see current opportunities and how much room each basket has after estimated trade costs." },
-  { title: "Size a basket", detail: "Choose a budget and compare the minimum estimated payout for each possible winner. You can do this without a wallet." },
-  { title: "Try it on Devnet", detail: "When a reviewed market supports trading, connect a Devnet wallet to review the transactions. Follow your holdings and any eligible claims from Positions." },
+import Link from "next/link";
+import { AUTOMATIC_BASKET_LIMIT_MICRO, AUTOMATIC_WALLET_MARKET_LIMIT_MICRO, MAX_BUDGET_MICRO } from "@paritypilot/domain";
+import { HomeTopMarket } from "@/components/home-top-market";
+import { ParityBar, ParityLegend, Rail, outcomeClass, type ParityOutcome } from "@/components/parity-bar";
+import { Shell } from "@/components/shell";
+import { usdMicro } from "@/lib/money";
+import { VerifiedStats } from "@/components/verified-stats";
+
+// Illustrations for the three steps. Always shown under an "Example" label; none of this is market data.
+const EXAMPLE_OUTCOMES: ParityOutcome[] = [
+  { name: "Outcome A", price: 0.41 },
+  { name: "Outcome B", price: 0.33 },
+  { name: "Outcome C", price: 0.30 },
 ];
+
+const step = (index: number) => ({ "--i": index } as React.CSSProperties);
 
 export function HomeView() {
   return (
     <Shell current="Home">
-      <section className="grid items-center gap-10 py-10 lg:grid-cols-[1fr_1fr] lg:gap-16 lg:py-20">
-        <div>
-          <p className="mb-5 text-sm font-medium text-rule">Solana Devnet · test funds</p>
-          <h1 className="max-w-xl text-4xl font-semibold leading-[1.08] tracking-tight sm:text-6xl">Find pricing gaps across prediction markets.</h1>
-          <p className="mt-5 max-w-lg text-lg leading-8 text-muted">
-            Compare the cost and potential payout of a three-outcome basket before you trade.
-          </p>
-          <Link href="/scanner" className="mt-7 inline-flex items-center gap-6 rounded-xl bg-rule px-5 py-3.5 font-medium text-paper hover:brightness-110">
-            Explore markets <span aria-hidden="true">↗</span>
-          </Link>
-          <p className="mt-3 text-sm text-muted">No wallet needed to explore.</p>
-        </div>
-        <section className="panel rounded-3xl p-5 sm:p-7" aria-labelledby="home-payouts">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs uppercase tracking-wider text-rule">Illustrative market card</p>
-            <span className="rounded-full border border-line px-2 py-1 text-xs text-muted">3 outcomes</span>
-          </div>
-          <h2 id="home-payouts" className="mt-3 text-xl font-medium">Which outcome wins?</h2>
-          <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs" aria-label="Example outcomes">
-            {["Outcome A", "Outcome B", "Outcome C"].map(label => <div key={label} className="rounded-lg border border-line bg-slip px-1 py-3">{label}</div>)}
-          </div>
-          <p className="mt-3 text-xs text-muted">Preview of the market layout. Live prices are in the scanner.</p>
-          <dl className="mt-5 space-y-4">
-            <div className="border-t border-line pt-4">
-              <dt className="font-medium">YES basket</dt>
-              <dd className="mt-1 text-sm leading-6 text-muted">When exactly one outcome wins, only its YES holding pays. If all three legs settle NO after cancellation, the YES basket pays zero.</dd>
+      <div className="enter">
+        <section className="hero" aria-labelledby="home-title">
+          <div>
+            <span className="eyebrow rise">Three-outcome prediction markets on Solana Devnet</span>
+            <h1 id="home-title" className="rise" style={step(1)}>Three prices should add up to 100%. <em>Get paid for closing the gap.</em></h1>
+            <p className="lede rise" style={step(2)}>Each outcome trades on its own curve, so the total drifts away from 100%. ParityPilot watches every listed market and lets you buy all three outcomes as one basket. Your buys push the prices back toward 100%, and what is left of the gap after fees is your minimum profit, shown before you approve anything.</p>
+            <div className="cta rise" style={step(3)}>
+              <Link className="btn btn-primary" href="/scanner">Browse markets <span aria-hidden="true">→</span></Link>
+              <a className="btn btn-ghost" href="#how-it-works">See how it works</a>
             </div>
-            <div className="border-t border-line pt-4">
-              <dt className="font-medium">NO basket</dt>
-              <dd className="mt-1 text-sm leading-6 text-muted">When exactly one outcome wins, the other two NO holdings pay. Check the reviewed rules for cancellation treatment.</dd>
-            </div>
-          </dl>
-          <p className="mt-4 text-sm leading-6 text-muted">Buying one leg at a time can leave you exposed if you cannot finish the basket.</p>
+            <p className="fine rise" style={step(4)}>No wallet needed to look around. Runs on Solana Devnet with test USDC: test funds, not real money.</p>
+          </div>
+          <HomeTopMarket />
         </section>
-      </section>
-      <section className="border-t border-line py-10" aria-labelledby="home-start">
-        <h2 id="home-start" className="text-2xl font-medium tracking-tight">Get started</h2>
-        <ol className="mt-5 grid gap-6 sm:grid-cols-3">
-          {steps.map(step => <li key={step.title}>
-            <h3 className="font-medium text-rule">{step.title}</h3>
-            <p className="mt-2 text-sm leading-6 text-muted">{step.detail}</p>
-          </li>)}
-        </ol>
-      </section>
+
+        <section className="ha-how" id="how-it-works" aria-labelledby="how-title">
+          <h2 id="how-title" className="title2">How it works</h2>
+          <div className="steps">
+            <article className="card step rise" style={step(1)}>
+              <span className="n num">Step 1</span>
+              <h3>Find the gap</h3>
+              <p>Every market shows its three prices against a fixed 100% mark. The striped part is the gap. Markets are ranked by the minimum profit a basket makes at your amount.</p>
+              <div className="art">
+                <span className="chip ha-tag">Example</span>
+                <ParityBar outcomes={EXAMPLE_OUTCOMES} />
+                <ParityLegend outcomes={EXAMPLE_OUTCOMES} />
+              </div>
+            </article>
+            <article className="card step rise" style={step(2)}>
+              <span className="n num">Step 2</span>
+              <h3>Buy all three with one approval</h3>
+              <p>Set an amount and pick YES or NO. You see what you pay and your minimum payout first. With a Guest wallet, one approval sends the three buys one after another, each with its own price limit. Other wallets approve each buy.</p>
+              <div className="art">
+                <span className="chip ha-tag">Example</span>
+                <div className="legs3">
+                  {EXAMPLE_OUTCOMES.map((outcome, index) => (
+                    <div key={outcome.name} className={outcomeClass(index)}><i className="dot" />NO {outcome.name}<i>Bought</i></div>
+                  ))}
+                </div>
+              </div>
+            </article>
+            <article className="card step rise" style={step(3)}>
+              <span className="n num">Step 3</span>
+              <h3>Collect when it settles</h3>
+              <p>Portfolio follows each basket from bought to result to paid. When the result is in, you collect the payout from the basket&rsquo;s page.</p>
+              <div className="art">
+                <span className="chip ha-tag">Example</span>
+                <Rail steps={[{ label: "Bought", state: "done" }, { label: "Result", state: "done" }, { label: "Paid", note: "Collect payout", state: "now" }]} />
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section className="ha-why" aria-labelledby="why-title">
+          <h2 id="why-title" className="title2">Why this runs on Solana</h2>
+          <div className="ha-why-grid">
+            <p><b>Small gaps are worth closing.</b> A basket is three buys now and up to three payouts later. The network fees for all six come to a fraction of a cent, so a gap of a point or two still leaves a profit.</p>
+            <p><b>Prices stay current.</b> Each buy confirms in seconds, and the next one is priced after it, so the basket is built on what the market is now.</p>
+            <p><b>One approval, three transactions.</b> Three buys are too large for a single transaction: each uses nearly half of one transaction&rsquo;s compute limit. They are sent one after another, and if one does not go through the run stops and you choose what happens next.</p>
+          </div>
+        </section>
+
+        <VerifiedStats />
+
+        <section className="faq" aria-labelledby="faq-title">
+          <div>
+            <h2 id="faq-title" className="title2">Common questions</h2>
+            <p className="ha-faq-lede">Everything here runs on Solana Devnet with test funds. Nothing is sent without your wallet&rsquo;s approval.</p>
+          </div>
+          <div className="card faq-list">
+            <details>
+              <summary>Why would three prices not add up to 100%?</summary>
+              <p>Each outcome trades on its own pm-AMM curve, and nothing ties the three curves together. When people trade one outcome, the other two prices stay where they were, so the total drifts above or below 100%. The <Link href="/parity" className="ha-link">monitor</Link> tracks that gap for every listed market.</p>
+            </details>
+            <details>
+              <summary>What is the difference between a YES basket and a NO basket?</summary>
+              <p>A basket is one buy on each of a market&rsquo;s three outcomes, made together. Under normal resolution exactly one outcome wins.</p>
+              <ul className="ha-pays">
+                <li><b>YES basket.</b> You hold YES on every outcome. Only the outcome that wins pays; the other two pay nothing. Its minimum payout is the smallest of the three YES holdings. It is the cheaper side when the prices add up to less than 100%.</li>
+                <li><b>NO basket.</b> You hold NO on every outcome. The two outcomes that do not win pay. Its minimum payout is the sum of the two smallest NO holdings. It is the cheaper side when the prices add up to more than 100%.</li>
+              </ul>
+            </details>
+            <details>
+              <summary>What do &ldquo;minimum payout&rdquo;, &ldquo;minimum profit&rdquo; and &ldquo;up to&rdquo; mean?</summary>
+              <ul className="ha-pays">
+                <li><b>You pay.</b> The test USDC spent across the three buys. Protocol fees are included where the quote says so. SOL network fees and account rent are separate and shown before you approve.</li>
+                <li><b>Minimum payout.</b> The lowest payout across the three possible winners if the market resolves normally and every buy fills at its quoted minimum.</li>
+                <li><b>Minimum profit.</b> Minimum payout minus what you pay. Markets are ranked by it, and a basket only qualifies when it is above zero.</li>
+                <li><b>Up to.</b> What you could make if every buy fills near the expected price. It is shown for context and never ranks or qualifies a market.</li>
+              </ul>
+            </details>
+            <details>
+              <summary>Is the minimum profit guaranteed?</summary>
+              <p>It holds once all three buys have filled and the market resolves normally. Each buy has a price limit, and the minimum is worked out from those limits and the fees.</p>
+              <p>If only one or two buys fill, the outcome you did not buy can still win. The basket&rsquo;s page then shows each choice with its exact result before you approve anything: finish the basket, sell back what you hold, or leave it. A quote that has expired hides its figures until a fresh one arrives.</p>
+            </details>
+            <details>
+              <summary>What if the market is cancelled?</summary>
+              <p>A cancelled market does not follow the normal rules. The market page says what YES and NO shares pay in that case before you buy.</p>
+              <p>Where the rules resolve every outcome NO, a YES basket pays $0.00. You are asked to confirm that before buying a YES basket.</p>
+              <p>A market&rsquo;s creator names its result. If the creator never does, nothing pays. Each market page shows how many results that creator has named before and how long they took.</p>
+            </details>
+            <details>
+              <summary>Who checks the markets?</summary>
+              <p>Most markets are listed automatically after onchain checks, and are marked &ldquo;Checked automatically&rdquo;. Nobody has read their rules, so a basket on one is limited to {usdMicro(AUTOMATIC_BASKET_LIMIT_MICRO)} and one wallet to {usdMicro(AUTOMATIC_WALLET_MARKET_LIMIT_MICRO)} per market. A creator with overdue results on earlier markets is not listed.</p>
+              <p>Markets marked &ldquo;Reviewed&rdquo; had their rules read by a person and take baskets up to {usdMicro(MAX_BUDGET_MICRO)}.</p>
+            </details>
+            <details>
+              <summary>What does collecting a payout cover?</summary>
+              <p>One claim per outcome settles your wallet&rsquo;s full YES and NO balance on that outcome&rsquo;s market. It is not a slice of one basket. When several baskets share the same shares, the proceeds are attributed to them first in, first out, and a realised result is shown only once receipts establish it.</p>
+            </details>
+            <details>
+              <summary>Why is a button unavailable?</summary>
+              <p>Buying, selling back and collecting are each switched on per market, and the page says which one is off and why. Check the status of a pending transaction before finishing or selling a partly bought basket, and refresh an expired quote to see current terms.</p>
+            </details>
+            <details>
+              <summary>Do I need a wallet, and is this real money?</summary>
+              <p>You can browse without a wallet. To buy, create a Guest wallet in this browser or connect a Solana wallet set to Devnet. A Guest wallet buys all three outcomes with one approval; a connected wallet approves each buy. ParityPilot runs on Solana Devnet and uses test USDC, so amounts shown in dollars are test funds, not real money.</p>
+            </details>
+          </div>
+        </section>
+      </div>
     </Shell>
   );
 }
