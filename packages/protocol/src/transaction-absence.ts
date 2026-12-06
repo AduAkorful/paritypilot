@@ -21,6 +21,10 @@ export function verifyAbsentClaim(blocks: FinalizedBlock[], input: { anchorSlot:
   return { anchorSlot: first.slot, anchorHash: first.blockhash, anchorHeight: first.blockHeight, endSlot: previous.slot, endHeight: previous.blockHeight, blockCount: blocks.length, lastValidBlockHeight: input.lastValidBlockHeight, blockDigest: hash.digest("hex") };
 }
 
+const ABSENCE_DEADLINE_MS = 20_000;
+const BLOCKS_PER_REQUEST = 8;
+const REQUESTS_AT_ONCE = 3;
+
 /** Returns evidence only if finalized history is continuous from the signed blockhash through expiry. */
 export async function readFinalizedAbsence(
   connection: Pick<import("@solana/web3.js").Connection, "getGenesisHash" | "getSignatureStatuses" | "getBlockHeight" | "getBlocks">,
@@ -36,9 +40,8 @@ export async function readFinalizedAbsence(
 
     const slots = await connection.getBlocks(Math.max(0, blockhashContextSlot - 8), blockhashContextSlot + 300, "finalized");
     const blocks: FinalizedBlock[] = [];
-    const deadline = AbortSignal.timeout(10_000);
-    for (let offset = 0; offset < slots.length; offset += 8) {
-      const selected = slots.slice(offset, offset + 8);
+    const deadline = AbortSignal.timeout(ABSENCE_DEADLINE_MS);
+    const readBatch = async (selected: number[]): Promise<FinalizedBlock[] | null> => {
       const response = await rpcFetchFor(network)(network.rpcUrl, {
         method: "POST", headers: { "content-type": "application/json" }, signal: deadline,
         body: JSON.stringify(selected.map(slot => ({ jsonrpc: "2.0", id: slot, method: "getBlock",
@@ -48,16 +51,27 @@ export async function readFinalizedAbsence(
       const rows = await response.json() as Array<{ id: number; result?: Omit<FinalizedBlock, "slot"> }>;
       if (!Array.isArray(rows) || rows.length !== selected.length) return null;
       const bySlot = new Map(rows.map(row => [row.id, row.result]));
-      const batch = selected.map(slot => {
+      return selected.map(slot => {
         const block = bySlot.get(slot);
         if (!block || !Number.isSafeInteger(block.blockHeight)) throw new Error("Finalized block unavailable");
         return { ...block, slot };
       });
-      for (const block of batch) {
-        if (blocks.length === 0 && block.blockhash !== blockhash) continue;
-        blocks.push(block);
-        if (block.blockHeight > lastValidBlockHeight) {
-          return verifyAbsentClaim(blocks, { anchorSlot: blocks[0]!.slot, anchorHash: blockhash, lastValidBlockHeight, signature });
+    };
+    // Read a few batches at once: one at a time, the 150-block window often outlasted the deadline
+    // and a dropped transaction stayed "not confirmed" for good.
+    const step = BLOCKS_PER_REQUEST * REQUESTS_AT_ONCE;
+    for (let offset = 0; offset < slots.length; offset += step) {
+      const requests: number[][] = [];
+      for (let at = offset; at < Math.min(offset + step, slots.length); at += BLOCKS_PER_REQUEST) requests.push(slots.slice(at, at + BLOCKS_PER_REQUEST));
+      const batches = await Promise.all(requests.map(readBatch));
+      for (const batch of batches) {
+        if (batch === null) return null;
+        for (const block of batch) {
+          if (blocks.length === 0 && block.blockhash !== blockhash) continue;
+          blocks.push(block);
+          if (block.blockHeight > lastValidBlockHeight) {
+            return verifyAbsentClaim(blocks, { anchorSlot: blocks[0]!.slot, anchorHash: blockhash, lastValidBlockHeight, signature });
+          }
         }
       }
     }
