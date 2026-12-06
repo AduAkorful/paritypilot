@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { connection } from "next/server";
 import type { ReactNode } from "react";
 import { AppProviders } from "@/components/providers";
 // Latin subsets only, and only the weights the stylesheet uses.
@@ -36,7 +37,10 @@ const FIRST_SCREEN_FONTS = [
   new URL("@fontsource/instrument-serif/files/instrument-serif-latin-400-normal.woff2", import.meta.url),
 ].map(font => font.pathname);
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  // The script policy allows scripts by a nonce made for each request. A page built ahead of time carries no nonce,
+  // so the browser would block all of its scripts; rendering every page per request gives each one its nonce.
+  await connection();
   return (
     // The theme script sets data-theme before React loads, so the attribute is allowed to differ from the server's.
     <html lang="en" suppressHydrationWarning>
