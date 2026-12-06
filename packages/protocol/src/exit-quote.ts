@@ -5,13 +5,14 @@ import { AccountLayout, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "
 import { APPROVAL_WINDOW_SECONDS, proofQuoteMicro } from "@paritypilot/domain";
 import { observeProofBalances } from "./proof-read.js";
 import { marketState, quoteSwap, minOutput } from "./pm-amm-helpers.js";
+import { quotePairExit } from "./pair-exit.js";
 import { assertDevnetSendAllowed, type NetworkConfig } from "./network.js";
 export async function readSimulatedExit(client: PmAmmClient, network: NetworkConfig, wallet: PublicKey, market: PublicKey, mint: PublicKey) {
   const { preview } = await prepareOutcomeExit(client, network, wallet, market, mint);
   return preview;
 }
 
-export async function prepareOutcomeExit(client: PmAmmClient, network: NetworkConfig, wallet: PublicKey, market: PublicKey, mint: PublicKey, limit?: { quantity: bigint; observedWalletQuantity: bigint; group: PublicKey }) {
+export async function prepareOutcomeExit(client: PmAmmClient, network: NetworkConfig, wallet: PublicKey, market: PublicKey, mint: PublicKey, limit?: { quantity: bigint; observedWalletQuantity: bigint; group: PublicKey }, route: "sale" | "redeem" = "sale") {
   const startedAt = Date.now();
   assertDevnetSendAllowed({ ...network, genesisHash: await client.connection.getGenesisHash() });
   if (client.programId.toBase58() !== network.programId || client.collateralMint.toBase58() !== network.collateralMint) throw new Error("SDK identity mismatch");
@@ -43,12 +44,19 @@ export async function prepareOutcomeExit(client: PmAmmClient, network: NetworkCo
   const atas = [client.collateralMint, yes, no].map(m => getAssociatedTokenAddressSync(m, wallet));
   if (atas.some(a => !snapshot.accounts[a.toBase58()])) throw new Error("All swap token accounts must already exist");
   const quote = quoteSwap(account, mint.equals(yes) ? "yesToUsdc" : "noToUsdc", Number(quantity), quotedAtUnix);
-  const expected = proofQuoteMicro(quote.out), floor = minOutput(quote);
+  // The redeem route swaps part of the holding to the opposite side for free and redeems the pairs at 1.00 each, so
+  // what it returns is fixed when it is built: the number of pairs.
+  const pair = route === "redeem" ? quotePairExit(account, mint.equals(yes) ? "yes" : "no", Number(quantity), quotedAtUnix) : null;
+  if (route === "redeem" && !pair) throw new Error("No pairs can be redeemed from this holding");
+  const expected = pair ? String(pair.pairsMicro) : proofQuoteMicro(quote.out), floor = pair ? pair.pairsMicro : minOutput(quote);
   if (!Number.isSafeInteger(floor) || floor <= 0) throw new Error("No positive executable output floor");
-  const ix = await client.ix.swap({ signer: wallet, market, direction: mint.equals(yes) ? "yesToUsdc" : "noToUsdc", amountIn: quantity, minOutput: BigInt(floor), creatorAuthority: account.authority, collateralMint: client.collateralMint });
+  const instructions = pair ? [
+    await client.ix.swap({ signer: wallet, market, direction: mint.equals(yes) ? "yesToNo" : "noToYes", amountIn: BigInt(pair.swapInMicro), minOutput: BigInt(pair.pairsMicro), creatorAuthority: account.authority, collateralMint: client.collateralMint }),
+    await client.ix.redeemPair({ signer: wallet, market, amount: BigInt(pair.pairsMicro), collateralMint: client.collateralMint }),
+  ] : [await client.ix.swap({ signer: wallet, market, direction: mint.equals(yes) ? "yesToUsdc" : "noToUsdc", amountIn: quantity, minOutput: BigInt(floor), creatorAuthority: account.authority, collateralMint: client.collateralMint })];
   const { context: blockhashContext, value: latest } = recoveryBlockhash ??
     { context: { slot: Number(snapshot.slot) }, value: await client.connection.getLatestBlockhash("confirmed") };
-  const tx = new Transaction({ feePayer: wallet, recentBlockhash: latest.blockhash }).add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ix);
+  const tx = new Transaction({ feePayer: wallet, recentBlockhash: latest.blockhash }).add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), ...instructions);
   const unsigned = new VersionedTransaction(tx.compileMessage()); // No key material or signing is available in this read-only adapter.
   const simulationConfig = { sigVerify: false, replaceRecentBlockhash: false, commitment: "confirmed" as const,
     minContextSlot: Number(snapshot.slot), accounts: { encoding: "base64" as const, addresses: atas.map(String) } };
@@ -92,12 +100,15 @@ export async function prepareOutcomeExit(client: PmAmmClient, network: NetworkCo
   const beforeCollateral = snapshot.accounts[atas[0]!.toBase58()]!.amount;
   const beforeOther = snapshot.accounts[atas[otherIndex]!.toBase58()]!.amount;
   if (limit && (BigInt(values[inputIndex]!) !== walletQuantity - quantity ||
-      BigInt(values[0]!) - BigInt(beforeCollateral) < BigInt(floor) || values[otherIndex] !== beforeOther)) {
+      BigInt(values[0]!) - BigInt(beforeCollateral) < BigInt(floor) ||
+      // The redeem route may leave a few opposite tokens the swap returned beyond the pairs redeemed; a sale leaves none.
+      (pair ? BigInt(values[otherIndex]!) < BigInt(beforeOther) || BigInt(values[0]!) - BigInt(beforeCollateral) !== BigInt(floor) : values[otherIndex] !== beforeOther))) {
     throw new Error("Recovery simulation disagreed with the committed quantities");
   }
   const expiresAtMs = startedAt + APPROVAL_WINDOW_SECONDS * 1_000;
   if (limit && Date.now() >= expiresAtMs) throw new Error("Recovery quote expired");
   return { transaction: unsigned, expiresAtMs, blockhashContextSlot: blockhashContext.slot, lastValidBlockHeight: latest.lastValidBlockHeight, creatorAuthority: account.authority.toBase58(), preview: {
+    route, saleOutputMicro: String(quote.out),
     mint: mint.toBase58(), quantityMicro: quantity.toString(), quotedOutputMicro: expected, minimumOutputMicro: String(floor),
     beforeCollateralMicro: beforeCollateral, afterCollateralMicro: values[0]!, afterInputMicro: values[inputIndex]!, beforeOtherMicro: beforeOther, afterOtherMicro: values[otherIndex]!,
     sourceSlot: snapshot.slot, simulationSlot: String(simulated.context.slot), quotedAtUnix, networkFeeLamports: String(fee), unitsConsumed: simulated.value.unitsConsumed ?? null,

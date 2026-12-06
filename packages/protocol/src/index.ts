@@ -21,7 +21,7 @@ export type { ReceiptMarket, ReceiptDecoder } from "./receipt.js";
 export { readWalletOutcomeBalances } from "./receipt.js";
 export { readWalletHistoryPage, emptyHistoryProgress } from "./history.js";
 export type { HistoryProgress } from "./history.js";
-export { encodeTransactionSignature, verifyAtomicBuyCommitment, verifyManualBuyCommitment, readCommittedManualReceipt } from "./attempt.js";
+export { encodeTransactionSignature, verifyAtomicBuyCommitment, verifyManualBuyCommitment, verifyPairExitCommitment, readCommittedManualReceipt } from "./attempt.js";
 
 export { readSettlementMonitoringSnapshot } from "./settlement-read.js";
 export { observeProofBalances, normalizeProofReceipt, messageDigest } from "./proof-read.js";
@@ -40,3 +40,4 @@ export type { ClaimContext, ClaimPreview } from "./claim.js";
 export { verifyWalletMessageSignature } from "./attempt.js";
 export { readFinalizedAbsence, verifyAbsentClaim, type FinalizedBlock } from "./transaction-absence.js";
 export { quoteBasketSale, type SaleLegQuote } from "./sale-quote.js";
+export { quotePairExit, PAIR_EXIT_MARGIN_BPS, type PairExitQuote } from "./pair-exit.js";

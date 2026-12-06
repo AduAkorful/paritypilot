@@ -59,7 +59,7 @@ export function basketRoutes(auth: WalletReadAuth, service: BasketTrackingServic
     if (input.action === "prepare_reduction" && localSend?.usesTransactionProof &&
         typeof input.version === "number" && Number.isSafeInteger(input.version) && input.version >= 0 &&
         validLegIndex(input.leg, MAX_OUTCOMES)) {
-      return { status: 200, body: await localSend.prepareReduction(wallet, input.id, input.version, input.leg) };
+      return { status: 200, body: await localSend.prepareReduction(wallet, input.id, input.version, input.leg, input.route === "redeem" ? "redeem" : "sale") };
     }
     if((input.action==="prepare_atomic_basket"||input.action==="prepare_atomic_exit")&&localSend?.usesTransactionProof&&typeof input.version==="number"&&Number.isSafeInteger(input.version)&&input.version>=0)return {status:200,body:await localSend.prepareAtomic(wallet,input.id,input.version,input.action==="prepare_atomic_exit")};
     if (input.action === "prepare_devnet_leg" || input.action === "submit_devnet_leg" || input.action === "prepare_devnet_batch") {

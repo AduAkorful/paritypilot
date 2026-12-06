@@ -141,11 +141,16 @@ type PreparedReduction = {
     id: string; wallet: string; version: number; legIndex: number; marketAddress: string; groupAddress: string;
     mint: string; creatorAuthority: string; quantityMicro: string; minimumOutputMicro: string; networkFeeLamports: string;
     estimatedMinimumResultMicro: string | null; expiresAtMs: number;
+    /** "redeem" leaves by a free swap and a pair redemption, without the sale fee; "sale" sells to the pool. */
+    route?: "sale" | "redeem";
+    /** What selling to the pool would return after its fee, for comparison. */
+    saleOutputMicro?: string;
   };
 };
 
-export async function prepareReduction(session: Session, id: string, version: number, leg: number) {
-  const result = await requestBasketTracking({ ...session, body: { action: "prepare_reduction", id, version, leg } }) as PreparedReduction;
+export async function prepareReduction(session: Session, id: string, version: number, leg: number, route: "sale" | "redeem" = "sale") {
+  const result = await requestBasketTracking({ ...session, body: { action: "prepare_reduction", id, version, leg, route } }) as PreparedReduction;
+  if ((result.preview.route ?? "sale") !== route) throw new Error("Recovery preview does not match the way out that was asked for.");
   if (result.preview.id !== id || result.preview.version !== version || result.preview.legIndex !== leg ||
       result.preview.wallet !== session.wallet || result.preview.expiresAtMs <= Date.now()) throw new Error("Recovery preview does not match this basket.");
   return result;
@@ -156,7 +161,7 @@ export async function authorizeReduction(session: Session, prepared: PreparedRed
   const isCurrent = () => session.isCurrent?.() !== false;
   const signedTransaction = await authorizePreparedLegacy({
     ...session, unsignedTransaction: prepared.unsignedTransaction, expiresAtMs: preview.expiresAtMs, isCurrent, signTransaction,
-    verifyTerms: transaction => verifyPredictTransaction(transaction, { action: "reduce", wallet: session.wallet,
+    verifyTerms: transaction => verifyPredictTransaction(transaction, { action: preview.route === "redeem" ? "redeem" : "reduce", wallet: session.wallet,
       market: preview.marketAddress, authority: preview.creatorAuthority, mint: preview.mint,
       input: preview.quantityMicro, minimum: preview.minimumOutputMicro }),
   });

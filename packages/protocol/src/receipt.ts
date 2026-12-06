@@ -152,7 +152,27 @@ export function normalizeWalletReceipt(args: {
     const id = ix.programId.toBase58();
     return id === args.programId || id === ComputeBudgetProgram.programId.toBase58() || (id === ASSOCIATED_TOKEN_PROGRAM_ID.toBase58() && "parsed" in ix && ["create", "createIdempotent"].includes(ix.parsed?.type));
   });
-  if (!simple || otherAssetChanges || predict.length !== 1 || !walletKey?.signer) return receipt;
+  if (!simple || otherAssetChanges || !walletKey?.signer) return receipt;
+  const identified = (ix: (typeof predict)[number]) => "accounts" in ix && ix.accounts[0]?.toBase58() === wallet && ix.accounts[1]?.toBase58() === market.market &&
+    ix.accounts[2]?.toBase58() === args.collateralMint && ix.accounts[3]?.toBase58() === market.yesMint && ix.accounts[4]?.toBase58() === market.noMint;
+  if (predict.length === 2) {
+    // A fee-free exit: a free swap of part of a holding to the opposite side, then a redemption of pairs at 1.00 each.
+    const [first, second] = predict as [(typeof predict)[number], (typeof predict)[number]];
+    if (!identified(first) || !identified(second) || !("data" in first) || !("data" in second)) return receipt;
+    const swap = args.decode(first.data), redeem = args.decode(second.data);
+    const way = Object.keys(swap?.data.direction as object ?? {}).join();
+    if (swap?.name !== "swap" || redeem?.name !== "redeemPair" || (way !== "yesToNo" && way !== "noToYes")) return receipt;
+    const whole = (value: unknown) => /^\d+$/.test(String(value)) ? BigInt(String(value)) : -1n;
+    const swapIn = whole(swap.data.amountIn), pairs = whole(redeem.data.amount);
+    const held = way === "yesToNo" ? market.yesMint : market.noMint, opposite = way === "yesToNo" ? market.noMint : market.yesMint;
+    const change = (key: string) => balances.filter(r => r.mint === key).reduce((sum, row) => sum + BigInt(row.postMicro) - BigInt(row.preMicro), 0n);
+    const left = change(opposite);
+    if (swapIn <= 0n || pairs <= 0n || change(held) !== -(swapIn + pairs) || change(args.collateralMint) !== pairs || left < 0n) return receipt;
+    receipt.trade = { kind: "sell", mint: held, quantityMicro: (swapIn + pairs).toString(), collateralMicro: pairs.toString(),
+      ...(left > 0n ? { pairRemainder: { mint: opposite, quantityMicro: left.toString() } } : {}) };
+    return receipt;
+  }
+  if (predict.length !== 1) return receipt;
   const ix = predict[0]!;
   if (!("accounts" in ix) || ix.accounts[0]?.toBase58() !== wallet || ix.accounts[1]?.toBase58() !== market.market || ix.accounts[2]?.toBase58() !== args.collateralMint || ix.accounts[3]?.toBase58() !== market.yesMint || ix.accounts[4]?.toBase58() !== market.noMint) return receipt;
   const decoded = args.decode(ix.data);

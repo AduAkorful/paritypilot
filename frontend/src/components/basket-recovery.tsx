@@ -60,7 +60,10 @@ export function useBasketRecovery({ inspection, onChange }: { inspection: Tracke
     try {
       const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
       if (leg !== undefined) {
-        const prepared = await prepareReduction(authorization.basket, inspection.id, inspection.version, leg);
+        // Leaving by a free swap and a pair redemption returns more than a sale, which pays PREDICT's 2% fee.
+        // When that way out cannot be prepared, the ordinary sale is offered instead.
+        const prepared = await prepareReduction(authorization.basket, inspection.id, inspection.version, leg, "redeem")
+          .catch(() => prepareReduction(authorization.basket, inspection.id, inspection.version, leg, "sale"));
         if (prepared.preview.marketAddress !== inspection.basket.legs[leg].address ||
             prepared.preview.groupAddress !== inspection.groupAddress) throw new Error("The market for this sale changed. Nothing was sent.");
         if (!signal.aborted) setReduction(prepared);
@@ -184,6 +187,8 @@ export function SellBackPanel({ recovery, inspection, labels, locked }: {
   const blocked = sellBlockedReason(recovery);
   const result = reduction?.preview.estimatedMinimumResultMicro ?? null;
   const tone = surplusTone(result);
+  const feeFree = reduction?.preview.route === "redeem";
+  const saved = feeFree && reduction?.preview.saleOutputMicro ? BigInt(reduction.preview.minimumOutputMicro) - BigInt(reduction.preview.saleOutputMicro) : null;
   return (
     <div className="bx-step" aria-live="polite">
       {!reduction ? <>
@@ -195,16 +200,18 @@ export function SellBackPanel({ recovery, inspection, labels, locked }: {
         ))}
       </> : (
         <>
-          <p className="bx-note">Sell {side} {labels[reduction.preview.legIndex] ?? "holding"} back at today&rsquo;s price.</p>
+          {feeFree ? <p className="bx-note">Leave {side} {labels[reduction.preview.legIndex] ?? "holding"} without the sale fee: part is swapped to the other side, which is free on PREDICT, and the pairs are redeemed at $1.00 each, in one transaction.{saved !== null && saved > 0n ? <> That is <b className="num">{usdMicro(saved)}</b> more than selling, which pays a 2% fee.</> : null}</p>
+            : <p className="bx-note">Sell {side} {labels[reduction.preview.legIndex] ?? "holding"} back at today&rsquo;s price.</p>}
           <dl className="bx-terms">
             <div><dt>You sell</dt><dd className="num">{shares(reduction.preview.quantityMicro) ?? "—"} {side} shares</dd></div>
-            <div><dt>You get at least</dt><dd className="num">{usdMicro(reduction.preview.minimumOutputMicro)}</dd></div>
+            <div><dt>{feeFree ? "You get" : "You get at least"}</dt><dd className="num">{usdMicro(reduction.preview.minimumOutputMicro)}</dd></div>
+            {feeFree && reduction.preview.saleOutputMicro ? <div><dt>A sale would pay about</dt><dd className="num">{usdMicro(reduction.preview.saleOutputMicro)}</dd></div> : null}
             <div><dt>Result at that amount</dt><dd className={`num ${tone === "text-surplus" ? "profit" : tone === "text-short" ? "loss" : ""}`}>{signedUsdMicro(result) ?? "Cost unknown"}</dd></div>
             <div><dt>Network fee</dt><dd className="num">{sol(reduction.preview.networkFeeLamports)} SOL</dd></div>
           </dl>
           {expired ? <p className="bx-note" role="status">This sale quote expired. Nothing was sent. Get a fresh one.</p> : (
             <button type="button" className="btn btn-buy" disabled={disabled} onClick={() => void recovery.approveSale()}>
-              {recovery.busy ? "Waiting for wallet…" : `Approve sale · get at least ${usdMicro(reduction.preview.minimumOutputMicro) ?? "—"}`}
+              {recovery.busy ? "Waiting for wallet…" : feeFree ? `Approve · get ${usdMicro(reduction.preview.minimumOutputMicro) ?? "—"}` : `Approve sale · get at least ${usdMicro(reduction.preview.minimumOutputMicro) ?? "—"}`}
             </button>
           )}
           <button type="button" className="bx-quiet" disabled={disabled} onClick={recovery.discardSale}>{expired ? "Discard expired quote" : "Discard this quote"}</button>

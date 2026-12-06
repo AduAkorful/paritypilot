@@ -88,3 +88,23 @@ test("missing finalized transaction remains unknown and is never called failed",
   const result = await readWalletReceipt({ client: f.client, network: { cluster: "devnet", rpcUrl: "https://api.devnet.solana.com", programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT }, wallet: f.wallet, market: f.market, signature: "signature" });
   assert.equal(result, null);
 });
+
+test("a free swap followed by a pair redemption reads as a sale without a fee, with its leftover opposite tokens", () => {
+  const { tx, args, wallet, client, market, yes, no } = fixture();
+  const coder = client.program.coder.instruction as BorshInstructionCoder;
+  const steps = { swap: coder.decode(coder.encode("swap", { direction: { noToYes: {} }, amountIn: new BN(8), minOutput: new BN(12) }))!,
+    redeem: coder.decode(coder.encode("redeemPair", { amount: new BN(12) }))! };
+  const row = (index: number, mint: PublicKey, amount: string) => ({ accountIndex: index, mint: mint.toBase58(), owner: wallet.toBase58(), uiTokenAmount: { amount, decimals: 6, uiAmount: null } });
+  tx.transaction.message.accountKeys.push({ pubkey: Keypair.generate().publicKey, signer: false, writable: true, source: "transaction" as const });
+  tx.transaction.message.instructions = ["swap", "redeem"].map(name => ({ programId: client.programId, accounts: [wallet, market, client.collateralMint, yes, no], data: name }));
+  // 20 NO leave the wallet: 8 swapped for 13 YES, 12 redeemed with 12 of those YES for 12 of collateral. One YES is left.
+  tx.meta!.preTokenBalances = [row(1, client.collateralMint, "100"), row(2, no, "20"), row(3, yes, "0")];
+  tx.meta!.postTokenBalances = [row(1, client.collateralMint, "112"), row(2, no, "0"), row(3, yes, "1")];
+  const decode = (data: string) => steps[data as "swap" | "redeem"] as { name: string; data: Record<string, unknown> };
+  const receipt = normalizeWalletReceipt({ ...args, decode });
+  assert.deepEqual(receipt.trade, { kind: "sell", mint: no.toBase58(), quantityMicro: "20", collateralMicro: "12", pairRemainder: { mint: yes.toBase58(), quantityMicro: "1" } });
+  assert.equal(receipt.protocolFeeMicro, undefined);
+  // Balances that do not add up to the two instructions leave the economics unknown.
+  tx.meta!.postTokenBalances = [row(1, client.collateralMint, "111"), row(2, no, "0"), row(3, yes, "1")];
+  assert.equal(normalizeWalletReceipt({ ...args, decode }).trade, null);
+});

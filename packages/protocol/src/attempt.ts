@@ -55,6 +55,37 @@ export function verifyManualBuyCommitment(args: { client: PmAmmClient; network: 
   return { signature: args.signature, messageHash: createHash("sha256").update(args.message).digest("hex"), inputMicro: args.inputMicro, minimumMicro: args.minimumMicro, mint: (direction === "usdcToYes" || direction === "yesToUsdc" ? yes : no).toBase58() };
 }
 
+/**
+ * A fee-free exit: one free swap of part of the holding to the opposite side, then a redemption of exactly the
+ * pairs that swap must return. `inputMicro` is the whole quantity leaving the held side, `minimumMicro` the pairs.
+ */
+export function verifyPairExitCommitment(args: { client: PmAmmClient; network: NetworkConfig; wallet: string; market: string; message: Uint8Array; signature: string; inputMicro: string; minimumMicro: string; side: "yes" | "no" }) {
+  assertDevnetSendAllowed(args.network);
+  const { client } = args;
+  if (client.programId.toBase58() !== args.network.programId || client.collateralMint.toBase58() !== args.network.collateralMint || args.message.length > 1167 ||
+      !/^[1-9][0-9]{0,19}$/.test(args.inputMicro) || !/^[1-9][0-9]{0,19}$/.test(args.minimumMicro) || BigInt(args.minimumMicro) >= BigInt(args.inputMicro)) throw new Error("Invalid pair exit commitment");
+  const message = VersionedMessage.deserialize(args.message);
+  if (message.version !== "legacy" || message.header.numRequiredSignatures !== 1 || message.staticAccountKeys[0]?.toBase58() !== args.wallet || !Buffer.from(message.serialize()).equals(Buffer.from(args.message))) throw new Error("Unsupported signing configuration");
+  verifyWalletMessageSignature(args.wallet, args.message, args.signature);
+  const market = new PublicKey(args.market), yes = client.yesMint(market), no = client.noMint(market);
+  const pairs = BigInt(args.minimumMicro), swapIn = BigInt(args.inputMicro) - pairs;
+  const steps: string[] = [];
+  for (const ix of message.compiledInstructions) {
+    const program = message.staticAccountKeys[ix.programIdIndex];
+    if (program?.equals(ComputeBudgetProgram.programId)) continue;
+    if (!program?.equals(client.programId)) throw new Error("Unsupported additional instruction");
+    const keys = ix.accountKeyIndexes.map(i => message.staticAccountKeys[i]?.toBase58());
+    if ([args.wallet, args.market, args.network.collateralMint, yes.toBase58(), no.toBase58()].some((value, i) => keys[i] !== value)) throw new Error("Committed exit identity mismatch");
+    const decoded = (client.program.coder.instruction as BorshInstructionCoder).decode(Buffer.from(ix.data)) as { name: string; data: Record<string, unknown> } | null;
+    if (decoded?.name === "swap" && steps.length === 0 && Object.keys(decoded.data.direction as object ?? {}).join() === (args.side === "yes" ? "yesToNo" : "noToYes") &&
+        String(decoded.data.amountIn) === swapIn.toString() && String(decoded.data.minOutput) === pairs.toString()) steps.push("swap");
+    else if (decoded?.name === "redeemPair" && steps.length === 1 && String(decoded.data.amount) === pairs.toString()) steps.push("redeem");
+    else throw new Error("Committed exit terms mismatch");
+  }
+  if (steps.length !== 2) throw new Error("Expected one swap and one pair redemption");
+  return { signature: args.signature, messageHash: createHash("sha256").update(args.message).digest("hex"), inputMicro: args.inputMicro, minimumMicro: args.minimumMicro, mint: (args.side === "yes" ? yes : no).toBase58() };
+}
+
 /** Verify exactly one wallet-signed transaction containing the three committed outcome swaps. */
 export function verifyAtomicBuyCommitment(args:{client:PmAmmClient;network:NetworkConfig;wallet:string;markets:readonly string[];message:Uint8Array;signature:string;strategy?: "yes" | "no"; selling?: boolean;effects:[{inputMicro:string;minimumMicro:string},{inputMicro:string;minimumMicro:string},{inputMicro:string;minimumMicro:string}]}){
   assertDevnetSendAllowed(args.network);const {client}=args;

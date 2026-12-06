@@ -11,7 +11,11 @@ export type WalletReceipt = {
   walletFeeLamports: string;
   protocolFeeMicro?: string;
   balances: ReceiptBalance[];
-  trade: { kind: "buy" | "sell"; mint: string; quantityMicro: string; collateralMicro: string } | null;
+  trade: {
+    kind: "buy" | "sell"; mint: string; quantityMicro: string; collateralMicro: string;
+    /** Opposite-side tokens left over when a holding was swapped and redeemed as pairs instead of sold. They cost nothing more. */
+    pairRemainder?: { mint: string; quantityMicro: string };
+  } | null;
   claim?: { yesMint: string; noMint: string; winningSide: "yes" | "no"; yesBurnMicro: string; noBurnMicro: string; collateralMicro: string };
 };
 export type LedgerAllocation = Omit<FifoAllocation, "proceeds"> & { proceeds: TokenAmount | null };
@@ -100,12 +104,14 @@ export function projectWalletLedger(receipts: readonly WalletReceipt[], wallet: 
     const trade = receipt.trade;
     if (trade) {
       const q = micro(trade.quantityMicro), collateral = micro(trade.collateralMicro);
-      if (q <= 0n || collateral <= 0n || trade.mint === collateralMint || deltas.get(trade.mint) !== (trade.kind === "buy" ? q : -q) || deltas.get(collateralMint) !== (trade.kind === "buy" ? -collateral : collateral) || [...deltas].some(([mint, delta]) => delta !== 0n && mint !== trade.mint && mint !== collateralMint)) throw new Error("Trade does not reconcile to receipt deltas");
+      if (q <= 0n || collateral <= 0n || trade.mint === collateralMint || deltas.get(trade.mint) !== (trade.kind === "buy" ? q : -q) || deltas.get(collateralMint) !== (trade.kind === "buy" ? -collateral : collateral) || [...deltas].some(([mint, delta]) => delta !== 0n && mint !== trade.mint && mint !== collateralMint &&
+        !(trade.kind === "sell" && trade.pairRemainder?.mint === mint && trade.pairRemainder.mint !== trade.mint && delta === micro(trade.pairRemainder.quantityMicro))) ||
+        (trade.pairRemainder !== undefined && (trade.kind !== "sell" || deltas.get(trade.pairRemainder.mint) !== micro(trade.pairRemainder.quantityMicro) || micro(trade.pairRemainder.quantityMicro) <= 0n))) throw new Error("Trade does not reconcile to receipt deltas");
     }
     const allocations: LedgerAllocation[] = [];
     for (const [mint, delta] of deltas) {
       if (mint === collateralMint || delta === 0n) continue;
-      if (delta > 0n) addLot(mint, delta, trade?.kind === "buy" ? micro(trade.collateralMicro) : null, `${receipt.signature}:${mint}`, trade?.kind === "buy" ? attributed.get(attributionKey(receipt.signature,mint))?.basketId ?? null : null);
+      if (delta > 0n) addLot(mint, delta, trade?.kind === "buy" ? micro(trade.collateralMicro) : trade?.pairRemainder?.mint === mint ? 0n : null, `${receipt.signature}:${mint}`, trade?.kind === "buy" ? attributed.get(attributionKey(receipt.signature,mint))?.basketId ?? null : null);
       else {
         const selected = lots.filter(l => l.mint === mint);
         if (selected.reduce((s, l) => s + l.quantity.amount, 0n) < -delta) { issues.push(`Insufficient history for ${mint}`); continue; }

@@ -4,7 +4,7 @@ import { basketSaleQuote, type SaleSnapshot } from "./sale-quote.js";
 import type { PrismaClient, TrackedBasketPlan } from "@prisma/client";
 import { PublicKey, type VersionedTransaction } from "@solana/web3.js";
 import { basketPosition, calculateStrategyPayouts, groupFingerprint, UNRESOLVED_WINNING_LEG, validTrackingBudget, commitmentFitsBudget, receiptMatchesManualPurchase, createManualBasket, manualBasketLegs, manualBasketStatus, outcomeRouteLegs, outcomeRouteOf, transitionManualBasket, type ManualBasket, type TrackedBasket, type TrackedBasketInspection, type TrackedBasketList, type WalletReceipt } from "@paritypilot/domain";
-import { assertDevnetSendAllowed, prepareAtomicBasketExit, readQuoteGroup, ManualBuyPreviewBlocked, CompletionAtLoss, openReadClient, prepareAtomicManualBuy, prepareManualBuyBatch, recheckSignedBuy, prepareOutcomeExit, readFinalizedAbsence, readBasketNoBalances, readCommittedManualReceipt, readAtomicCommittedReceipts, readWalletOutcomeBalances, verifyAtomicBuyCommitment, verifyManualBuyCommitment, type AtomicApproval, type NetworkConfig } from "@paritypilot/protocol";
+import { assertDevnetSendAllowed, prepareAtomicBasketExit, readQuoteGroup, ManualBuyPreviewBlocked, CompletionAtLoss, openReadClient, prepareAtomicManualBuy, prepareManualBuyBatch, recheckSignedBuy, prepareOutcomeExit, readFinalizedAbsence, readBasketNoBalances, readCommittedManualReceipt, readAtomicCommittedReceipts, readWalletOutcomeBalances, verifyAtomicBuyCommitment, verifyManualBuyCommitment, verifyPairExitCommitment, type AtomicApproval, type NetworkConfig } from "@paritypilot/protocol";
 import type { CatalogService } from "../catalog/service.js";
 import { CatalogRequestError } from "../catalog/service.js";
 import { PortfolioLedger, walletReceiptPayload } from "../portfolio/service.js";
@@ -329,11 +329,11 @@ export class BasketTrackingService {
     }));
   }
 
-  async prepareReduction(wallet: string, id: string, version: number, leg: number) {
+  async prepareReduction(wallet: string, id: string, version: number, leg: number, route: "sale" | "redeem" = "sale") {
     const target = await this.reductionTarget(wallet, id, version, leg);
     const { client } = this.chain.open(this.network, 3_000);
     const prepared = await prepareOutcomeExit(client, this.network, new PublicKey(wallet), new PublicKey(target.leg.market),
-      new PublicKey(target.leg.mint), { quantity: target.quantity, observedWalletQuantity: target.walletQuantity, group: new PublicKey(target.group.groupAddress) })
+      new PublicKey(target.leg.mint), { quantity: target.quantity, observedWalletQuantity: target.walletQuantity, group: new PublicKey(target.group.groupAddress) }, route)
       .catch(() => bad("Could not verify a fresh recovery simulation. Refresh and try again."));
     const { preview, ...details } = prepared;
     const minimum = BigInt(preview.minimumOutputMicro);
@@ -345,10 +345,13 @@ export class BasketTrackingService {
 
   async recordSignedReduction(input: { wallet: string; basketId: string; version: number; id: string; leg: number;
     quoteId: string; message: Uint8Array; signature: string; inputMicro: string; minimumMicro: string;
-    validity: { blockhash: string; blockhashContextSlot: number; lastValidBlockHeight: number } }) {
+    validity: { blockhash: string; blockhashContextSlot: number; lastValidBlockHeight: number }; route?: "sale" | "redeem" }) {
     const target = await this.reductionTarget(input.wallet, input.basketId, input.version, input.leg);
     const { client } = this.chain.open(this.network);
-    const commitment = this.chain.commitment({ client, network: this.network, wallet: input.wallet, market: target.leg.market,
+    const holdsYes = target.leg.mint === client.yesMint(new PublicKey(target.leg.market)).toBase58();
+    // The fee-free exit is one free swap and one pair redemption; a sale is one swap to collateral.
+    const commitment = input.route === "redeem" ? verifyPairExitCommitment({ client, network: this.network, wallet: input.wallet, market: target.leg.market,
+      message: input.message, signature: input.signature, inputMicro: input.inputMicro, minimumMicro: input.minimumMicro, side: holdsYes ? "yes" : "no" }) : this.chain.commitment({ client, network: this.network, wallet: input.wallet, market: target.leg.market,
       message: input.message, signature: input.signature, inputMicro: input.inputMicro, minimumMicro: input.minimumMicro, direction: target.leg.mint === client.yesMint(new PublicKey(target.leg.market)).toBase58() ? "yesToUsdc" : "noToUsdc" });
     if (commitment.mint !== target.leg.mint || target.quantity !== BigInt(input.inputMicro)) return bad("Recovery quantity changed.");
     await this.db.$transaction(async tx => {

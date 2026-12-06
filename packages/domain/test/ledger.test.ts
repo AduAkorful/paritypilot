@@ -80,3 +80,17 @@ test("verified claim burns both sides and allocates actual proceeds across baske
   ]);
   assert.throws(() => projectWalletLedger([first, second, losing, { ...finalized, claim: { ...finalized.claim!, collateralMicro: "39" } }], "w", "c", attribution), /Claim does not reconcile/);
 });
+
+test("a fee-free exit is a sale that may leave opposite-side tokens at no cost", () => {
+  const exit: WalletReceipt = { ...sell(), balances: [...sell().balances, { account: "other", mint: "y", decimals: 6, preMicro: "0", postMicro: "2" }],
+    trade: { ...sell().trade!, pairRemainder: { mint: "y", quantityMicro: "2" } } };
+  const p = projectWalletLedger([buy(), exit], "w", "c");
+  assert.deepEqual(p.issues, []);
+  assert.equal(p.activity[1]?.accounting, "supported_swap");
+  const left = p.lots.find(lot => lot.mint === "y");
+  assert.equal(left?.quantity.amount, 2n);
+  assert.equal(left?.remainingCost?.amount, 0n);
+  // The remainder must match the receipt, and only a sale can carry one.
+  assert.throws(() => projectWalletLedger([buy(), { ...exit, trade: { ...exit.trade!, pairRemainder: { mint: "y", quantityMicro: "3" } } }], "w", "c"));
+  assert.throws(() => projectWalletLedger([buy(), { ...exit, trade: { ...sell().trade! } }], "w", "c"));
+});

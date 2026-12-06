@@ -179,11 +179,11 @@ export class LocalManualSend {
     return prepared;
   }
 
-  async prepareReduction(wallet: string, basketId: string, version: number, leg: number) {
+  async prepareReduction(wallet: string, basketId: string, version: number, leg: number, route: "sale" | "redeem" = "sale") {
     if (!this.hosted) throw new CatalogRequestError("Recovery sending is disabled.", 409);
     const basket = await this.service.get(wallet, basketId);
     const decisionVersion = await this.hosted.check("reduce", basket.groupAddress);
-    const result = await this.service.prepareReduction(wallet, basketId, version, leg);
+    const result = await this.service.prepareReduction(wallet, basketId, version, leg, route);
     const { preview } = result;
     const simulated = BigInt(preview.afterCollateralMicro) - BigInt(preview.beforeCollateralMicro);
     if (decisionVersion !== result.decisionVersion || simulated <= 0n ||
@@ -257,6 +257,7 @@ export class LocalManualSend {
       wallet, basketId, id: attemptId, version, leg: preview.legIndex,
       signature, message, quoteId, validity: { blockhash: tx.message.recentBlockhash, blockhashContextSlot, lastValidBlockHeight },
       inputMicro: "inputMicro" in preview ? preview.inputMicro : preview.quantityMicro, minimumMicro: preview.minimumOutputMicro,
+      route: "route" in preview ? preview.route : "sale" as const,
     };
     if (prepared.action === "reduce") await this.service.recordSignedReduction(commitment);
     else await this.service.recordSignedAttempt(commitment);
