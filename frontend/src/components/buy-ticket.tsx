@@ -246,11 +246,11 @@ function leadingSide(current: Scenario | null, other: Scenario | null): Side | n
 }
 
 /** The buy ticket beside the market: side, amount, live figures, the checks, then the buys in place. */
-export function BuyTicket({ ticket }: { ticket: BuyTicketState }) {
+export function BuyTicket({ ticket, onBackOutcome }: { ticket: BuyTicketState; /** Where to go when no basket pays: the single-outcome prices. */ onBackOutcome?: () => void }) {
   const t = ticket;
   return (
     <aside className="card ticket mt-ticket" id="ticket" aria-label="Buy a basket">
-      {t.run ? <Running ticket={t} run={t.run} /> : <Composer ticket={t} />}
+      {t.run ? <Running ticket={t} run={t.run} /> : <Composer ticket={t} onBackOutcome={onBackOutcome} />}
     </aside>
   );
 }
@@ -275,7 +275,7 @@ function Running({ ticket: t, run }: { ticket: BuyTicketState; run: Recorded }) 
   </>;
 }
 
-function Composer({ ticket: t }: { ticket: BuyTicketState }) {
+function Composer({ ticket: t, onBackOutcome }: { ticket: BuyTicketState; onBackOutcome?: () => void }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [reason, setReason] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
@@ -342,6 +342,9 @@ function Composer({ ticket: t }: { ticket: BuyTicketState }) {
 
   return <>
     <h3>Buy a basket {lead ? <span className="chip side">{lead.toUpperCase()} pays more</span> : quote && !expired ? <span className="chip">No profit now</span> : null}</h3>
+    {onBackOutcome && quote && !expired && !lead && !t.scannerNoQualifies ? <p className="mt-note mt-alt" role="status">
+      {estimate ? "No basket beats the fees at this amount." : "There is no basket to buy at this amount right now."} You can still <button type="button" className="pp-link" onClick={onBackOutcome}>back one outcome</button>, at the price shown beside each.
+    </p> : null}
     <div className="sidepick" role="group" aria-label="Basket side">
       {(["yes", "no"] as const).map(side => {
         const line = sideLine(sides[side], expired);

@@ -137,3 +137,10 @@
 .ot-why { margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: var(--soft); font-size: 13px; line-height: 1.45; }
 .out-foot button { font-size: 12.5px; }
 .mt-rate { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--muted); }
+/* The single-outcome prices: the part of a market that is useful whether or not a basket pays. */
+.mt-outs-head { margin-top: 22px; }
+.mt-h2 { font: 600 17px/1.25 var(--f-sans); letter-spacing: -.01em; }
+.mt-outs-head p { margin-top: 4px; font-size: 13px; line-height: 1.45; color: var(--muted); max-width: 62ch; }
+.out-foot { flex-wrap: wrap; gap: 4px 10px; }
+.out-foot b { color: var(--ink); font-weight: 600; }
+.mt-alt { padding: 10px 12px; border-radius: 12px; background: var(--soft); }

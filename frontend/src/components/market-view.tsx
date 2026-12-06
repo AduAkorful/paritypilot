@@ -15,12 +15,13 @@ import { outcomeClass, ParityBar, pricePoints } from "@/components/parity-bar";
 import { Shell } from "@/components/shell";
 import { backendUrl } from "@/lib/backend";
 import { useQuoteClock } from "@/lib/quote-clock";
-import { useLoad, type SeededLoad } from "@/lib/load";
-import { yesPercent } from "@/lib/money";
+import { useLoad, usePollingLoad, type SeededLoad } from "@/lib/load";
+import { BACKING_AT_RISK_MICRO, bestRoute, centsLabel } from "@/lib/outcome";
+import { usdMicro, yesPercent } from "@/lib/money";
 import { gapMeaning, yesSumLabel } from "@/lib/parity";
 import { formatUtcDateTime, isoFromUnix } from "@/lib/time";
 import { routeBudget } from "@/lib/rows";
-import { readScannerMarket, type ScannerSizeView } from "@/scanner/client";
+import { readOutcomeQuotes, readScannerMarket, type ScannerSizeView } from "@/scanner/client";
 import { creatorSummary, waitLabel } from "@/lib/creator";
 import { readMarketAvailability } from "@/wallet/market-availability";
 import { listenForMarketChanges } from "@/lib/live-events";
@@ -101,6 +102,20 @@ function Open({ row, budget, strategy, initialMarket, initialSize, initialBackin
   const profitable = !ticket.expired && (ticket.hasPositiveEstimate ||
     (ticket.otherSide?.status === "estimate" && /^[1-9]\d*$/.test(ticket.otherSide.protectedSurplusMicro ?? "")));
   const chip = lifecycleChip[row.lifecycle];
+  // What backing each outcome costs by its cheaper way. Shown on the cards so there is something to do when no basket pays.
+  const configured = backendUrl();
+  const [pricesNonce, setPricesNonce] = useState(0);
+  const group = row.groupAddress;
+  useEffect(() => listenForMarketChanges(() => setPricesNonce(value => value + 1), group), [group]);
+  const backingPrices = usePollingLoad(configured.ok && row.lifecycle === "active" ? `backing:${group}` : null, signal => {
+    if (!configured.ok) return Promise.reject(new Error(configured.reason));
+    return readOutcomeQuotes({ backend: configured.origin, group, amountMicro: BACKING_AT_RISK_MICRO, signal });
+  }, pricesNonce, 15_000);
+  const showOutcomes = () => {
+    const node = document.getElementById("mt-outcomes");
+    node?.scrollIntoView({ block: "center", behavior: "smooth" });
+    node?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+  };
   return (
     <>
       <Link className="crumb" href={`/scanner?budget=${budget}&strategy=${strategy}`}>← Markets</Link>
@@ -115,10 +130,17 @@ function Open({ row, budget, strategy, initialMarket, initialSize, initialBackin
             </div>
             <ParityBar size="lg" labels flat={!profitable} outcomes={row.outcomeLabels.map((name, index) => ({ name, price: prices ? prices[index] ?? null : null }))} />
           </section>
-          <div className="outs">
+          <div className="mt-outs-head">
+            <h2 className="mt-h2">Back one outcome</h2>
+            <p>{backingPrices.data ? <>What each $1.00 of payout costs if that outcome wins, by the cheaper of two ways, after fees and price impact at {usdMicro(BACKING_AT_RISK_MICRO)}.</>
+              : "Pick an outcome to price both ways of backing it: buying YES on it, or buying NO on every other outcome."}</p>
+          </div>
+          <div className="outs" id="mt-outcomes">
             {row.outcomeLabels.map((name, index) => {
               const yes = prices ? prices[index] ?? null : null;
               const no = live && seen.noPrices ? seen.noPrices[index] ?? null : null;
+              const choice = backingPrices.data?.outcomes[index];
+              const best = choice ? bestRoute(choice) : null;
               return (
                 <div key={`${name}-${index}`} className={`card out ${outcomeClass(index)}`}>
                   <div className="out-name"><i className="dot" />{name}</div>
@@ -127,7 +149,9 @@ function Open({ row, budget, strategy, initialMarket, initialSize, initialBackin
                     <span>{yes === null ? "YES price" : no === null ? "YES" : `YES · NO ${pricePoints(no)}¢`}</span>
                   </div>
                   <div className="out-foot">
-                    <span>{row.winningLeg === index ? "Winning outcome" : row.legsFinalized?.[index] ? "Finalized" : `One of the ${countWord(row.outcomeLabels.length)} ${strategy.toUpperCase()} buys`}</span>
+                    <span>{row.winningLeg === index ? "Winning outcome" : row.legsFinalized?.[index] ? "Finalized"
+                      : best ? <><b className="num">{centsLabel(best.pricePpm)}</b> per $1.00{best.route === "indirect" ? ", by NO on the others" : ", by YES"}</>
+                      : `One of the ${countWord(row.outcomeLabels.length)} ${strategy.toUpperCase()} buys`}</span>
                     {!(ticket.run && !ticket.runComplete) ? <button type="button" className="pp-link" aria-pressed={backing === index} onClick={() => back(index)}>Back this outcome</button> : null}
                   </div>
                 </div>
@@ -141,7 +165,7 @@ function Open({ row, budget, strategy, initialMarket, initialSize, initialBackin
           <History group={row.groupAddress} budget={budget} strategy={strategy} />
           <Rules row={row} budget={budget} />
         </div>
-        {backing !== null ? <OutcomeTicket row={row} target={backing} onClose={() => setBacking(null)} /> : <BuyTicket ticket={ticket} />}
+        {backing !== null ? <OutcomeTicket row={row} target={backing} onClose={() => setBacking(null)} /> : <BuyTicket ticket={ticket} onBackOutcome={showOutcomes} />}
       </div>
       {backing === null ? <MobileBuyBar ticket={ticket} /> : null}
     </>
