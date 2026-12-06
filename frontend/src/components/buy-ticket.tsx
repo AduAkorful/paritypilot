@@ -21,6 +21,7 @@ import { shares, signedUsdMicro, usdMicro } from "@/lib/money";
 import { daysLabel, perDayLabel, yearLabel } from "@/lib/profit-rate";
 import { useClockMs, useQuoteClock } from "@/lib/quote-clock";
 import { budgetInputText, budgetMessage, quoteReasonLabel, readBudget, reasonLine } from "@/lib/rows";
+import { guestBatchTesting } from "@/wallet/basket-batch";
 import { mandateStore } from "@/wallet/basket-mandate";
 import { readBasketSizingView, readScannerMarket, type ScannerSizeView } from "@/scanner/client";
 import { trackManualBasket } from "@/wallet/basket-client";
@@ -198,7 +199,8 @@ export function useBuyTicket({ group, budget, strategy, initialMarket, initialSi
       sessionStorage.removeItem(requestKey(publicKey, row.groupAddress, memo));
       setRunComplete(false);
       // A wallet that signs inside the page turns this click into the one approval for every buy.
-      if (kind === "guest") mandateStore.grant(created.id, publicKey, budget.toString());
+      // Under the batch test switch the guest wallet reviews and approves a batch, as a browser wallet would.
+      if (kind === "guest" && !guestBatchTesting()) mandateStore.grant(created.id, publicKey, budget.toString());
       setRecorded({ id: created.id, wallet: publicKey, budget, strategy });
       setBusy(false);
     } catch (cause) {

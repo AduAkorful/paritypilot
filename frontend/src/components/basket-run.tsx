@@ -18,8 +18,9 @@ import { walletActionMessage } from "@/lib/wallet-errors";
 import { readScannerMarket } from "@/scanner/client";
 import { WalletRequestError } from "@/wallet/basket-auth";
 import { inspectTrackedBasket, reconcileTrackedBasket } from "@/wallet/basket-client";
+import { batchStopMessage, batchStore, guestBatchTesting, nextBatchStep } from "@/wallet/basket-batch";
 import { mandateStopMessage, mandateStore, nextMandateStep } from "@/wallet/basket-mandate";
-import { authorizeAtomicBasket, authorizeDevnetLeg, prepareAtomicBasket, prepareDevnetLeg } from "@/wallet/manual-trade";
+import { authorizeAtomicBasket, authorizeDevnetBatch, authorizeDevnetLeg, BATCH_MAX_BUYS, prepareAtomicBasket, prepareDevnetBatch, prepareDevnetLeg, submitSignedBuy, type PreparedBatch, type SignedBuy } from "@/wallet/manual-trade";
 import { atomicWalletKey, readMarketAvailability } from "@/wallet/market-availability";
 import { marketHasSettled } from "@/wallet/progress-presentation";
 
@@ -117,6 +118,9 @@ export function useBasketRun({ inspection, market, onChange }: {
   const [lossOffer, setLossOffer] = useState<{ leg: Leg; lockedLossMicro: string; worstIfStoppedMicro: string } | null>(null);
   const [lossAccepted, setLossAccepted] = useState(false);
   const quoteExpired = useQuoteClock(prepared ? prepared.preview.expiresAtMs / 1000 : null);
+  // Several buys prepared for one wallet approval. Once signed they wait in `batchStore`, which outlives this engine.
+  const [preparedBatch, setPreparedBatch] = useState<PreparedBatch | null>(null);
+  const batchExpired = useQuoteClock(preparedBatch ? preparedBatch.legs[0]!.preview.expiresAtMs / 1000 : null);
   // After a buy is sent this view is out of date until the basket reloads; the reload remounts the engine.
   const [sentAt, setSentAt] = useState<number | null>(null);
   const positionExpired = useQuoteClock(inspection.position.observedAtUnix + SETTLEMENT_MAX_AGE_SECONDS);
@@ -180,10 +184,9 @@ export function useBasketRun({ inspection, market, onChange }: {
       refusedRef.current = 0;
     } catch (cause) {
       const detail = cause instanceof WalletRequestError && cause.status === 409 ? cause.detail : undefined;
-      if (detail?.code === "completion_at_loss" && detail.lockedLossMicro && detail.worstIfStoppedMicro) {
-        // The server refuses a losing completion until the holder sees both outcomes and opts in.
-        setLossOffer({ leg, lockedLossMicro: detail.lockedLossMicro, worstIfStoppedMicro: detail.worstIfStoppedMicro });
-        setLossAccepted(false);
+      // The server refuses a losing completion until the holder sees both outcomes and opts in.
+      if (offerLoss(cause, leg)) {
+        // Shown below with its own acknowledgement.
       } else if (cause instanceof WalletRequestError && cause.status === 409 && !detail?.code && !signal.aborted &&
           mandateStore.snapshot().mandate?.basketId === inspection.id && refusedRef.current < PREPARE_RETRIES) {
         // During a run the server can refuse a buy only because the one before it is still being recorded, or
@@ -197,6 +200,92 @@ export function useBasketRun({ inspection, market, onChange }: {
         setLossOffer(null);
         setError(walletActionMessage(cause, "The buy was not prepared."));
       }
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const offerLoss = (cause: unknown, leg: Leg) => {
+    const detail = cause instanceof WalletRequestError && cause.status === 409 ? cause.detail : undefined;
+    if (detail?.code !== "completion_at_loss" || !detail.lockedLossMicro || !detail.worstIfStoppedMicro) return false;
+    setLossOffer({ leg, lockedLossMicro: detail.lockedLossMicro, worstIfStoppedMicro: detail.worstIfStoppedMicro });
+    setLossAccepted(false);
+    return true;
+  };
+
+  const prepareBatch = async (count: number) => {
+    if (!canPrepare || !configured.ok || !wallet.session || busy || busyRef.current || count < 2) return;
+    busyRef.current = true;
+    setAtomic(null);
+    setPrepared(null);
+    setBusy(true);
+    setError(null);
+    batchStore.clearStopped();
+    const signal = beginAction();
+    try {
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      const next = await prepareDevnetBatch(authorization.basket, inspection.id, inspection.version, active, count, inspection.strategy);
+      if (!market || market.groupAddress !== inspection.groupAddress || next.legs.some(({ preview }) => preview.groupAddress !== market.groupAddress ||
+          preview.marketAddress !== inspection.basket.legs[preview.legIndex]?.address || preview.creatorAuthority !== market.review.authority ||
+          inspection.basket.legs[preview.legIndex]?.status !== "ready")) {
+        throw new Error("Prepared buys do not match the reviewed market.");
+      }
+      setPreparedBatch(next);
+      setLossOffer(null);
+      setLossAccepted(false);
+    } catch (cause) {
+      // A losing completion is decided one buy at a time, with its own acknowledgement.
+      if (!offerLoss(cause, active)) {
+        setLossOffer(null);
+        setError(walletActionMessage(cause, "The buys were not prepared."));
+      }
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const signBatch = async () => {
+    const first = preparedBatch?.legs[0]?.preview;
+    if (!preparedBatch || !first?.batch || batchExpired || Date.now() >= first.expiresAtMs || !canPrepare || !configured.ok || !wallet.session || busy || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    const signal = beginAction();
+    try {
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      if (!authorization.canSignBatch()) throw new Error("This wallet cannot sign several buys in one approval. Approve each buy separately.");
+      const buys = await authorizeDevnetBatch(authorization.basket, preparedBatch, authorization.isCurrent, authorization.signTransactions);
+      // Nothing is sent here. The run below sends the first buy now and each later one after the buy before it confirms.
+      batchStore.hold({ basketId: inspection.id, wallet: inspection.wallet, size: buys.length, sendByMs: first.batch.sendByMs, buys });
+      setPreparedBatch(null);
+    } catch (cause) {
+      setPreparedBatch(null);
+      setError(walletActionMessage(cause, "Nothing was sent. Approve each buy separately if this wallet cannot sign several at once."));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const sendSigned = async (buy: SignedBuy) => {
+    if (!canPrepare || !configured.ok || !wallet.session || busy || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    const signal = beginAction();
+    try {
+      const authorization = await wallet.executionAuthorization(wallet.session, configured.origin, signal);
+      // Taken off the list before it goes out, so a signed buy is never offered to the server twice from here.
+      batchStore.sent(buy.attemptId);
+      await submitSignedBuy(authorization.basket, inspection.id, buy, authorization.isCurrent);
+      setSentAt(Date.now());
+      onChange();
+    } catch (cause) {
+      batchStore.stop("error");
+      onChange();
+      setError(walletActionMessage(cause, "Check the transaction status before trying again."));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -279,6 +368,45 @@ export function useBasketRun({ inspection, market, onChange }: {
     // The step is recomputed every render; it only needs to act when the step, the basket or the busy state changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stepKey, busy, inspection.version, prepared?.attemptId]);
+  // One wallet prompt for several buys: a browser wallet that can sign a batch, or the guest wallet under its test switch.
+  useEffect(() => { batchStore.restore(); }, []);
+  const batches = useSyncExternalStore(batchStore.subscribe, batchStore.snapshot, batchStore.serverSnapshot);
+  const signedBatch = batches.batch?.basketId === inspection.id && batches.batch.wallet === publicKey && publicKey === inspection.wallet ? batches.batch : null;
+  const legsLeft = legs.filter((leg, index) => index >= active && leg.status !== "skipped" && leg.status !== "reconciled");
+  const batchCount = finished || legsLeft.some(leg => leg.status !== "ready") ? 0 : Math.min(BATCH_MAX_BUYS, legsLeft.length);
+  const batchOffered = batchCount >= 2 && publicKey === inspection.wallet && mandate === null && signedBatch === null &&
+    (wallet.session?.kind === "guest" ? guestBatchTesting() : wallet.signsBatches());
+  const batchStep = signedBatch && !mandate ? nextBatchStep(signedBatch, {
+    nowMs: clockMs, finished, busy: busy || (sentAt !== null && clockMs - sentAt < SENT_REFRESH_MS), error: error !== null,
+    activeLeg: active, activeReady: legs[active]?.status === "ready",
+    legNeedsDecision: !finished && (legs[active]?.status === "failed" || legs[active]?.status === "unknown"),
+    needsStatusCheck, canPrepare, availabilityLoading: capability.phase === "loading" || capability.phase === "idle",
+  }) : null;
+  const batchKey = batchStep ? batchStep.do === "stop" ? `stop:${batchStep.reason}` : batchStep.do === "send" ? `send:${batchStep.buy.attemptId}` : batchStep.do : null;
+  useEffect(() => {
+    if (!batchStep) return;
+    if (batchStep.do === "done") { batchStore.finish(); return; }
+    if (batchStep.do === "stop") { batchStore.stop(batchStep.reason); return; }
+    if (batchStep.do === "wait") return;
+    // A sent buy needs a moment to confirm before its status is worth reading.
+    const timer = setTimeout(() => {
+      if (batchStep.do === "check_status") { batchStore.countStatusCheck(); void reconcile(); }
+      else if (batchStep.do === "send") void sendSigned(batchStep.buy);
+    }, batchStep.do === "check_status" ? 1_500 : 0);
+    return () => clearTimeout(timer);
+    // As with the one-approval run above, the step only needs to act when it, the basket or the busy state changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batchKey, busy, inspection.version]);
+  const batch = {
+    offered: batchOffered, count: batchCount, left: legsLeft.length,
+    prepared: preparedBatch, expired: batchExpired,
+    running: signedBatch !== null, size: signedBatch?.size ?? 0, waiting: signedBatch?.buys.length ?? 0,
+    confirming: sentAt !== null || needsStatusCheck,
+    stopped: batches.stopped?.basketId === inspection.id ? batchStopMessage[batches.stopped.reason] : null,
+    prepare: () => prepareBatch(batchCount), sign: signBatch,
+    discard: () => setPreparedBatch(null),
+    stop: () => batchStore.stop("cancelled"),
+  };
   const oneApproval = {
     available: oneApprovalAvailable, running: mandate !== null,
     confirming: sentAt !== null || needsStatusCheck,
@@ -288,7 +416,7 @@ export function useBasketRun({ inspection, market, onChange }: {
   };
 
   return {
-    oneApproval,
+    oneApproval, batch,
     capability, settled, lifecycle, verifiedYesCancellation, canPrepare, canPrepareAtomic, canPrepareExit, tradingUnavailableReason,
     needsRecovery, needsStatusCheck, legs, active, finished, busy, error, prepared, quoteExpired, positionExpired,
     atomic, atomicExpired, lossOffer, lossAccepted, setLossAccepted,
@@ -366,6 +494,10 @@ export function BasketRunPanel({ run, inspection, labels, variant, showLegs = va
   const offering = !!lossOffer && !prepared && run.canPrepare && lossOffer.leg === active;
   const canStart = run.canPrepare && !finished && !prepared && !offering && (legs[active]?.status === "ready" || legs[active]?.status === "awaiting_signature");
   const atomicReady = run.atomic && !run.atomic.selling && !run.atomicExpired ? run.atomic : null;
+  const batch = run.batch;
+  const batchTerms = batch.prepared && !prepared ? batch.prepared.legs.map(item => item.preview) : null;
+  const sumOf = (pick: (preview: NonNullable<typeof batchTerms>[number]) => string) => (batchTerms ?? []).reduce((sum, preview) => sum + BigInt(pick(preview)), 0n).toString();
+  const batchWord = (n: number) => `${countWord(n)} buys`;
   const yesWarning = inspection.strategy === "yes" ? <p className="bx-warn">If this market is cancelled, {backing === null ? "a YES basket" : "this position"} pays $0.00.</p> : null;
 
   return (
@@ -433,6 +565,21 @@ export function BasketRunPanel({ run, inspection, labels, variant, showLegs = va
           </>
         ) : null}
 
+        {batchTerms ? (
+          <>
+            <p className="bx-note">{batch.expired ? "These terms expired before they were approved. Nothing was sent."
+              : `One approval signs these ${batchWord(batchTerms.length)}. Each is sent in turn; if one does not go through, the rest are not sent.${batch.left > batchTerms.length ? ` The other ${countWord(batch.left - batchTerms.length)} need another approval afterwards.` : ""}`}</p>
+            <Terms rows={[
+              ...batchTerms.map((preview): [string, string | null] => [`${side} ${labels[preview.legIndex]}`, `${usdMicro(preview.inputMicro) ?? "—"} for at least ${shares(preview.minimumOutputMicro) ?? "—"} shares`]),
+              ["You pay in total", usdMicro(sumOf(preview => preview.inputMicro))],
+              ["Network fees", `${sol(sumOf(preview => preview.networkFeeLamports)) ?? "—"} SOL`],
+              ["Account rent", `${sol(sumOf(preview => preview.accountRentLamports)) ?? "—"} SOL`],
+              ["Trading closes", formatUtcDateTime(batchTerms[0]!.cutoffUnix)],
+            ]} />
+            {yesWarning}
+          </>
+        ) : null}
+
         {offering && lossOffer ? (
           <div className="bx-loss">
             <b>Finishing this basket now costs money</b>
@@ -457,20 +604,30 @@ export function BasketRunPanel({ run, inspection, labels, variant, showLegs = va
           <p className="bx-note" role="status">{run.oneApproval.confirming ? "Confirming" : prepared ? "Sending" : "Preparing"} buy {step}. {total === 1 ? "You approved it; it is sent with a fresh price." : `You approved ${allOf(total)}; each is sent on its own with a fresh price.`}</p>
           <button type="button" className="btn btn-ghost btn-sm bx-wide" onClick={run.oneApproval.stop}>Stop after this step</button>
         </> : run.oneApproval.stopped && !finished ? <p className="bx-note" role="status">{run.oneApproval.stopped}</p> : null}
-        {run.oneApproval.available && !run.oneApproval.running && canStart ? <>
+        {batch.running ? <>
+          <p className="bx-note" role="status">{batch.confirming ? "Confirming" : "Sending"} buy {step}. One approval signed {batchWord(batch.size)}; each is sent in turn, after the one before it confirms.</p>
+          {batch.waiting > 0 ? <button type="button" className="btn btn-ghost btn-sm bx-wide" onClick={batch.stop}>Do not send the rest</button> : null}
+        </> : batch.stopped && !finished ? <p className="bx-note" role="status">{batch.stopped}</p> : null}
+        {run.oneApproval.available && !run.oneApproval.running && !batch.running && !batchTerms && canStart ? <>
           <button type="button" className="btn btn-buy" disabled={busy} onClick={run.oneApproval.start}>{total === 1 ? "Buy with one approval" : bought === 0 ? `Buy ${allOf(total)} with one approval` : total - bought === 1 ? "Buy the last one" : `Buy the remaining ${countWord(total - bought)} with one approval`}</button>
           <p className="bx-note">{total - bought <= 1 ? "One approval, one transaction." : `One approval, ${countWord(total - bought)} transactions. If a buy does not go through, the run stops and you choose what happens next.`}</p>
         </> : null}
 
-        {run.oneApproval.running ? null : run.needsStatusCheck ? (
+        {run.oneApproval.running || batch.running ? null : run.needsStatusCheck ? (
           <button type="button" className="btn btn-buy" disabled={busy} onClick={() => void run.reconcile()}>{busy ? "Checking…" : "Check transaction status"}</button>
         ) : prepared && !run.quoteExpired && run.canPrepare ? (
           <button type="button" className="btn btn-buy" disabled={busy} onClick={() => void run.sign()}>{busy ? "Waiting for wallet…" : `Approve buy ${step} · ${usdMicro(prepared.preview.inputMicro) ?? ""}`}</button>
         ) : prepared && run.quoteExpired && run.canPrepare ? (
           <button type="button" className="btn btn-buy" disabled={busy} onClick={() => { run.discardPrepared(); void run.prepare(active); }}>{busy ? "Preparing…" : `Get fresh terms for buy ${step}`}</button>
-        ) : canStart ? (
-          <button type="button" className={run.oneApproval.available ? "btn btn-ghost btn-sm bx-wide" : "btn btn-buy"} disabled={busy} onClick={() => void run.prepare(active)}>{busy ? "Preparing…" : run.oneApproval.available ? `Approve each buy separately · ${step}` : `Review buy ${step} · ${side} ${labels[active]}`}</button>
-        ) : null}
+        ) : batchTerms && !batch.expired && run.canPrepare ? (
+          <button type="button" className="btn btn-buy" disabled={busy} onClick={() => void batch.sign()}>{busy ? "Waiting for wallet…" : `Approve ${batchWord(batchTerms.length)} · ${usdMicro(sumOf(preview => preview.inputMicro)) ?? ""}`}</button>
+        ) : batchTerms && run.canPrepare ? (
+          <button type="button" className="btn btn-buy" disabled={busy} onClick={() => { batch.discard(); void batch.prepare(); }}>{busy ? "Preparing…" : `Get fresh terms for these ${batchWord(batchTerms.length)}`}</button>
+        ) : canStart ? <>
+          {batch.offered ? <button type="button" className={run.oneApproval.available ? "btn btn-ghost btn-sm bx-wide" : "btn btn-buy"} disabled={busy} onClick={() => void batch.prepare()}>{busy ? "Preparing…" : batch.count === total ? `Review ${allOf(total)} buys · one approval` : batch.count === batch.left ? `Review the remaining ${batchWord(batch.count)} · one approval` : `Review the next ${batchWord(batch.count)} · one approval`}</button> : null}
+          <button type="button" className={run.oneApproval.available || batch.offered ? "btn btn-ghost btn-sm bx-wide" : "btn btn-buy"} disabled={busy} onClick={() => void run.prepare(active)}>{busy ? "Preparing…" : run.oneApproval.available || batch.offered ? `Approve each buy separately · ${step}` : `Review buy ${step} · ${side} ${labels[active]}`}</button>
+        </> : null}
+        {batchTerms ? <button type="button" className="bx-quiet" disabled={busy} onClick={batch.discard}>{batch.expired ? "Discard expired terms" : "Discard these terms"}</button> : null}
         {!run.needsStatusCheck && !finished && !run.settled && legs[active]?.status === "failed" ? <>
           <p className="bx-note">The last attempt for {side} {labels[active]} did not go through. Checking it again confirms nothing was bought before another try.</p>
           <button type="button" className="btn btn-ghost btn-sm bx-wide" disabled={busy} onClick={() => void run.reconcile()}>{busy ? "Checking…" : "Check the failed transaction"}</button>
@@ -486,6 +643,7 @@ export function BasketRunPanel({ run, inspection, labels, variant, showLegs = va
           {run.needsRecovery ? <>You hold part of this {backing === null ? "basket" : "position"}. <Link className="bx-link" href={`/basket/${inspection.id}`}>See your options</Link>, including selling back.</>
             : total === 1 ? "One buy, with a price limit. If the price moves past it, nothing is bought."
             : run.oneApproval.running ? `The ${count} buys are separate transactions, so the ${backing === null ? "basket" : "position"} can end up part bought. If one stops, you choose what happens next.`
+            : batch.running || batch.offered || batchTerms ? `One approval can sign up to four buys. They are still separate transactions, so the ${backing === null ? "basket" : "position"} can end up part bought. If one stops, you choose what happens next.`
             : "Each buy needs its own approval. If one stops, you choose what happens next."}
         </p>
       ) : null}
