@@ -4,6 +4,7 @@ import type { ClaimAttemptState, GroupResolution, SettlementSnapshot } from "@pa
 import { AccountLayout, MintLayout, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import { assertDevnetSendAllowed, type NetworkConfig } from "./network.js";
+import { assertClusterForMonitoring } from "./cluster-check.js";
 
 /**
  * Read one group leg and both full wallet mint balances without signing.
@@ -25,21 +26,13 @@ export async function readSettlementMonitoringSnapshot(args: Omit<SettlementRead
   return readSettlement({ ...args, claim: { kind: "none" } }, true);
 }
 
-const GENESIS_RECHECK_MS = 5 * 60_000;
-const genesisVerified = new Map<string, number>();
-
 async function readSettlement(args: SettlementReadArgs, monitoring: boolean) {
   const { client, group, market, wallet, legIndex } = args;
   if (!validLegIndex(legIndex, MAX_OUTCOMES)) throw new Error("Invalid leg index");
   const observedAtUnix = Math.floor(Date.now() / 1000);
-  // A claim checks the cluster every time. A Portfolio read repeats this for every market it lists, and a
-  // cluster's genesis hash never changes, so one successful check covers the endpoint for a few minutes.
-  const endpoint = client.connection.rpcEndpoint;
-  if (!monitoring || (genesisVerified.get(endpoint) ?? 0) < Date.now() - GENESIS_RECHECK_MS) {
-    const genesisHash = await client.connection.getGenesisHash();
-    assertDevnetSendAllowed({ ...args.network, genesisHash });
-    genesisVerified.set(endpoint, Date.now());
-  }
+  // A claim checks the cluster every time. A Portfolio read repeats this for every market it lists.
+  if (monitoring) await assertClusterForMonitoring(client.connection, args.network);
+  else assertDevnetSendAllowed({ ...args.network, genesisHash: await client.connection.getGenesisHash() });
   if (!client.programId.equals(new PublicKey(args.network.programId)) || !client.collateralMint.equals(new PublicKey(args.network.collateralMint))) throw new Error("SDK network identity mismatch");
   const yesMint = client.yesMint(market);
   const noMint = client.noMint(market);

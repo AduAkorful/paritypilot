@@ -1,10 +1,11 @@
 import type { PmAmmClient } from "@pm-amm/sdk";
 import { PublicKey } from "@solana/web3.js";
 import { AccountLayout, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { assertDevnetSendAllowed, type NetworkConfig } from "./network.js";
+import type { NetworkConfig } from "./network.js";
+import { assertClusterForMonitoring } from "./cluster-check.js";
 /** Current owned SPL token mints only; closed accounts and past holdings are not discovered. */
 export async function readWalletTokenInventory(client: PmAmmClient, network: NetworkConfig, wallet: PublicKey) {
-  assertDevnetSendAllowed({ ...network, genesisHash: await client.connection.getGenesisHash() });
+  await assertClusterForMonitoring(client.connection, network);
   if (client.programId.toBase58() !== network.programId || client.collateralMint.toBase58() !== network.collateralMint) throw new Error("SDK identity mismatch");
   const result = await client.connection.getTokenAccountsByOwner(wallet, { programId: TOKEN_PROGRAM_ID }, { commitment: "finalized" });
   if (!Number.isSafeInteger(result.context.slot) || result.context.slot < 0) throw new Error("Invalid inventory context");
