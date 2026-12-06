@@ -42,7 +42,7 @@ services:
         value: 20
       # Recorded prices older than this are removed, so the database stays inside its size cap.
       - key: OBSERVATION_RETENTION_DAYS
-        value: 14
+        value: 8
       - key: HOSTED_DEVNET_EXECUTION
         value: 1
       # The exact HTTPS origin of the Vercel app, with no trailing slash.
