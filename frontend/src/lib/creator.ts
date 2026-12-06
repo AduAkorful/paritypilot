@@ -30,3 +30,11 @@ export function creatorSummary(record: CreatorRecord): string {
 
 /** Whether this creator has ever named a winner; the Markets filter uses it. */
 export const creatorHasSettled = (record: CreatorRecord | undefined) => (record?.settled ?? 0) > 0;
+
+/** The creator's record in a few words, for a list row. Null when no record was read. */
+export function creatorLine(record: CreatorRecord | undefined): string | null {
+  if (!record) return null;
+  if (record.settled > 0) return `Creator named ${plural(record.settled, "result")}${record.awaiting > 0 ? `, ${record.awaiting} waiting` : ""}`;
+  if (record.awaiting > 0) return `Creator has ${plural(record.awaiting, "result")} waiting`;
+  return "Creator has named no result yet";
+}
