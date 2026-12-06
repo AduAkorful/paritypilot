@@ -6,6 +6,7 @@
 .profit { color: var(--surplus); }
 .loss { color: var(--short); }
 .o1 { --oc: var(--o1); } .o2 { --oc: var(--o2); } .o3 { --oc: var(--o3); }
+.o4 { --oc: var(--o4); } .o5 { --oc: var(--o5); } .o6 { --oc: var(--o6); } .o7 { --oc: var(--o7); } .o8 { --oc: var(--o8); }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; background: var(--oc); flex: none; }
 
 /* ---------- App frame ---------- */
@@ -193,7 +194,8 @@ h2.sec .count { padding: 3px 8px; border-radius: 999px; background: var(--soft);
 .gapcard-top .lab { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
 .gapcard-top .say { max-width: 25em; font-size: 14.5px; color: var(--muted); }
 .gapcard-top .say strong { color: var(--ink); font-weight: 600; }
-.outs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+/* Two to eight outcomes: as many tiles to a row as fit, never narrower than a price can be read. */
+.outs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 12px; }
 .out { padding: 18px 20px; }
 .out-name { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .out-price { display: flex; align-items: baseline; gap: 8px; margin-top: 12px; }
@@ -431,7 +433,8 @@ h2.sec .count { padding: 3px 8px; border-radius: 999px; background: var(--soft);
   .top .theme-toggle { display: none; }
   .theme-toggle-text { display: inline-flex; }
   .net-warning { padding: 10px 16px; justify-content: flex-start; }
-  .steps, .outs, .facts { grid-template-columns: 1fr; }
+  .steps, .facts { grid-template-columns: 1fr; }
+  .outs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .proof { grid-template-columns: 1fr 1fr; }
   .proof div + div { border-left: 0; }
   .mhead { display: none; }

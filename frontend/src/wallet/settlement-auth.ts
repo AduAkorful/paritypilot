@@ -1,3 +1,4 @@
+import { MAX_OUTCOMES, validLegIndex } from "@paritypilot/domain";
 import { PublicKey } from "@solana/web3.js";
 import type { WalletMarketSelection, WalletSettlement } from "@paritypilot/domain";
 import { walletSettlementMessage, type WalletSettlementChallenge } from "@paritypilot/domain/wallet-settlement";
@@ -21,7 +22,7 @@ type SettlementSession = Omit<Parameters<typeof requestWalletPurpose>[0], "body"
 
 export async function readWalletSettlement(session: SettlementSession, selection: WalletMarketSelection): Promise<WalletSettlement> {
   const { group, market, legIndex } = selection;
-  if (![0, 1, 2].includes(legIndex) || new PublicKey(group).toBase58() !== group || new PublicKey(market).toBase58() !== market) {
+  if (!validLegIndex(legIndex, MAX_OUTCOMES) || new PublicKey(group).toBase58() !== group || new PublicKey(market).toBase58() !== market) {
     throw new Error("A canonical group, market and leg index are required.");
   }
   const result = await requestWalletSettlement({ ...session, ...selection }) as WalletSettlement;

@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import { manualBasketStatus, validTrackingBudget, type TrackedBasket, type TrackedBasketInspection, type TrackedBasketList } from "@paritypilot/domain";
 import type { ManualLegPreview } from "@paritypilot/protocol";
 import { requestBasketTracking } from "./basket-auth";
@@ -9,7 +10,7 @@ type FirstLegPreview = ManualLegPreview & { id: string; version: number; executi
 function matchesBasket(result: TrackedBasket | null, wallet: string) {
   return result?.wallet === wallet && result.executionEnabled === false &&
     result.basket?.wallet === wallet && result.basket.id === result.id &&
-    result.basket.legs?.length === 3 && Array.isArray(result.attempts) &&
+    supportedOutcomeCount(result.basket.legs?.length ?? 0) && Array.isArray(result.attempts) &&
     Number.isSafeInteger(result.version) && result.version >= 0 &&
     (manualBasketStatus(result.basket) === result.status || (result.status === "pending" &&
       new Set(result.attempts.filter(attempt => ["broadcasting", "submitted", "unknown"].includes(attempt.state))
@@ -36,7 +37,7 @@ export async function listTrackedBaskets(session: Session): Promise<TrackedBaske
 export async function trackManualBasket(session: Session, input: {
   requestId: string; groupAddress: string; budgetMicro: bigint; acknowledgeManualRisk: true; strategy?: "yes" | "no"; yesRiskReviewVersion?: number;
   /** Set together to record a position that backs one outcome instead of a basket. */
-  targetLeg?: 0 | 1 | 2; minWinPayoutMicro?: bigint;
+  targetLeg?: number; minWinPayoutMicro?: bigint;
 }): Promise<TrackedBasket> {
   const { requestId, groupAddress, budgetMicro, acknowledgeManualRisk } = input;
   if (!isSolanaAddress(groupAddress) || !validTrackingBudget(budgetMicro.toString()) || acknowledgeManualRisk !== true) {
@@ -57,7 +58,7 @@ async function inspect(session: Session, id: string, action: "inspect" | "reconc
   const result = await readBasket<TrackedBasketInspection>(session, { action, id });
   const { position } = result;
   if (position?.coverage !== "provided_receipts_only" || position.liquidationValue !== null ||
-      !Number.isSafeInteger(position.observedAtUnix) || position.holdings?.length !== 3 ||
+      !Number.isSafeInteger(position.observedAtUnix) || position.holdings?.length !== result.basket.legs.length ||
       position.holdings.some((leg, index) => leg.market !== result.basket.legs[index]?.address)) {
     throw new Error("Basket balances did not match the selected legs.");
   }

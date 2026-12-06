@@ -1,5 +1,7 @@
 "use client";
 
+import { supportedOutcomeCount } from "@paritypilot/domain";
+import { allBuysAre, allOf, countWord } from "@/lib/outcomes";
 import { AlertMeButton } from "@/components/panel-dialog";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -159,7 +161,7 @@ export function useBuyTicket({ group, budget, strategy, initialMarket, initialSi
     if ((wallet.balances.musdcMicro ?? 0n) < spendNeeded) unmet.push(`Add test USDC: this basket needs ${usdMicro(spendNeeded)} and the wallet holds ${usdMicro(wallet.balances.musdcMicro ?? 0n)}.`);
   }
   if (strategy === "yes" && !acceptsCancellation) unmet.push(yesTerms === null ? "YES baskets need a current market review that confirms the cancellation rules." : "Confirm that a cancelled market pays this YES basket nothing.");
-  if (!accepted) unmet.push("Confirm that the three buys run as separate trades.");
+  if (!accepted) unmet.push("Confirm that the buys run as separate trades.");
 
   const acceptSeparateTrades = (checked: boolean) => {
     setAcceptedTerms(checked ? terms : null);
@@ -195,7 +197,7 @@ export function useBuyTicket({ group, budget, strategy, initialMarket, initialSi
       });
       sessionStorage.removeItem(requestKey(publicKey, row.groupAddress, memo));
       setRunComplete(false);
-      // A wallet that signs inside the page turns this click into the one approval for all three buys.
+      // A wallet that signs inside the page turns this click into the one approval for every buy.
       if (kind === "guest") mandateStore.grant(created.id, publicKey, budget.toString());
       setRecorded({ id: created.id, wallet: publicKey, budget, strategy });
       setBusy(false);
@@ -241,7 +243,7 @@ function leadingSide(current: Scenario | null, other: Scenario | null): Side | n
   return candidates.reduce((best, item) => BigInt(item.protectedSurplusMicro!) > BigInt(best.protectedSurplusMicro!) ? item : best).strategy;
 }
 
-/** The buy ticket beside the market: side, amount, live figures, the checks, then the three buys in place. */
+/** The buy ticket beside the market: side, amount, live figures, the checks, then the buys in place. */
 export function BuyTicket({ ticket }: { ticket: BuyTicketState }) {
   const t = ticket;
   return (
@@ -253,9 +255,10 @@ export function BuyTicket({ ticket }: { ticket: BuyTicketState }) {
 
 function Running({ ticket: t, run }: { ticket: BuyTicketState; run: Recorded }) {
   const word = run.strategy.toUpperCase();
+  const count = t.row?.outcomeLabels.length ?? 0;
   return <>
-    <h3>{t.runComplete ? "Basket bought" : `Buying ${word} basket`} <span className={`chip${t.runComplete ? " good" : ""}`}>{t.runComplete ? "3 of 3" : shortUsd(run.budget)}</span></h3>
-    {t.runComplete ? <div className="done-box" role="status"><span className="muted">{word} basket · up to {usdMicro(run.budget)} spent</span><b className="fig mt-done">All three buys confirmed</b><p>The basket page shows what it pays in each result and when it settles.</p></div> : null}
+    <h3>{t.runComplete ? "Basket bought" : `Buying ${word} basket`} <span className={`chip${t.runComplete ? " good" : ""}`}>{t.runComplete ? `${count} of ${count}` : shortUsd(run.budget)}</span></h3>
+    {t.runComplete ? <div className="done-box" role="status"><span className="muted">{word} basket · up to {usdMicro(run.budget)} spent</span><b className="fig mt-done">{allBuysAre(count).replace(/ (is|are)$/, "")} confirmed</b><p>The basket page shows what it pays in each result and when it settles.</p></div> : null}
     <div className="mt-run">
       <BasketRun id={run.id} variant="ticket" market={t.row} onComplete={t.completeRun} />
     </div>
@@ -367,9 +370,9 @@ function Composer({ ticket: t }: { ticket: BuyTicketState }) {
       {reason ? <p className="mt-fine mt-help-warn" role="status">{reason}</p> : null}
     </div>
 
-    {/* The three rows stay while a quote is missing or refreshing; only their amounts wait. */}
-    <div className="legs" aria-label="The three buys">
-      {row.outcomeLabels.slice(0, 3).map((label, index) => {
+    {/* The rows stay while a quote is missing or refreshing; only their amounts wait. */}
+    <div className="legs" aria-label="The buys, one per outcome">
+      {row.outcomeLabels.map((label, index) => {
         const spend = figuresHidden ? null : usdMicro(estimate?.allocations?.[index]?.inputMicro);
         return <div key={index} className={outcomeClass(index)}>
           <i className="dot" />{word} {label ?? `Outcome ${index + 1}`}
@@ -409,7 +412,7 @@ function Composer({ ticket: t }: { ticket: BuyTicketState }) {
       </label> : null}
       <label className="mt-ack">
         <input type="checkbox" checked={t.accepted} disabled={t.busy} onChange={event => t.acceptSeparateTrades(event.target.checked)} />
-        <span>I understand the three buys run as separate trades. If one does not go through, the basket is incomplete and can lose money.</span>
+        <span>I understand the {countWord(row.outcomeLabels.length)} buys run as separate trades. If one does not go through, the basket is incomplete and can lose money.</span>
       </label>
       <button type="button" className="btn btn-buy mt-buy" disabled={!t.canRecord} aria-describedby={!t.canRecord && !t.busy && t.unmet.length ? "mt-unmet" : undefined} onClick={() => void t.record()}>
         {t.busy ? "Recording basket…" : `Buy ${word} basket · ${usdMicro(scenario?.inputMicro ?? budget)}`}
@@ -421,7 +424,7 @@ function Composer({ ticket: t }: { ticket: BuyTicketState }) {
       {t.canBuy && !t.fundsReady ? <WalletDialogButton className="pp-link mt-inline">Check SOL and test USDC balances</WalletDialogButton> : null}
       {t.error ? <p className="mt-msg" role="alert">{t.error}</p> : null}
       <p className="assure">{t.canBuy ? t.session?.kind === "guest"
-        ? "One approval buys all three. Each buy is its own transaction with a fresh price and its own minimum; if one does not go through, the run stops and you choose what happens next."
+        ? `One approval buys ${allOf(row.outcomeLabels.length)}. Each buy is its own transaction with a fresh price and its own minimum; if one does not go through, the run stops and you choose what happens next.`
         : "Buying records your basket first. Then your wallet asks you to approve each buy, with a fresh price shown before it moves funds." : t.permissionPhase === "ready" ? "You can read this quote. Buying is turned off for this market right now." : "Checking whether buying is available…"}</p>
       {t.session.kind !== "guest" ? <p className="mt-fine">Basket records for {t.session.walletName ?? "this wallet"} are kept for this browser.</p> : null}
     </>}
@@ -436,8 +439,8 @@ function Composer({ ticket: t }: { ticket: BuyTicketState }) {
     <details>
       <summary>How buying works</summary>
       <ul>
-        <li>The three buys are sent one after another. Each one is confirmed before the next is priced.</li>
-        <li>A Guest wallet buys all three with one approval. A connected wallet approves each buy in turn.</li>
+        <li>The buys are sent one after another. Each one is confirmed before the next is priced.</li>
+        <li>A Guest wallet makes every buy with one approval. A connected wallet approves each buy in turn.</li>
         <li>Each buy has a price limit. If the price moves past it, that buy does not go through and the basket is incomplete.</li>
         <li>An incomplete basket can lose money. You then choose to finish it or sell back what you hold, and see the result of each first.</li>
       </ul>
@@ -453,14 +456,16 @@ export function BasketDetails({ ticket: t }: { ticket: BuyTicketState }) {
   const word = strategy.toUpperCase();
   const estimate = scenario.status === "estimate" && scenario.allocations ? scenario : null;
   const allocations = estimate?.allocations ?? null;
-  const exact = allocations !== null && row.legAddresses.length === 3 && new Set(row.legAddresses).size === 3 && allocations.length === 3 &&
+  const exact = allocations !== null && supportedOutcomeCount(row.legAddresses.length) && new Set(row.legAddresses).size === row.legAddresses.length && allocations.length === row.legAddresses.length &&
     allocations.every(leg => /^\d+$/.test(leg.inputMicro) && /^\d+$/.test(leg.minimumOutputMicro));
   const normal = exact && allocations ? calculateStrategyPayouts(allocations.map((leg, index) => ({
     market: row.legAddresses[index]!,
     yesTokens: strategy === "yes" ? BigInt(leg.minimumOutputMicro) : null,
     noTokens: strategy === "no" ? BigInt(leg.minimumOutputMicro) : null,
   })), strategy) : null;
-  const partial = exact && allocations ? minimumFillExposure(allocations.map((leg, index) => ({ ...leg, market: row.legAddresses[index]! })), strategy) : [];
+  const everyPartial = exact && allocations ? minimumFillExposure(allocations.map((leg, index) => ({ ...leg, market: row.legAddresses[index]! })), strategy) : [];
+  // One example per buy would be seven tables on an eight-outcome market: show the first buy alone and all but the last.
+  const partial = everyPartial.flatMap((exposure, index) => index === 0 || index === everyPartial.length - 1 ? [{ exposure, bought: index + 1 }] : []);
   const best = quote.bestTestedBudgetMicro;
   const largest = quote.largestPositiveTestedBudgetMicro ?? null;
   const anyEstimate = t.benchmarks.some(item => item.status === "estimate");
@@ -474,11 +479,11 @@ export function BasketDetails({ ticket: t }: { ticket: BuyTicketState }) {
         <div role="listitem"><i /><span>If the market is <b>cancelled</b></span><b className="num">{scenario.cancellationPayoutMicro == null ? "Unavailable" : usdMicro(scenario.cancellationPayoutMicro, true)}</b></div>
       </div> : null}
       <p className="mt-fine">These use each buy&apos;s minimum fill and this market&apos;s resolution rules. Cancellation rules: {row.review.cancellationRules}</p>
-      {partial.length === 2 ? <div className="mt-partial">
-        <h4>If fewer than three buys go through</h4>
+      {partial.length > 0 ? <div className="mt-partial">
+        <h4>If fewer than {countWord(row.outcomeLabels.length)} buys go through</h4>
         <p className="mt-note">A part-bought basket is not protected: the result depends on which outcome wins. These examples use the minimum quoted fills and normal resolution.</p>
         <div className="mt-partial-grid">
-          {partial.map((exposure, index) => <ExposureTable key={index} title={index === 0 ? "After the first buy only" : "After two buys"} labels={row.outcomeLabels} exposure={exposure} />)}
+          {partial.map(({ exposure, bought }) => <ExposureTable key={bought} title={bought === 1 ? "After the first buy only" : `After ${countWord(bought)} buys`} labels={row.outcomeLabels} exposure={exposure} />)}
         </div>
       </div> : null}
       <details className="mt-more">
@@ -525,7 +530,7 @@ export function BasketDetails({ ticket: t }: { ticket: BuyTicketState }) {
           <b className="num">{side.status === "estimate" ? `Minimum profit ${signedUsdMicro(side.protectedSurplusMicro) ?? "—"}` : side.reason ?? "Estimate unavailable"}</b>
         </div>)}
       </div> : null}
-      <p className="mt-fine">Each row is its own quote from the same market snapshot. Minimum payout assumes all three buys meet their minimum fills and the market resolves normally. Minimum profit is minimum payout less exact spend. &ldquo;Up to&rdquo; is a more favourable estimate; it never ranks or qualifies a basket.</p>
+      <p className="mt-fine">Each row is its own quote from the same market snapshot. Minimum payout assumes every buy meets its minimum fill and the market resolves normally. Minimum profit is minimum payout less exact spend. &ldquo;Up to&rdquo; is a more favourable estimate; it never ranks or qualifies a basket.</p>
     </section>
   </>;
 }

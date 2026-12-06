@@ -15,7 +15,7 @@ export function driftOf(prices: readonly number[] | null | undefined): number | 
   return signedDriftPpm(prices);
 }
 
-/** "4.0 over", "1.2 under" or "at 100%": how far the three prices sit from 100%, in points. Display only. */
+/** "4.0 over", "1.2 under" or "at 100%": how far the prices sit from 100%, in points. Display only. */
 export function gapWords(driftPpm: number | null): string {
   const direction = gapDirection(driftPpm);
   if (direction === null || driftPpm === null) return "no live price";

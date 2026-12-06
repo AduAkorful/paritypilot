@@ -6,7 +6,7 @@ import { verifyPredictTransaction } from "./predict-transaction";
 import { authorizePreparedLegacy, authorizePreparedSubmission, type TransactionApprover } from "./transaction-signing";
 
 type Session = Omit<Parameters<typeof requestWalletPurpose>[0], "body">;
-type Target = { group: string; market: string; legIndex: 0 | 1 | 2 };
+type Target = { group: string; market: string; legIndex: number };
 type Prepared = { attemptId: string; preview: ClaimPreview; unsignedTransaction: string; transactionProof?: boolean };
 type ClaimedAttempt = {
   id: string; wallet: string; group: string; market: string; legIndex: number; signature: string;

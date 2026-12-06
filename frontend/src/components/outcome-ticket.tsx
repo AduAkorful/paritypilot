@@ -1,5 +1,6 @@
 "use client";
 
+import { allOf, countWord } from "@/lib/outcomes";
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { AUTOMATIC_BASKET_LIMIT_MICRO, MAX_BUDGET_MICRO, type OutcomeRoute, type OutcomeRouteView, type ScannerMarket } from "@paritypilot/domain";
@@ -45,7 +46,7 @@ function requestId(wallet: string, group: string, memo: string): { key: string; 
 }
 
 /**
- * Backing one outcome: buy YES on it, or buy NO on the other two so the payout is the same whichever of them
+ * Backing one outcome: buy YES on it, or buy NO on every other outcome so the payout is the same whichever of them
  * loses. Both are priced for the same amount at risk and the cheaper one is chosen unless the trader picks.
  */
 export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; target: number; onClose: () => void }) {
@@ -91,7 +92,7 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
   const expired = useQuoteClock(quotes.data?.validUntilUnix ?? null);
   const now = useClockMs();
 
-  const labels = row.outcomeLabels.slice(0, 3).map((label, index) => label ?? `Outcome ${index + 1}`);
+  const labels = row.outcomeLabels.map((label, index) => label ?? `Outcome ${index + 1}`);
   const label = labels[target]!;
   const others = labels.filter((_, index) => index !== target);
   const choice = quotes.data?.outcomes[target] ?? null;
@@ -126,7 +127,9 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
   const spend = route ? BigInt(route.spendMicro) : 0n;
   const fundsReady = (wallet.balances?.solLamports ?? 0n) > 0n && (wallet.balances?.musdcMicro ?? 0n) >= spend;
   const needsCancel = selected === "direct";
-  const needsSeparate = selected === "indirect";
+  // The indirect way is one buy per other outcome; with two outcomes that is a single buy.
+  const indirectBuys = labels.length - 1;
+  const needsSeparate = selected === "indirect" && indirectBuys > 1;
   const unmet: string[] = [];
   if (!canBuy) unmet.push(permission.phase === "ready" ? "Buying is turned off for this market right now." : permission.phase === "error" ? "Buying availability could not be checked. Refresh to try again." : "Checking whether buying is available…");
   if (!route) unmet.push(!quotes.data ? "Waiting for current prices." : "Neither way of backing this outcome can be priced at this amount.");
@@ -138,7 +141,7 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
   }
   if (needsCancel && riskVersion === undefined) unmet.push("Buying YES needs a current market review that confirms the cancellation rules.");
   else if (needsCancel && !cancelAccepted) unmet.push("Confirm that a cancelled market pays this YES holding nothing.");
-  if (needsSeparate && !separateAccepted) unmet.push("Confirm that the two buys run as separate trades.");
+  if (needsSeparate && !separateAccepted) unmet.push(`Confirm that the ${countWord(indirectBuys)} buys run as separate trades.`);
   const canRecord = session !== null && open && route !== null && unmet.length === 0 && fundsReady && !busy;
 
   const record = async () => {
@@ -157,7 +160,7 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
       }, {
         requestId: request.id, groupAddress: group, budgetMicro: BigInt(route.spendMicro), acknowledgeManualRisk: true,
         strategy, yesRiskReviewVersion: strategy === "yes" ? riskVersion : undefined,
-        targetLeg: target as 0 | 1 | 2, minWinPayoutMicro: BigInt(route.winPayoutMicro),
+        targetLeg: target, minWinPayoutMicro: BigInt(route.winPayoutMicro),
       });
       sessionStorage.removeItem(request.key);
       // A wallet that signs inside the page turns this click into the one approval for every buy in the position.
@@ -262,14 +265,14 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
         </label> : null}
         {needsSeparate ? <label className="mt-ack">
           <input type="checkbox" disabled={busy} checked={separateAccepted} onChange={event => setSeparateAccepted(event.target.checked)} />
-          <span>I understand the two buys run as separate trades. If the second does not go through, I hold only one of them and my payout depends on which other outcome wins.</span>
+          <span>I understand the {countWord(indirectBuys)} buys run as separate trades. If one does not go through, I hold only some of them and my payout depends on which other outcome wins.</span>
         </label> : null}
         <button type="button" className="btn btn-buy mt-buy" disabled={!canRecord} onClick={() => void record()}>
           {busy ? "Recording position…" : route ? `Back ${label} · ${usdMicro(route.spendMicro)}` : `Back ${label}`}
         </button>
         {!canRecord && !busy && unmet.length ? <div className="mt-checks" role="status"><p>Before you can buy:</p><ul>{unmet.map(item => <li key={item}>{item}</li>)}</ul></div> : null}
         {error ? <p className="mt-msg" role="alert">{error}</p> : null}
-        <p className="assure">{session.kind === "guest" ? (selected === "indirect" ? "One approval buys both. Each buy is its own transaction with a fresh price and its own minimum." : "One approval, one transaction, with a fresh price and a minimum before funds move.")
+        <p className="assure">{session.kind === "guest" ? (needsSeparate ? `One approval buys ${allOf(indirectBuys)}. Each buy is its own transaction with a fresh price and its own minimum.` : "One approval, one transaction, with a fresh price and a minimum before funds move.")
           : "Buying records your position first. Then your wallet asks you to approve each buy, with a fresh price shown before it moves funds."} Devnet test funds only.</p>
       </>}
     </aside>

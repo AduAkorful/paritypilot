@@ -132,7 +132,7 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
                 {PRESET_BUDGETS_MICRO.map(preset => <button key={preset} type="button" aria-pressed={preset === budget && draft === null} onClick={() => applyBudget(preset)}>${budgetInputText(preset)}</button>)}
               </span>
               <form className="ha-amount" onSubmit={event => { event.preventDefault(); commitBudget(); }}>
-                <label htmlFor="scanner-budget" className="sr-only">Custom amount in dollars, spent across all three buys in Devnet test USDC</label>
+                <label htmlFor="scanner-budget" className="sr-only">Custom amount in dollars, spent across every buy of a basket in Devnet test USDC</label>
                 <span aria-hidden="true">$</span>
                 <input id="scanner-budget" inputMode="decimal" autoComplete="off" value={draft ?? budgetInputText(budget)}
                   onChange={event => editBudget(event.target.value)} onBlur={commitBudget}
@@ -194,7 +194,7 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
       ) : (
         <section className="mcols" aria-label="Markets">
           {visibleActive.length + visiblePast.length > 0 ? <>
-            <div className="mhead" aria-hidden="true"><span>Market</span><span>Three prices against 100%</span><span>Minimum profit on {amount}</span><span /></div>
+            <div className="mhead" aria-hidden="true"><span>Market</span><span>Prices against 100%</span><span>Minimum profit on {amount}</span><span /></div>
             <ul className="mlist ha-list">
               {visibleActive.map(row => <QuoteRow key={row.groupAddress} row={row} budget={budget} boardStrategy={strategy} current={connection === "current"} qualifying={qualifying.has(row.groupAddress)} nowUnix={nowUnix} />)}
               {visiblePast.map(row => <QuoteRow key={row.groupAddress} row={row} budget={budget} boardStrategy={strategy} current={connection === "current"} historical={pastPrices.get(row.groupAddress)} historicalFailed={pastPricesFailed} />)}

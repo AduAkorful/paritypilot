@@ -6,13 +6,13 @@ import { HistoryChart } from "@/components/history-chart";
 import { outcomeClass, pricePoints } from "@/components/parity-bar";
 import { backendUrl } from "@/lib/backend";
 import { niceTicks } from "@/lib/chart-axis";
+import { outcomeColor } from "@/lib/outcomes";
 import { useLoad } from "@/lib/load";
 import { signedUsdMicro, usdMicro, yesPercent } from "@/lib/money";
 import { gapLabel, gapSizeLabel, shareLabel } from "@/lib/parity";
 import { formatUtcDateTime, isoFromUnix } from "@/lib/time";
 import { readScannerHistory } from "@/scanner/client";
 
-const seriesColors = ["var(--o1)", "var(--o2)", "var(--o3)"] as const;
 // The gap chart always shows at least one point either side of 100%, so a quiet market does not look dramatic.
 const MIN_GAP_SCALE_POINTS = 1;
 const PRICE_TICKS = [0, 0.25, 0.5, 0.75, 1];
@@ -21,7 +21,7 @@ type RecordedQuote = NonNullable<MarketHistoryPoint["quote"]>;
 type PlotPoint = {
   source: MarketHistoryPoint & { breakBefore: boolean };
   quote: RecordedQuote | undefined;
-  prices: [number, number, number] | null;
+  prices: number[] | null;
   driftPpm: number | null;
   /** Minimum profit in dollars, for plotting only. */
   surplus: number | null;
@@ -66,7 +66,7 @@ export function MarketHistory({ group, budget, strategy = "no" }: { group: strin
   const gapPts = (value: number) => value === 0 ? "100%" : `${value > 0 ? "+" : "−"}${Number(Math.abs(value).toFixed(2))} pts`;
   const latestGap = [...rows].reverse().find(row => row.driftPpm !== null)?.driftPpm ?? null;
   const record = data?.summary.strategyBudgets.find(item => item.strategy === side && item.budgetMicro === selected.toString());
-  const labels = data?.series[0]?.outcomeLabels ?? ["Outcome 1", "Outcome 2", "Outcome 3"];
+  const labels = data?.series.at(-1)?.outcomeLabels ?? [];
   if (history.phase === "loading" || history.phase === "idle") {
     return <section className="card panel" aria-busy="true"><div className="panel-head"><h3>Recorded history</h3></div><div className="skel" aria-hidden="true"><i style={{ height: 150 }} /><i /></div><p className="sr-only" role="status">Loading recorded market observations…</p></section>;
   }
@@ -83,7 +83,7 @@ export function MarketHistory({ group, budget, strategy = "no" }: { group: strin
         <div className="panel-head"><h3 id="mt-gap-title">Gap from 100%</h3><span className="chip">Last 24 hours · {data.series.length} readings</span></div>
         <HistoryChart points={points} activeIndex={activeIndex} onActive={setActiveIndex} ticks={gapTicks} format={gapPts} reference={0}
           series={[{ name: "Gap", color: "var(--ink)", values: gapPoints }]}
-          label="Recorded sum of the three YES prices, as a gap from 100%. The line stops where no price was recorded." />
+          label="Recorded sum of the YES prices, as a gap from 100%. The line stops where no price was recorded." />
         <div className="mt-chart-note"><span>Times in UTC</span><span>{active && activeIndex !== null ? `${formatUtcDateTime(active.source.observedAtUnix)} · ${gapLabel(active.driftPpm)}` : `Latest ${gapLabel(latestGap)}`}</span></div>
         <div className="facts">
           <div><span>Average gap, 24h</span><b className="num">{gapSizeLabel(data.summary.quality.meanAbsoluteDriftPpm)}</b></div>
@@ -108,8 +108,8 @@ export function MarketHistory({ group, budget, strategy = "no" }: { group: strin
         {!PRESET_BUDGETS_MICRO.some(value => value === budget) ? <p className="mt-note">Your ticket uses {usdMicro(budget)}. Recorded basket estimates exist only for the amounts above; your amount is unchanged.</p> : null}
         <h4 className="mt-chart-title"><span>Outcome prices</span><span>YES price</span></h4>
         <HistoryChart points={points} activeIndex={activeIndex} onActive={setActiveIndex} ticks={PRICE_TICKS} format={value => `${Math.round(value * 100)}¢`}
-          series={[0, 1, 2].map(index => ({ name: labels[index] ?? `Outcome ${index + 1}`, color: seriesColors[index]!, values: rows.map(row => row.prices?.[index] ?? null) }))}
-          label="Recorded YES prices for the three outcomes. Lines stop at missing readings and identity changes." />
+          series={labels.map((name, index) => ({ name, color: outcomeColor(index), values: rows.map(row => row.prices?.[index] ?? null) }))}
+          label="Recorded YES prices for each outcome. Lines stop at missing readings and identity changes." />
         <div className="legend">{labels.map((label, index) => <span key={`${label}-${index}`} className={outcomeClass(index)}><i className="dot" />{label} <b>{active?.prices ? `${pricePoints(active.prices[index] ?? null)}¢` : "—"}</b></span>)}</div>
 
         <h4 className="mt-chart-title"><span>{side.toUpperCase()} basket minimum profit</span><span>{usdMicro(selected)} basket · Devnet</span></h4>

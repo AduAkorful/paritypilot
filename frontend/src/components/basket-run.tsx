@@ -1,5 +1,6 @@
 "use client";
 
+import { allBuysAre, allOf, countWord } from "@/lib/outcomes";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { SETTLEMENT_MAX_AGE_SECONDS, type ScannerMarket, type TrackedBasketInspection } from "@paritypilot/domain";
@@ -26,7 +27,7 @@ import { marketHasSettled } from "@/wallet/progress-presentation";
 const SENT_REFRESH_MS = 10_000;
 
 /**
- * Runs the buys of one recorded basket: shows the three legs, prepares each transaction, asks the wallet to approve,
+ * Runs the buys of one recorded basket: shows its legs, prepares each transaction, asks the wallet to approve,
  * checks transaction status, and offers the one-transaction path when it is enabled for this wallet.
  * It is the only place that prepares or signs basket buys, so the market page's ticket and the basket page
  * share one implementation.
@@ -45,10 +46,11 @@ export type BasketRunProps = {
   onComplete?: () => void;
 };
 
-type Leg = 0 | 1 | 2;
-const FALLBACK_LABELS = ["Outcome 1", "Outcome 2", "Outcome 3"];
+type Leg = number;
 
-export const basketLabels = (market: ScannerMarket | null | undefined) => market?.outcomeLabels ?? FALLBACK_LABELS;
+/** The market's outcome names, or numbered placeholders while the market is unknown. */
+export const basketLabels = (market: ScannerMarket | null | undefined, count: number) =>
+  market?.outcomeLabels.length === count ? market.outcomeLabels : Array.from({ length: count }, (_, index) => `Outcome ${index + 1}`);
 export const sideWord = (strategy: "yes" | "no" | undefined) => (strategy ?? "no").toUpperCase();
 
 /**
@@ -91,8 +93,8 @@ export function useBasketRun({ inspection, market, onChange }: {
   const settled = marketHasSettled(lifecycle);
   const verifiedYesCancellation = inspection.strategy === "yes" && lifecycle === "cancelled" &&
     market?.review.resolutionModel === "exactly_one_yes_all_no_on_cancellation" &&
-    market.legsFinalized?.length === 3 && market.legsFinalized.every(Boolean) &&
-    market.legsWinningSides?.length === 3 && market.legsWinningSides.every(side => side === "no");
+    market.legsFinalized?.length === inspection.basket.legs.length && market.legsFinalized.every(Boolean) &&
+    market.legsWinningSides?.length === inspection.basket.legs.length && market.legsWinningSides.every(side => side === "no");
   const canPrepare = capability.phase === "ready" && capability.data.buy && !inspection.basket.stopped && !inspection.position.unresolved && !settled;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -113,7 +115,7 @@ export function useBasketRun({ inspection, market, onChange }: {
   const [sentAt, setSentAt] = useState<number | null>(null);
   const positionExpired = useQuoteClock(inspection.position.observedAtUnix + SETTLEMENT_MAX_AGE_SECONDS);
   const legs = inspection.basket.legs;
-  // A position backing one outcome uses one or two of the three legs; the others are marked skipped.
+  // A position backing one outcome uses only some of the legs; the others are marked skipped.
   const current = legs.findIndex(leg => leg.status !== "reconciled" && leg.status !== "skipped");
   const finished = current === -1;
   const canPrepareExit = finished && inspection.targetLeg == null && !inspection.basket.stopped && !settled && !inspection.position.unresolved &&
@@ -230,7 +232,7 @@ export function useBasketRun({ inspection, market, onChange }: {
     }
   };
 
-  // One approval, three transactions. Only a wallet that signs inside the page can do this without a prompt per buy.
+  // One approval, one transaction per buy. Only a wallet that signs inside the page can do this without a prompt per buy.
   const clockMs = useClockMs();
   const mandates = useSyncExternalStore(mandateStore.subscribe, mandateStore.snapshot, mandateStore.serverSnapshot);
   const publicKey = wallet.session?.publicKey;
@@ -325,7 +327,7 @@ export function BasketExitPanel({ run, inspection, labels }: { run: BasketRunSta
 
 /**
  * The engine's interface: the current transaction's terms, then one primary button that says what happens next.
- * `showLegs` adds the three legs ticking off, for places that do not already list them.
+ * `showLegs` adds the legs ticking off, for places that do not already list them.
  */
 export function BasketRunPanel({ run, inspection, labels, variant, showLegs = variant === "ticket", onSellInstead }: {
   run: BasketRunState; inspection: TrackedBasketInspection; labels: string[]; variant: "ticket" | "page"; showLegs?: boolean;
@@ -337,7 +339,7 @@ export function BasketRunPanel({ run, inspection, labels, variant, showLegs = va
   const bought = legs.filter(leg => leg.status === "reconciled").length;
   const used = legs.flatMap((leg, index) => leg.status === "skipped" ? [] : [index]);
   const total = used.length;
-  const count = total === 3 ? "three" : total === 2 ? "two" : "one";
+  const count = countWord(total);
   const backing = inspection.targetLeg ?? null;
   const step = `${Math.max(0, used.indexOf(active)) + 1} of ${total}`;
   const cost = (index: number) => {
@@ -436,12 +438,12 @@ export function BasketRunPanel({ run, inspection, labels, variant, showLegs = va
         ) : null}
 
         {run.oneApproval.running ? <>
-          <p className="bx-note" role="status">{run.oneApproval.confirming ? "Confirming" : prepared ? "Sending" : "Preparing"} buy {step}. {total === 1 ? "You approved it; it is sent with a fresh price." : `You approved ${total === 3 ? "all three" : "both"}; each is sent on its own with a fresh price.`}</p>
+          <p className="bx-note" role="status">{run.oneApproval.confirming ? "Confirming" : prepared ? "Sending" : "Preparing"} buy {step}. {total === 1 ? "You approved it; it is sent with a fresh price." : `You approved ${allOf(total)}; each is sent on its own with a fresh price.`}</p>
           <button type="button" className="btn btn-ghost btn-sm bx-wide" onClick={run.oneApproval.stop}>Stop after this step</button>
         </> : run.oneApproval.stopped && !finished ? <p className="bx-note" role="status">{run.oneApproval.stopped}</p> : null}
         {run.oneApproval.available && !run.oneApproval.running && canStart ? <>
-          <button type="button" className="btn btn-buy" disabled={busy} onClick={run.oneApproval.start}>{total === 1 ? "Buy with one approval" : bought === 0 ? `Buy ${total === 3 ? "all three" : "both"} with one approval` : `Buy the remaining ${total - bought} with one approval`}</button>
-          <p className="bx-note">{total === 1 ? "One approval, one transaction." : `One approval, ${count} transactions. If a buy does not go through, the run stops and you choose what happens next.`}</p>
+          <button type="button" className="btn btn-buy" disabled={busy} onClick={run.oneApproval.start}>{total === 1 ? "Buy with one approval" : bought === 0 ? `Buy ${allOf(total)} with one approval` : total - bought === 1 ? "Buy the last one" : `Buy the remaining ${countWord(total - bought)} with one approval`}</button>
+          <p className="bx-note">{total - bought <= 1 ? "One approval, one transaction." : `One approval, ${countWord(total - bought)} transactions. If a buy does not go through, the run stops and you choose what happens next.`}</p>
         </> : null}
 
         {run.oneApproval.running ? null : run.needsStatusCheck ? (
@@ -496,7 +498,7 @@ function BoughtBox({ inspection, expired, labels }: { inspection: TrackedBasketI
   return (
     <>
       <div className="done-box" role="status">
-        <span className="muted">{paid ? `You paid ${paid}.` : "All three buys are confirmed."}{minimum ? " You get back at least" : ""}</span>
+        <span className="muted">{paid ? `You paid ${paid}.` : `${allBuysAre(inspection.basket.legs.length)} confirmed.`}{minimum ? " You get back at least" : ""}</span>
         {minimum ? <b className="fig">{minimum}</b> : null}
         <p>{minimum ? "if the market resolves normally, whichever outcome wins." : "Open the basket to see what each outcome pays."}</p>
       </div>
@@ -512,7 +514,7 @@ function BasketRunInner({ inspection, market, variant, onChange, onFinished }: {
   const run = useBasketRun({ inspection, market, onChange });
   const finished = run.finished;
   useEffect(() => { if (finished) onFinished(); }, [finished, onFinished]);
-  const labels = basketLabels(market);
+  const labels = basketLabels(market, inspection.basket.legs.length);
   return (
     <>
       <BasketRunPanel run={run} inspection={inspection} labels={labels} variant={variant} showLegs />

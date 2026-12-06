@@ -45,7 +45,7 @@ export function SettleView() {
   const group = params.get("group");
   const market = params.get("market");
   const legParam = params.get("leg");
-  const legIndex: 0 | 1 | 2 | null = legParam === "0" ? 0 : legParam === "1" ? 1 : legParam === "2" ? 2 : null;
+  const legIndex: number | null = legParam !== null && /^[0-7]$/.test(legParam) ? Number(legParam) : null;
   const selection: WalletMarketSelection | null = group && market && legIndex !== null ? { group, market, legIndex } : null;
   const configured = backendUrl();
   const names = useLoad(configured.ok && selection ? selection.group : null, signal => {

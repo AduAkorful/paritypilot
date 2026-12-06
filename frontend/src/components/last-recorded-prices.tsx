@@ -46,7 +46,7 @@ export function LastRecordedPrices({ group, closed = true, compact = false, init
     <section aria-label={heading}>
       <div className="card gapcard">
         <div className="gapcard-top">
-          <div><div className="lab">{closed ? "Last recorded sum before trading closed" : "Last recorded sum of the three YES prices"}</div><div className="big fig">{yesSumLabel(signedDriftPpm(record.yesPrices))}</div></div>
+          <div><div className="lab">{closed ? "Last recorded sum before trading closed" : "Last recorded sum of the YES prices"}</div><div className="big fig">{yesSumLabel(signedDriftPpm(record.yesPrices))}</div></div>
           <p className="say">{closed ? "Trading has ended. These are the last prices recorded before it closed, not a closing price and not a live quote. " : "These are recorded prices, not a live quote. "}{observed}.</p>
         </div>
         <ParityBar size="lg" labels flat outcomes={outcomes} />

@@ -36,7 +36,7 @@ test("a sale run waits or stops when it cannot safely continue", () => {
   assert.deepEqual(nextSaleStep(mandate(), view({ interrupted: true })), { do: "check_status" });
   assert.deepEqual(nextSaleStep(mandate({ statusChecks: 12 }), view({ interrupted: true })), { do: "stop", reason: "pending" });
   assert.deepEqual(nextSaleStep(mandate(), view({ nowMs: 10_000 })), { do: "stop", reason: "expired" });
-  assert.deepEqual(nextSaleStep(mandate({ preparations: 9 }), view()), { do: "stop", reason: "no_terms" });
+  assert.deepEqual(nextSaleStep(mandate({ preparations: 24 }), view()), { do: "stop", reason: "no_terms" });
   assert.deepEqual(nextSaleStep(mandate(), view({ prepared: { leg: 0, minimumMicro: "3000000", expired: false }, quotedMinimums: null })), { do: "wait" });
   assert.deepEqual(nextSaleStep(mandate(), view({ prepared: { leg: 0, minimumMicro: "3000000", expired: false }, quotedMinimums: { 0: "3000000", 1: "3000000" } })), { do: "stop", reason: "unavailable" });
 });

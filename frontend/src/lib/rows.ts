@@ -4,7 +4,7 @@ import { collateralAmount, percentSeries, signedUsdMicro, surplusTone } from "@/
 const reasonText: Record<string, string> = {
   wrong_program: "This market is not on the reviewed Devnet program.",
   wrong_collateral: "This market does not use Devnet test USDC.",
-  leg_count: "This group does not have three legs.",
+  leg_count: "This group does not have between two and eight outcomes.",
   duplicate_leg: "A leg is repeated.",
   missing_leg: "A leg is missing.",
   leg_group_mismatch: "A leg does not belong to this group.",

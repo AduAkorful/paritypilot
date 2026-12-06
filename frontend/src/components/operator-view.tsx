@@ -98,7 +98,7 @@ function OperatorSession() {
         await reviewMarket(session(), record.groupAddress, { ...basis, status, rulesNote, riskNote });
       } else {
         if (definitions.some((item) => !item.trim()) || !normalResolution.trim() || !settlementEvidence.trim() || !cancellationRules.trim()) {
-          setError("Approval needs the resolution evidence for all three outcomes.");
+          setError("Approval needs the resolution evidence for every outcome.");
           return;
         }
         const reviewEvidence: MarketReview = {

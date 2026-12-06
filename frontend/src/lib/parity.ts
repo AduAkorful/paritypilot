@@ -4,7 +4,7 @@ import type { PublicStats } from "@paritypilot/domain";
 
 const PPM_PER_POINT = 10_000;
 
-/** Sum of the three YES prices, e.g. 1_040_000 ppm of drift 40_000 → "104.0%". */
+/** Sum of a market's YES prices, e.g. 1_040_000 ppm of drift 40_000 → "104.0%". */
 export function yesSumLabel(driftPpm: number | null | undefined): string {
   if (driftPpm === null || driftPpm === undefined || !Number.isFinite(driftPpm)) return "—";
   return `${((1_000_000 + driftPpm) / PPM_PER_POINT).toFixed(1)}%`;

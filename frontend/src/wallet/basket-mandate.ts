@@ -1,13 +1,14 @@
 /**
- * One approval for all three buys. A basket cannot fit in one Solana transaction (three swaps need
+ * One approval for every buy of a basket. A basket cannot fit in one Solana transaction (three swaps alone need
  * more than the 1,400,000 compute-unit limit), so the holder approves once and the page then sends
- * the three buys one after another. Each buy is still prepared with a fresh price, carries its own
+ * the buys one after another. Each buy is still prepared with a fresh price, carries its own
  * minimum, and goes through the same server checks as a buy approved by hand. Anything unexpected
  * stops the run and hands the decision back.
  */
-export const MANDATE_LIFETIME_MS = 4 * 60_000;
+export const MANDATE_LIFETIME_MS = 8 * 60_000;
 const MAX_STATUS_CHECKS = 12;
-const MAX_PREPARATIONS = 9;
+// Up to eight outcomes, each with room for a few fresh prices.
+const MAX_PREPARATIONS = 24;
 
 export type Mandate = {
   basketId: string; wallet: string; budgetMicro: string; expiresAtMs: number;

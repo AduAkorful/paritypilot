@@ -255,7 +255,7 @@ function SettingsSession({ requestedBudget: rawRequestedBudget, onDraftBudget }:
             </div>
           </div>
           <div className="rule ac-rule-field">
-            <div><label className="ac-rule-label" htmlFor="opportunity-budget">Basket budget</label><small id="opportunity-budget-help">The amount to spend across all three buys when checking quotes. It is what you spend, not a profit target.</small></div>
+            <div><label className="ac-rule-label" htmlFor="opportunity-budget">Basket budget</label><small id="opportunity-budget-help">The amount to spend across the buys of a basket when checking quotes. It is what you spend, not a profit target.</small></div>
             <div className="ac-budget">
               <span className="ac-money"><span aria-hidden="true">$</span><input id="opportunity-budget" inputMode="decimal" autoComplete="off" placeholder="Amount" value={customBudget ?? (budget ? budgetInputText(budget) : "")} aria-describedby="opportunity-budget-help" aria-invalid={invalidCustom && customBudget !== ""} onChange={event => { const value = event.target.value; const result = readBudget(value); setCustomBudget(value); carryBudgetThroughConnect(result.ok ? result.micro.toString() : null); setSavedMessage(null); }} /></span>
               <button type="button" className="btn btn-ghost btn-sm ac-off" aria-pressed={!budget} onClick={() => chooseBudget(null)}>Off</button>

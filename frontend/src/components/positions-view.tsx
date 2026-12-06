@@ -1,5 +1,6 @@
 "use client";
 
+import { allBuysAre, theBuys } from "@/lib/outcomes";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { BasketSaleQuote, ManualLegStatus, PortfolioBasket, PortfolioPosition } from "@paritypilot/domain";
@@ -193,7 +194,7 @@ function PositionPages() {
   );
 }
 
-/** A market has three outcomes, each with its own result, so a row names the outcome as well as the market. */
+/** A market has several outcomes, each with its own result, so a row names the outcome as well as the market. */
 function OutcomeName({ market }: { market: PortfolioPosition }) {
   const named = market.groupName && market.label !== market.groupName;
   return <span className="pf-outcome">{market.groupName ?? market.label}{named ? <small>{market.label}</small> : null}</span>;
@@ -259,12 +260,12 @@ function SaleLine({ sale }: { sale: BasketSaleQuote }) {
 function basketStage(basket: PortfolioBasket, section: BasketSection, bought: number | null, total: number, backing: boolean) {
   const progress = bought === null ? undefined : `${bought} of ${total} bought`;
   const noun = backing ? "position" : "basket";
-  const all = total === 3 ? "All three buys are" : total === 2 ? "Both buys are" : "The buy is";
+  const all = allBuysAre(total);
   const steps = (first: RailStep, second: RailStep, third: RailStep): RailStep[] => [first, second, third];
   if (section === "complete") {
     return {
       action: `View ${noun}`, chip: { tone: "", text: "Settled" },
-      text: backing ? "The market is settled and nothing is left to collect." : "All three outcomes are settled and nothing is left to collect.",
+      text: backing ? "The market is settled and nothing is left to collect." : "Every outcome is settled and nothing is left to collect.",
       rail: steps({ label: "Bought", state: "done" }, { label: "Result", state: "done" }, { label: "Paid", state: "done", note: "Closed" }),
     };
   }
@@ -292,8 +293,8 @@ function basketStage(basket: PortfolioBasket, section: BasketSection, bought: nu
   if (basket.status === "partial") {
     return {
       action: "Decide what to do", chip: { tone: "warn", text: progress ?? "Partly bought" },
-      text: backing ? "Only one of the two buys went through, so this position is not complete yet. See where that leaves you before continuing."
-        : "Only some of the three buys went through, so this is not a full basket yet. See where that leaves you before continuing.",
+      text: backing ? `Only some of ${theBuys(total)} went through, so this position is not complete yet. See where that leaves you before continuing.`
+        : `Only some of ${theBuys(total)} went through, so this is not a full basket yet. See where that leaves you before continuing.`,
       rail: steps({ label: "Bought", state: "stuck", note: progress }, { label: "Result", state: "todo" }, { label: "Paid", state: "todo" }),
     };
   }
@@ -313,7 +314,7 @@ function basketStage(basket: PortfolioBasket, section: BasketSection, bought: nu
   }
   return {
     action: "Finish buying", chip: { tone: "", text: progress ?? "Not bought yet" },
-    text: total === 1 ? "Recorded, but not bought yet." : `Recorded, but the ${total === 3 ? "three" : "two"} buys are not done. Continue with the next one.`,
+    text: total === 1 ? "Recorded, but not bought yet." : `Recorded, but ${theBuys(total)} are not done. Continue with the next one.`,
     rail: steps({ label: "Bought", state: "now", note: progress }, { label: "Result", state: "todo" }, { label: "Paid", state: "todo" }),
   };
 }
@@ -346,7 +347,7 @@ function BasketCard({ basket, section, markets }: LedgerRow & { markets: Portfol
         {canEstimateExit && basket.sale ? <SaleLine sale={basket.sale} /> : null}
         {legs ? (
           <details className="pf-legs">
-            <summary>{total === 3 ? "The three buys" : total === 2 ? "The two buys" : "The buy"}</summary>
+            <summary>{theBuys(total).replace(/^t/, "T")}</summary>
             {legs ? (
               <ol>
                 {legs.map((leg, index) => {

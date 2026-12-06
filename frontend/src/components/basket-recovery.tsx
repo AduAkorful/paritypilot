@@ -1,5 +1,6 @@
 "use client";
 
+import { allOf } from "@/lib/outcomes";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { TrackedBasketInspection } from "@paritypilot/domain";
 import { outcomeClass } from "@/components/parity-bar";
@@ -14,7 +15,7 @@ import { reconcileTrackedBasket, stopTrackedBasket } from "@/wallet/basket-clien
 import { authorizeReduction, prepareReduction } from "@/wallet/manual-trade";
 import { readMarketAvailability } from "@/wallet/market-availability";
 
-type Leg = 0 | 1 | 2;
+type Leg = number;
 /** After a sale is sent, the run waits for a newer read of the basket, up to this long, before deciding its next step. */
 const SENT_SETTLE_MS = 15_000;
 
@@ -260,7 +261,7 @@ export function SellNowPanel({ recovery, inspection, labels, locked, closes }: {
       {against !== null && BigInt(against) < 0n ? <p className="bx-warn">Selling now returns less than holding to settlement. Selling goes back through the same pools you bought from, and pays their fees again.</p> : null}
       <p className="bx-note">One approval, {count === 1 ? "one sale" : `${count} sales`}, each priced again before it is sent. Expected about {usdMicro(sale.expectedMicro)}. If prices move so the total would come in under {usdMicro(floor)}, the run stops and you keep what is unsold.</p>
       <button type="button" className="btn btn-buy" disabled={locked || recovery.busy || saleExpired || blocked !== null} onClick={saleRun.start}>
-        {saleExpired ? "Updating the price…" : `Sell ${count === 3 ? "all three" : count === 2 ? "both" : "it"} · get at least ${usdMicro(floor)}`}
+        {saleExpired ? "Updating the price…" : `Sell ${allOf(count)} · get at least ${usdMicro(floor)}`}
       </button>
       {blocked ? <p className="bx-note">{blocked}</p> : null}
       <details>

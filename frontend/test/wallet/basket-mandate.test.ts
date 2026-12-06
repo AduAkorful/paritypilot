@@ -34,7 +34,7 @@ test("anything unexpected stops the run and hands the decision back", () => {
   assert.deepEqual(nextMandateStep(mandate(), view({ legNeedsDecision: true })), stop("failed"));
   assert.deepEqual(nextMandateStep(mandate(), view({ canPrepare: false })), stop("unavailable"));
   assert.deepEqual(nextMandateStep(mandate({ statusChecks: 12 }), view({ needsStatusCheck: true })), stop("no_confirmation"));
-  assert.deepEqual(nextMandateStep(mandate({ preparations: 9 }), view()), stop("no_terms"));
+  assert.deepEqual(nextMandateStep(mandate({ preparations: 24 }), view()), stop("no_terms"));
   // A sent buy is checked before a failed leg is judged, so a late confirmation is not misread.
   assert.deepEqual(nextMandateStep(mandate(), view({ needsStatusCheck: true, legNeedsDecision: true })), { do: "check_status" });
 });
@@ -42,7 +42,7 @@ test("anything unexpected stops the run and hands the decision back", () => {
 test("the approval is held for one basket and remembers why it stopped", () => {
   mandateStore.grant("basket-1", "wallet", "5000000", 1_000);
   assert.equal(mandateStore.snapshot().mandate?.basketId, "basket-1");
-  assert.equal(mandateStore.snapshot().mandate?.expiresAtMs, 1_000 + 4 * 60_000);
+  assert.equal(mandateStore.snapshot().mandate?.expiresAtMs, 1_000 + 8 * 60_000);
   mandateStore.stop("loss");
   assert.deepEqual(mandateStore.snapshot(), { mandate: null, stopped: { basketId: "basket-1", reason: "loss" } });
   mandateStore.grant("basket-2", "wallet", "5000000");

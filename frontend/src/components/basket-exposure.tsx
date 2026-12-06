@@ -72,7 +72,7 @@ export function RecordedBasketExposure({ position, labels, cancellation, backing
   return (
     <>
       <Scenarios
-        title={backing ? "What this position pays" : held === 3 ? "What this basket pays" : "Where that leaves you"}
+        title={backing ? "What this position pays" : held === position.holdings.length ? "What this basket pays" : "Where that leaves you"}
         labels={labels}
         spent={exposure?.remainingCost}
         outcomes={exposure?.outcomes}
@@ -81,7 +81,7 @@ export function RecordedBasketExposure({ position, labels, cancellation, backing
       />
       {!exposure ? <p className="bx-note">{position.unresolved ? "A transaction is still being confirmed, so payouts are not shown yet." : "These figures are out of date. Reload the page for current holdings."}</p> : null}
       {backing ? <p className="bx-note">This position is paid most if {backing} wins. It is not a basket: if another outcome wins it pays less than it cost.</p>
-        : held > 0 && held < 3 ? <p className="bx-note">With fewer than three outcomes held this is not a full basket: the result depends on which outcome wins.</p> : null}
+        : held > 0 && held < position.holdings.length ? <p className="bx-note">With only {held} of the {position.holdings.length} outcomes held this is not a full basket: the result depends on which outcome wins.</p> : null}
       <p className="bx-note">If the market is cancelled, the market&rsquo;s cancellation rules apply instead of these payouts. {cancellation}</p>
     </>
   );

@@ -144,7 +144,7 @@ function Ready({ row, onExpired }: { row: ScannerRow; onExpired: () => void }) {
     </p>
     <div className="live-foot">
       <span>
-        {expired ? "That quote has expired. Open the market for a current one." : "Whichever of the three outcomes wins, if the market resolves normally. Fees included."}
+        {expired ? "That quote has expired. Open the market for a current one." : "Whichever outcome wins, if the market resolves normally. Fees included."}
         {observedAt !== null ? <> Quote observed <time dateTime={isoFromUnix(observedAt)}>{formatUtcTime(observedAt, true)}</time>.</> : null}
         {" "}<Link href={`/scanner?budget=${row.budgetMicro ?? DEFAULT_BUDGET_MICRO}&strategy=both`} className="ha-link">All markets</Link>
       </span>

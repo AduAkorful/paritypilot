@@ -1,5 +1,6 @@
 "use client";
 
+import { allBuysAre, allOf, countWord } from "@/lib/outcomes";
 import Link from "next/link";
 import { useCallback, useState } from "react";
 import type { ScannerMarket, TrackedBasketInspection } from "@paritypilot/domain";
@@ -17,7 +18,7 @@ import { formatUtcShortDateTime } from "@/lib/time";
 import { readScannerMarket } from "@/scanner/client";
 
 type Choice = "finish" | "sell" | "keep";
-type Leg = 0 | 1 | 2;
+type Leg = number;
 
 const toneClass = (value: string | null | undefined) => {
   const tone = surplusTone(value);
@@ -98,7 +99,7 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
 }) {
   const run = useBasketRun({ inspection, market, onChange });
   const recovery = useBasketRecovery({ inspection, onChange });
-  const labels = basketLabels(market);
+  const labels = basketLabels(market, inspection.basket.legs.length);
   const side = sideWord(inspection.strategy);
   const legs = inspection.basket.legs;
   const bought = legs.filter(leg => leg.status === "reconciled").length;
@@ -106,7 +107,7 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
   const target = inspection.targetLeg ?? null;
   const total = legs.filter(leg => leg.status !== "skipped").length;
   const noun = target === null ? "basket" : "position";
-  const allWord = total === 3 ? "All three buys are" : total === 2 ? "Both buys are" : "The buy is";
+  const allWord = allBuysAre(total);
   const locked = run.busy || recovery.busy;
   const { settled, finished } = run;
   const cancelled = run.lifecycle === "cancelled";
@@ -138,10 +139,10 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
     : mode === "checking" ? "A transaction was sent and is not confirmed yet. Check its status before approving anything else."
     : mode === "holding" ? `${allWord} confirmed. Waiting for the result${closes ? `; trading closes ${closes}` : ""}.`
     : mode === "closed" ? (recovery.sales.length ? `A sale is confirmed, so this ${noun} is closed to further buys.` : `This ${noun} is stopped. No more buys can be made for it.`)
-    : mode === "buying" ? (total === 1 ? "Nothing is bought yet." : `Nothing is bought yet. Each of the ${total === 3 ? "three" : "two"} buys needs its own approval.`)
+    : mode === "buying" ? (total === 1 ? "Nothing is bought yet." : `Nothing is bought yet. Each of the ${countWord(total)} buys needs its own approval.`)
     : failed ? "The last attempt did not go through. Look at what you hold before deciding what to do."
-    : target !== null ? `One of the two buys is confirmed. Until both are bought, this does not yet pay the same whichever of the other outcomes loses.`
-    : `You hold ${bought} of the 3 outcomes. Until all three are bought, this is not a full basket.`;
+    : target !== null ? `${bought} of the ${total} buys ${bought === 1 ? "is" : "are"} confirmed. Until ${allOf(total)} are bought, this does not yet pay the same whichever of the other outcomes loses.`
+    : `You hold ${bought} of the ${total} outcomes. Until ${allOf(total)} are bought, this is not a full basket.`;
   const guidance = extraGuidance(inspection.recovery);
 
   const receiptFor = (index: number) => [...inspection.attempts].reverse().find(attempt => attempt.leg === index && attempt.kind !== "reduce")?.signature ?? null;
@@ -203,12 +204,12 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
               <>
                 <div className="panel-head"><h3>How it settled</h3></div>
                 <p className="bx-sentence">{run.verifiedYesCancellation
-                  ? "The market was cancelled. All three outcomes resolved NO, so the remaining YES holdings pay $0.00."
+                  ? "The market was cancelled. Every outcome resolved NO, so the remaining YES holdings pay $0.00."
                   : cancelled ? `The market was cancelled, so its cancellation rules apply. ${market?.review.cancellationRules ?? ""}`
                   : winner && target !== null ? (market?.winningLeg === target
                     ? `${winner} won, the outcome this position backs. ${inspection.strategy === "yes" ? `YES ${winner} pays.` : "Both NO holdings pay."}`
                     : `${winner} won, not ${labels[target]}. ${inspection.strategy === "yes" ? `YES ${labels[target]} pays $0.00.` : `NO ${winner} pays $0.00 and the other NO holding pays.`}`)
-                  : winner ? `${winner} won. ${inspection.strategy === "yes" ? `YES ${winner} pays; the other two YES holdings pay $0.00.` : `NO on the other two outcomes pays; NO ${winner} pays $0.00.`}`
+                  : winner ? `${winner} won. ${inspection.strategy === "yes" ? `YES ${winner} pays; the other YES holdings pay $0.00.` : `NO on every other outcome pays; NO ${winner} pays $0.00.`}`
                   : "The market has resolved. Each outcome's payout is shown where you collect it."}</p>
               </>
             ) : (
@@ -360,9 +361,9 @@ function Decision({ run, recovery, inspection, labels, exposure, closes, choice,
   const missing = inspection.basket.legs.flatMap((leg, index) => leg.status === "reconciled" ? [] : [`${side} ${labels[index]}`]);
   const sellBlocked = sellBlockedReason(recovery);
   const selected: Choice = choice ?? (recovery.resume && run.canPrepare ? "finish" : !sellBlocked ? "sell" : "finish");
-  // The worst result across the three outcomes if nothing more is done, from confirmed holdings and their cost.
+  // The worst result across the outcomes if nothing more is done, from confirmed holdings and their cost.
   const results = exposure?.outcomes.map(outcome => outcome.estimatedCollateralResult?.amount ?? null) ?? [];
-  const worst = results.length === 3 && results.every(value => value !== null)
+  const worst = results.length > 0 && results.every(value => value !== null)
     ? results.map(value => BigInt(value!)).reduce((low, value) => value < low ? value : low).toString() : null;
   const finishFigure = run.lossOffer ? `-${run.lossOffer.lockedLossMicro}` : null;
   const sellFigure = recovery.reduction?.preview.estimatedMinimumResultMicro ?? null;
@@ -378,14 +379,14 @@ function Decision({ run, recovery, inspection, labels, exposure, closes, choice,
       <h3>Choose what to do</h3>
       <div className="opts">
         {option("finish", "Finish the basket",
-          run.lossOffer ? `Buying ${missing.join(" and ")} at today's price completes the basket at a guaranteed loss.`
-            : `Buy ${missing.join(" and ")} at today's price. The exact terms are shown before you approve.`,
+          run.lossOffer ? `Buying ${listOf(missing)} at today's price completes the basket at a guaranteed loss.`
+            : `Buy ${listOf(missing)} at today's price. The exact terms are shown before you approve.`,
           finishFigure)}
         {option("sell", "Sell back what you hold",
           sellFigure !== null ? "Result of the quoted sale at its minimum amount." : "Sell your holdings at today's price and close this out. Each sale shows its result before you approve.",
           sellFigure)}
         {option("keep", "Leave it as it is",
-          `Keep what you hold until the market settles${closes ? ` (trading closes ${closes})` : ""}.${worst !== null ? " The figure is the worst case across the three outcomes." : ""}`,
+          `Keep what you hold until the market settles${closes ? ` (trading closes ${closes})` : ""}.${worst !== null ? " The figure is the worst case across the outcomes." : ""}`,
           worst)}
       </div>
 
@@ -417,7 +418,7 @@ function SettledAside({ inspection, market, labels, verifiedYesCancellation, lif
   return (
     <>
       <h3>Collect your payout</h3>
-      {verifiedYesCancellation ? <p className="bx-note bx-gap">The market was cancelled and all three outcomes resolved NO, so this YES basket pays $0.00. There is nothing to collect.</p> : null}
+      {verifiedYesCancellation ? <p className="bx-note bx-gap">The market was cancelled and every outcome resolved NO, so this YES basket pays $0.00. There is nothing to collect.</p> : null}
       {bought === 0 ? <p className="bx-note bx-gap">Nothing was bought in this basket, so there is nothing to collect.</p> : null}
       {!verifiedYesCancellation && bought > 0 && payable.length === 0 ? <p className="bx-note bx-gap">None of the outcomes this basket holds pays out.</p> : null}
       {payable.length ? (
@@ -433,4 +434,9 @@ function SettledAside({ inspection, market, labels, verifiedYesCancellation, lif
       <Link className="btn btn-ghost bx-wide bx-gap" href="/positions">Back to portfolio</Link>
     </>
   );
+}
+
+/** "A", "A and B", "A, B and C". */
+function listOf(names: readonly string[]): string {
+  return names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }

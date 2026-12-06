@@ -17,8 +17,8 @@ const usable = (route: OutcomeRouteView): route is Available => route.available;
 const price = (route: OutcomeRouteView) => usable(route) && route.effectivePricePpm ? Number(route.effectivePricePpm) : null;
 
 /**
- * Every outcome on every trading market, with the price of each way to back it. Where the three YES prices add
- * up to more than 100%, buying NO on the other two is the cheaper way; the widest difference is listed first.
+ * Every outcome on every trading market, with the price of each way to back it. Where the YES prices add
+ * up to more than 100%, buying NO on the others is the cheaper way; the widest difference is listed first.
  */
 export function OutcomeBoard({ search }: { search: string }) {
   const configured = backendUrl();

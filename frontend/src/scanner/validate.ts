@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { HistoricalClosePrices, ParityReport } from "@paritypilot/domain";
 
 /** Shape checks shared by the browser reads and the server-side first load, so both accept exactly the same responses. */
@@ -10,5 +11,5 @@ export function validRecordedPrices(prices: unknown, groups: readonly string[]):
   return Array.isArray(prices) && prices.length === groups.length &&
     !(prices as HistoricalClosePrices[]).some((item, index) => item.groupAddress !== groups[index] || !Number.isSafeInteger(item.cutoffUnix) ||
       (item.price !== null && (!Number.isSafeInteger(item.price.observedAtUnix) || !/^\d+$/.test(item.price.slot) ||
-        item.price.outcomeLabels.length !== 3 || item.price.yesPrices.length !== 3 || item.price.yesPrices.some(value => !Number.isFinite(value) || value < 0 || value > 1))));
+        !supportedOutcomeCount(item.price.outcomeLabels.length) || item.price.yesPrices.length !== item.price.outcomeLabels.length || item.price.yesPrices.some(value => !Number.isFinite(value) || value < 0 || value > 1))));
 }

@@ -3,7 +3,7 @@ import { HomeView } from "@/components/home-view";
 
 export const metadata: Metadata = {
   title: "ParityPilot",
-  description: "Buy all three outcomes of a prediction market as one basket on Solana Devnet and see your minimum payout before you approve. Test funds only.",
+  description: "Buy every outcome of a prediction market as one basket on Solana Devnet and see your minimum payout before you approve. Test funds only.",
 };
 
 // The HTML stays independent of market and backend APIs; the live top-market card makes one

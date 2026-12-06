@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { ScannerBoard } from "@/components/scanner-board";
 import { initialScannerRequest, loadInitialScannerCatalog } from "@/scanner/server";
 
-export const metadata: Metadata = { title: "Markets", description: "Three-outcome markets on Solana Devnet, ranked by the minimum profit a basket returns at your amount." };
+export const metadata: Metadata = { title: "Markets", description: "Multi-outcome markets on Solana Devnet, ranked by the minimum profit a basket returns at your amount." };
 
 export const dynamic = "force-dynamic";
 

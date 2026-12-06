@@ -29,7 +29,7 @@ export async function authorizeAtomicBasket(session:Session,id:string,prepared:P
   return submitWalletTransaction({...session,isCurrent:valid,body:{action:"submit_atomic_basket",id,attemptId:prepared.attemptId,signedTransaction}},"/wallet/baskets") as Promise<Submission>;
 }
 
-export async function prepareDevnetLeg(session: Session, id: string, version: number, leg: 0 | 1 | 2, strategy: "yes" | "no" = "no", acceptLockedLoss = false): Promise<PreparedLeg> {
+export async function prepareDevnetLeg(session: Session, id: string, version: number, leg: number, strategy: "yes" | "no" = "no", acceptLockedLoss = false): Promise<PreparedLeg> {
   const body = { action: "prepare_devnet_leg", id, version, leg, ...(acceptLockedLoss ? { acceptLockedLoss: true } : {}) };
   const result = await requestBasketTracking({ ...session, body }) as PreparedLeg;
   if (result.preview.wallet !== session.wallet || result.preview.id !== id || result.preview.version !== version ||
@@ -86,7 +86,7 @@ type PreparedReduction = {
   };
 };
 
-export async function prepareReduction(session: Session, id: string, version: number, leg: 0 | 1 | 2) {
+export async function prepareReduction(session: Session, id: string, version: number, leg: number) {
   const result = await requestBasketTracking({ ...session, body: { action: "prepare_reduction", id, version, leg } }) as PreparedReduction;
   if (result.preview.id !== id || result.preview.version !== version || result.preview.legIndex !== leg ||
       result.preview.wallet !== session.wallet || result.preview.expiresAtMs <= Date.now()) throw new Error("Recovery preview does not match this basket.");

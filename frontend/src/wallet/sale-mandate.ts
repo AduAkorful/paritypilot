@@ -1,11 +1,12 @@
 /**
- * One approval to sell everything a basket holds. The three sales cannot share a transaction (three swaps
+ * One approval to sell everything a basket holds. The sales cannot share a transaction (three swaps alone
  * need more than Solana's compute limit), so the holder approves a minimum total once and the page sends the
  * sales one after another. Each sale is prepared with a fresh price and carries its own minimum. The run stops
  * before any sale that would leave the total below what was approved.
  */
-export const SALE_MANDATE_LIFETIME_MS = 4 * 60_000;
-const MAX_PREPARATIONS = 9;
+export const SALE_MANDATE_LIFETIME_MS = 8 * 60_000;
+// Up to eight outcomes, each with room for a few fresh prices.
+const MAX_PREPARATIONS = 24;
 const MAX_STATUS_CHECKS = 12;
 /** Room for prices to drift between the approval and the last sale, in hundredths of a percent. */
 const FLOOR_TOLERANCE_BPS = 100n;

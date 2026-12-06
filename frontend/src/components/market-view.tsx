@@ -1,5 +1,6 @@
 "use client";
 
+import { countWord } from "@/lib/outcomes";
 import { marketOrigin } from "@/components/markets-shared";
 import { AlertMeButton } from "@/components/panel-dialog";
 import Link from "next/link";
@@ -108,7 +109,7 @@ function Open({ row, budget, strategy, initialMarket, initialSize, initialBackin
           <Heading row={row} chip={chip} />
           <section className="card gapcard" aria-label="Outcome prices against 100%">
             <div className="gapcard-top">
-              <div><div className="lab">Sum of the three YES prices{live ? "" : " · no live price"}</div><div className="big fig">{yesSumLabel(drift)}</div></div>
+              <div><div className="lab">Sum of the {countWord(row.outcomeLabels.length)} YES prices{live ? "" : " · no live price"}</div><div className="big fig">{yesSumLabel(drift)}</div></div>
               <p className="say">{live ? <>{gapMeaning(drift)} Fees and price impact decide whether a basket still pays; the ticket shows the result after both.</>
                 : "Live prices are not available right now. The 100% mark stays in place; figures return with the next price."}</p>
             </div>
@@ -126,8 +127,8 @@ function Open({ row, budget, strategy, initialMarket, initialSize, initialBackin
                     <span>{yes === null ? "YES price" : no === null ? "YES" : `YES · NO ${pricePoints(no)}¢`}</span>
                   </div>
                   <div className="out-foot">
-                    <span>{row.winningLeg === index ? "Winning outcome" : row.legsFinalized?.[index] ? "Finalized" : `One of the three ${strategy.toUpperCase()} buys`}</span>
-                    {index < 3 && !(ticket.run && !ticket.runComplete) ? <button type="button" className="pp-link" aria-pressed={backing === index} onClick={() => back(index)}>Back this outcome</button> : null}
+                    <span>{row.winningLeg === index ? "Winning outcome" : row.legsFinalized?.[index] ? "Finalized" : `One of the ${countWord(row.outcomeLabels.length)} ${strategy.toUpperCase()} buys`}</span>
+                    {!(ticket.run && !ticket.runComplete) ? <button type="button" className="pp-link" aria-pressed={backing === index} onClick={() => back(index)}>Back this outcome</button> : null}
                   </div>
                 </div>
               );
@@ -135,7 +136,7 @@ function Open({ row, budget, strategy, initialMarket, initialSize, initialBackin
           </div>
           <p className="mt-fine">{strategy === "yes"
             ? "A YES basket buys YES on every outcome. If the market resolves normally, only the YES shares on the winning outcome pay. A cancelled market is treated separately, under the rules below."
-            : "A NO basket buys NO on every outcome. If the market resolves normally, the two NO positions on outcomes that do not win pay."}</p>
+            : "A NO basket buys NO on every outcome. If the market resolves normally, the NO positions on the outcomes that do not win pay."}</p>
           <BasketDetails ticket={ticket} />
           <History group={row.groupAddress} budget={budget} strategy={strategy} />
           <Rules row={row} budget={budget} />

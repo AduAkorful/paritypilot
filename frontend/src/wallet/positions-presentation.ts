@@ -24,8 +24,8 @@ export function basketSection(basket: PortfolioBasket, positions: readonly Portf
     position.claimBlockers.length === 0 && attributedTo(position, basket.id));
   if (readyToClaim) return "ready_to_claim";
 
-  const resolved = related.length === 3 && related.every(position => position.lifecycle === "resolved" || position.lifecycle === "cancelled");
-  const fullyReconciled = related.length === 3 && related.every(position => position.holdings.length === 2 &&
+  const resolved = related.length === markets.size && related.every(position => position.lifecycle === "resolved" || position.lifecycle === "cancelled");
+  const fullyReconciled = related.length === markets.size && related.every(position => position.holdings.length === 2 &&
     position.holdings.every(holding => holding.status === "matched" && zero(holding.quantity)));
   if (resolved && fullyReconciled) return "complete";
   return "open";

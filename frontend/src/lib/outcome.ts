@@ -2,7 +2,7 @@ import type { OutcomeRouteView } from "@paritypilot/domain";
 
 /**
  * The outcome a recorded position backs, or null for a basket. A position that buys YES on one leg backs that
- * leg; one that buys NO on two legs backs the leg it leaves out.
+ * leg; one that buys NO on every leg but one backs the leg it leaves out.
  */
 export function backedOutcome(legs: readonly { status: string }[], strategy: "yes" | "no" | undefined): number | null {
   const skipped = legs.flatMap((leg, index) => leg.status === "skipped" ? [index] : []);

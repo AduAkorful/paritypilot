@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import { DEFAULT_BUDGET_MICRO, MAX_BUDGET_MICRO, SCANNER_MAX_AGE_SECONDS, type HistoricalClosePrices, type MarketHistoryWindow, type OutcomeBoardView, type OutcomeQuoteView, type ScannerCatalog, type ScannerHistory, type ScannerMarket, type ScannerRow, type ScannerSizing, type Strategy, type ParityReport, type PublicStats } from "@paritypilot/domain";
 import { backendOrigin } from "../backend-origin";
 import { quoteFreshness } from "../wallet/quote-freshness";
@@ -84,7 +85,7 @@ export async function readLastRecordedPrices(options: Options & { group: string 
   const price = result.price;
   if (result.groupAddress !== options.group || !Number.isSafeInteger(result.cutoffUnix) ||
       (price !== null && (!Number.isSafeInteger(price.observedAtUnix) || !/^\d+$/.test(price.slot) ||
-        !Array.isArray(price.outcomeLabels) || price.outcomeLabels.length !== 3 || !Array.isArray(price.yesPrices) || price.yesPrices.length !== 3 ||
+        !Array.isArray(price.outcomeLabels) || !supportedOutcomeCount(price.outcomeLabels.length) || !Array.isArray(price.yesPrices) || price.yesPrices.length !== price.outcomeLabels.length ||
         price.yesPrices.some(value => !Number.isFinite(value) || value < 0 || value > 1)))) {
     throw new ScannerRequestError(502, "Historical prices did not match the selected market.");
   }

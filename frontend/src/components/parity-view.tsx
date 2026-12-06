@@ -63,7 +63,7 @@ export function ParityView({ initial }: { initial: InitialParity | null }) {
       <div className="mk-head">
         <div>
           <h1 className="title">Monitor</h1>
-          <p className="sub"><span>One outcome has to win, so a market&rsquo;s three YES prices should add up to 100%. This is how far each one sits from it.</span></p>
+          <p className="sub"><span>One outcome has to win, so a market&rsquo;s YES prices should add up to 100%. This is how far each one sits from it.</span></p>
         </div>
         {report.phase === "ready" ? (
           <span className={report.refreshError ? "ac-updated" : "pulse-dot"}>Updated {formatUtcTime(report.data.asOfUnix)}</span>
@@ -208,7 +208,7 @@ function favours(driftPpm: number | null | undefined): string | null {
 }
 
 /**
- * Where the sum of the three YES prices sits against 100%: left of the mark is under, right is over.
+ * Where the sum of a market's YES prices sits against 100%: left of the mark is under, right is over.
  * The scale stops at ±10 points; a wider gap is pinned to the end and drawn as an arrow.
  */
 function Gauge({ driftPpm, muted = false }: { driftPpm: number | null; muted?: boolean }) {
@@ -310,10 +310,10 @@ function HowToRead() {
     <section className="card mn-how" aria-labelledby="monitor-how">
       <div>
         <h2 id="monitor-how">How to read this</h2>
-        <p>Each outcome trades on its own pm-AMM curve, so nothing forces the three YES prices to add up to 100%. The gap is where a basket can lock in a result.</p>
+        <p>Each outcome trades on its own pm-AMM curve, so nothing forces a market&rsquo;s YES prices to add up to 100%. The gap is where a basket can lock in a result.</p>
         <div className="mn-key">
           <Gauge driftPpm={42_000} />
-          <p>Example: the three prices add up to 104.2%, so the dot sits 4.2 points right of the 100% mark.</p>
+          <p>Example: a market&rsquo;s prices add up to 104.2%, so the dot sits 4.2 points right of the 100% mark.</p>
         </div>
       </div>
       <ul>

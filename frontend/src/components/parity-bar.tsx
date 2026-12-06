@@ -20,7 +20,7 @@ function usable(outcomes: readonly ParityOutcome[]): number[] | null {
   return prices;
 }
 
-export const outcomeClass = (index: number) => `o${(index % 3) + 1}`;
+export const outcomeClass = (index: number) => `o${(index % 8) + 1}`;
 
 /** One decimal, e.g. 0.412 → "41.2". Display only. */
 export function pricePoints(price: number | null): string {
