@@ -7,10 +7,13 @@ type SigningRequest = {
   isCurrent: () => boolean;
 };
 export type TransactionApprover = (transaction: Transaction, isCurrent: () => boolean) => Promise<Transaction> | Transaction;
+/** Approves several transactions in one wallet prompt and returns them signed, in the same order. */
+export type TransactionBatchApprover = (transactions: Transaction[], isCurrent: () => boolean) => Promise<Transaction[]> | Transaction[];
 
 type BrowserSigner = {
   publicKey: { toBase58(): string } | null;
   signTransaction?(transaction: Transaction): Promise<Transaction>;
+  signAllTransactions?(transactions: Transaction[]): Promise<Transaction[]>;
 };
 const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((value, index) => value === b[index]);
 
@@ -39,6 +42,42 @@ export async function signBrowserLegacy(request: SigningRequest, provider: Brows
   const signed = await provider.signTransaction(transaction);
   if (provider.publicKey?.toBase58() !== request.wallet) throw new Error("Wallet changed during signing.");
   return verify(request, signed, message);
+}
+/** The guest key signs each transaction of a batch; there is no prompt to share. */
+export function signGuestLegacyBatch(requests: readonly SigningRequest[], secret: Uint8Array): Transaction[] {
+  return requests.map(request => signGuestLegacy(request, secret));
+}
+/** One wallet prompt for several transactions. Every one that comes back is held to the exact message that was sent. */
+export async function signBrowserLegacyBatch(requests: readonly SigningRequest[], provider: BrowserSigner): Promise<Transaction[]> {
+  const wallet = requests[0]?.wallet;
+  if (!wallet || requests.some(request => request.wallet !== wallet)) throw new Error("One wallet has to sign every transaction of an approval.");
+  const prepared = requests.map(prepare);
+  if (provider.publicKey?.toBase58() !== wallet || typeof provider.signAllTransactions !== "function") throw new Error("This wallet cannot sign several transactions in one approval.");
+  const signed = await provider.signAllTransactions(prepared.map(item => item.transaction));
+  if (provider.publicKey?.toBase58() !== wallet) throw new Error("Wallet changed during signing.");
+  if (!Array.isArray(signed) || signed.length !== requests.length) throw new Error("Wallet returned a different number of transactions than it was asked to sign.");
+  return requests.map((request, index) => verify(request, signed[index]!, prepared[index]!.message));
+}
+
+/** Bind one wallet approval to several exact prepared legacy messages and one expiry. */
+export async function authorizePreparedLegacyBatch(input: {
+  wallet: string; expiresAtMs: number; signal: AbortSignal; isCurrent: () => boolean;
+  items: ReadonlyArray<{ unsignedTransaction: string; verifyTerms: (transaction: Transaction) => void }>;
+  signTransactions: TransactionBatchApprover;
+}): Promise<string[]> {
+  const isCurrent = () => input.isCurrent() && !input.signal.aborted && Date.now() < input.expiresAtMs;
+  if (!isCurrent()) throw new Error("Wallet session or preparation expired.");
+  if (input.items.length < 2) throw new Error("An approval for several buys needs at least two.");
+  const requests = input.items.map(item => {
+    const transaction = Transaction.from(Uint8Array.from(atob(item.unsignedTransaction), char => char.charCodeAt(0)));
+    item.verifyTerms(transaction);
+    return { transaction, wallet: input.wallet, isCurrent };
+  });
+  const prepared = requests.map(prepare);
+  if (new Set(prepared.map(item => btoa(String.fromCharCode(...item.message)))).size !== prepared.length) throw new Error("Two buys of this approval are the same transaction.");
+  const signed = await input.signTransactions(prepared.map(item => item.transaction), isCurrent);
+  if (!Array.isArray(signed) || signed.length !== requests.length) throw new Error("Wallet returned a different number of transactions than it was asked to sign.");
+  return requests.map((request, index) => btoa(String.fromCharCode(...verify(request, signed[index]!, prepared[index]!.message).serialize())));
 }
 
 /** Bind a separate wallet approval to the exact prepared legacy message and expiry. */

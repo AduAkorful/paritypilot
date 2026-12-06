@@ -1,7 +1,7 @@
 import type { ManualLegPreview } from "@paritypilot/protocol";
 import { requestBasketTracking, submitWalletTransaction } from "./basket-auth";
 import { verifyPredictAtomicBuys, verifyPredictTransaction } from "./predict-transaction";
-import { authorizePreparedLegacy, authorizePreparedSubmission, type TransactionApprover } from "./transaction-signing";
+import { authorizePreparedLegacy, authorizePreparedLegacyBatch, authorizePreparedSubmission, type TransactionApprover, type TransactionBatchApprover } from "./transaction-signing";
 
 type Session = Omit<Parameters<typeof requestBasketTracking>[0], "body">;
 type PreparedLeg = {
@@ -74,6 +74,64 @@ export async function authorizeDevnetLeg(
       signedTransaction,
     },
   }) as Promise<Submission>;
+}
+
+/** The most buys one wallet approval covers; the server refuses more. */
+export const BATCH_MAX_BUYS = 4;
+export type PreparedBatch = { id: string; version: number; legs: PreparedLeg[] };
+/** A buy the wallet has signed and the page has not sent yet. */
+export type SignedBuy = { leg: number; attemptId: string; signedTransaction: string; inputMicro: string; transactionProof: boolean };
+
+/** Prepares the next `count` buys of a basket, starting at `leg`, for one wallet approval. */
+export async function prepareDevnetBatch(session: Session, id: string, version: number, leg: number, count: number, strategy: "yes" | "no" = "no"): Promise<PreparedBatch> {
+  if (!Number.isSafeInteger(count) || count < 2 || count > BATCH_MAX_BUYS) throw new Error("One approval covers two to four buys.");
+  const result = await requestBasketTracking({ ...session, body: { action: "prepare_devnet_batch", id, version, leg, count } }) as { legs?: PreparedLeg[] };
+  const legs = Array.isArray(result.legs) ? result.legs : [];
+  const now = Date.now();
+  const sound = legs.length === count && legs.every((item, index) => {
+    const { preview } = item, batch = preview.batch;
+    return preview.wallet === session.wallet && preview.id === id && preview.version === version && (preview.strategy ?? "no") === strategy &&
+      preview.simulationOnly && preview.expiresAtMs > now && typeof item.attemptId === "string" &&
+      (index === 0 ? preview.legIndex === leg : preview.legIndex > legs[index - 1]!.preview.legIndex) &&
+      !!batch && batch.index === index && batch.size === count && Number.isSafeInteger(batch.sendByMs) && batch.sendByMs >= preview.expiresAtMs &&
+      preview.expiresAtMs === legs[0]!.preview.expiresAtMs && batch.sendByMs === legs[0]!.preview.batch?.sendByMs;
+  });
+  if (!sound || new Set(legs.map(item => item.attemptId)).size !== count) throw new Error("The prepared buys are stale or belong to a different basket or wallet.");
+  return { id, version, legs };
+}
+
+/**
+ * One wallet approval for every buy of a prepared batch. Nothing is sent here: the signed buys are returned
+ * so the run can send them one at a time, each after the one before it has confirmed.
+ */
+export async function authorizeDevnetBatch(session: Session, prepared: PreparedBatch, isCurrent: () => boolean, signTransactions: TransactionBatchApprover): Promise<SignedBuy[]> {
+  const first = prepared.legs[0];
+  if (!first || prepared.legs.some(item => item.preview.wallet !== session.wallet)) throw new Error("Preparation belongs to a different wallet.");
+  const sessionIsCurrent = () => isCurrent() && session.isCurrent?.() !== false;
+  const signed = await authorizePreparedLegacyBatch({
+    wallet: session.wallet, signal: session.signal, expiresAtMs: first.preview.expiresAtMs, isCurrent: sessionIsCurrent, signTransactions,
+    items: prepared.legs.map(({ preview, unsignedTransaction }) => ({
+      unsignedTransaction,
+      verifyTerms: transaction => verifyPredictTransaction(transaction, { action: "buy", wallet: session.wallet,
+        market: preview.marketAddress, authority: preview.creatorAuthority, mint: preview.outputMint, strategy: preview.strategy,
+        input: preview.inputMicro, minimum: preview.minimumOutputMicro }),
+    })),
+  });
+  return prepared.legs.map((item, index) => ({
+    leg: item.preview.legIndex, attemptId: item.attemptId, signedTransaction: signed[index]!, inputMicro: item.preview.inputMicro,
+    transactionProof: item.transactionProof === true,
+  }));
+}
+
+/** Sends one buy that was signed in a batch. The server checks it again before it goes out. */
+export async function submitSignedBuy(session: Session, id: string, buy: SignedBuy, isCurrent: () => boolean): Promise<Submission> {
+  const sessionIsCurrent = () => isCurrent() && session.isCurrent?.() !== false;
+  const body = { action: "submit_devnet_leg", id, attemptId: buy.attemptId, signedTransaction: buy.signedTransaction };
+  if (buy.transactionProof) return submitWalletTransaction({ ...session, isCurrent: sessionIsCurrent, body }, "/wallet/baskets") as Promise<Submission>;
+  if (new URL(session.backend).protocol === "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(new URL(session.backend).hostname)) {
+    throw new Error("Hosted trade preparation requires transaction verification.");
+  }
+  return requestBasketTracking({ ...session, isCurrent: sessionIsCurrent, body }) as Promise<Submission>;
 }
 
 type PreparedReduction = {

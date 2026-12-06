@@ -3,7 +3,7 @@ import { assertDevnetSendAllowed, type NetworkConfig } from "@paritypilot/protoc
 import type { Transaction } from "@solana/web3.js";
 import { backendOrigin } from "../backend-origin";
 import type { BrowserWalletProvider } from "./phantom";
-import { signGuestLegacy, signBrowserLegacy } from "./transaction-signing";
+import { signGuestLegacy, signGuestLegacyBatch, signBrowserLegacy, signBrowserLegacyBatch } from "./transaction-signing";
 
 type ExecutionBinding = {
   session: WalletSession;
@@ -72,5 +72,26 @@ export function bindWalletExecution(input: ExecutionBinding) {
       if (!provider) throw new Error("The connected wallet is unavailable.");
       return signBrowserLegacy(request, provider);
     },
+    /** Signs several transactions with one wallet approval. Check `canSignBatch` before offering it. */
+    signTransactions: async (transactions: Transaction[], preparationIsCurrent?: () => boolean) => {
+      const canSign = () => isCurrent() && preparationIsCurrent?.() !== false;
+      const assertCanSign = () => {
+        if (!canSign()) throw new Error("Wallet session changed or preparation expired.");
+      };
+      assertCanSign();
+      const genesisHash = await input.readGenesisHash();
+      assertDevnetSendAllowed({ ...input.network, genesisHash });
+      assertCanSign();
+      const requests = transactions.map(transaction => ({ transaction, wallet, isCurrent: canSign }));
+      if (session.kind === "guest") {
+        const secret = input.guestSecret();
+        if (!secret) throw new Error("Guest wallet is unavailable.");
+        return signGuestLegacyBatch(requests, secret);
+      }
+      const provider = input.browserProvider();
+      if (!provider) throw new Error("The connected wallet is unavailable.");
+      return signBrowserLegacyBatch(requests, provider);
+    },
+    canSignBatch: () => session.kind === "guest" || typeof input.browserProvider()?.signAllTransactions === "function",
   };
 }

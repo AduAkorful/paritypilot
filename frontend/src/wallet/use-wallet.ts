@@ -52,6 +52,8 @@ export type WalletView = {
   signAlertSettingsMessage: (message: string) => Promise<Uint8Array>;
   signOperatorMessage: (message: string) => Promise<Uint8Array>;
   executionAuthorization: (session: WalletSession, backend: string, signal: AbortSignal) => Promise<ReturnType<typeof bindWalletExecution>>;
+  /** Whether the connected browser wallet can sign several transactions in one approval. */
+  signsBatches: () => boolean;
   exportGuestKey: () => Promise<string>;
   importGuest: (secret: string, options?: { replace?: boolean }) => Promise<void>;
 };
@@ -379,6 +381,8 @@ export function useWallet(): WalletView {
     });
   }, [signPurposeMessage]);
 
+  const signsBatches = useCallback(() => sessionRef.current?.kind !== "guest" && typeof providerRef.current?.signAllTransactions === "function", []);
+
   const exportGuestKey = useCallback(async () => {
     const current = sessionRef.current;
     if (current?.kind !== "guest" || !secretRef.current) throw new Error("Only a Guest wallet key can be exported.");
@@ -506,12 +510,12 @@ export function useWallet(): WalletView {
   // One stable object per state change keeps every consumer of the wallet context from re-rendering on unrelated renders.
   return useMemo(() => ({
     signReadMessage, signBasketMessage, signSettlementMessage, signNotificationMessage, signAlertSettingsMessage, signOperatorMessage,
-    executionAuthorization, exportGuestKey, importGuest, networkRefusal, session, balances, balanceError, funding, fundingInFlight,
+    executionAuthorization, signsBatches, exportGuestKey, importGuest, networkRefusal, session, balances, balanceError, funding, fundingInFlight,
     fundingRetryIn, fundingAllowed, status, pendingCount, walletOptions, walletOptionsLoading, refreshWalletOptions, connectingWallet,
     createGuest, connectWallet, recheckWalletNetwork, requestFunds, refreshBalances, forget,
   }), [
     signReadMessage, signBasketMessage, signSettlementMessage, signNotificationMessage, signAlertSettingsMessage, signOperatorMessage,
-    executionAuthorization, exportGuestKey, importGuest, networkRefusal, session, balances, balanceError, funding, fundingInFlight,
+    executionAuthorization, signsBatches, exportGuestKey, importGuest, networkRefusal, session, balances, balanceError, funding, fundingInFlight,
     fundingRetryIn, fundingAllowed, status, pendingCount, walletOptions, walletOptionsLoading, refreshWalletOptions, connectingWallet,
     createGuest, connectWallet, recheckWalletNetwork, requestFunds, refreshBalances, forget,
   ]);

@@ -100,5 +100,14 @@ export function standardWalletProvider(wallet: CompatibleWallet): BrowserWalletP
       if (!result) throw new Error("Wallet did not return a signed transaction.");
       return Transaction.from(result.signedTransaction);
     },
+    // The Wallet Standard takes several inputs in one call, which a wallet shows as one approval.
+    async signAllTransactions(transactions) {
+      const account = devnetAccount();
+      const results = await wallet.features[SIGN_TRANSACTION].signTransaction(...transactions.map(transaction => ({
+        account, chain: SOLANA_DEVNET_CHAIN as typeof SOLANA_DEVNET_CHAIN, transaction: transaction.serialize({ requireAllSignatures: false, verifySignatures: false }),
+      })));
+      if (results.length !== transactions.length) throw new Error("Wallet did not return every signed transaction.");
+      return results.map(result => Transaction.from(result.signedTransaction));
+    },
   };
 }

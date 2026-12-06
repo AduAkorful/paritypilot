@@ -5,6 +5,8 @@ export type BrowserWalletProvider = {
   connect(options?: { onlyIfTrusted?: boolean }): Promise<{ publicKey: { toBase58(): string } }>;
   disconnect(): Promise<void>;
   signTransaction?(transaction: Transaction): Promise<Transaction>;
+  /** Signs several transactions in one wallet prompt, returned in the order they were given. */
+  signAllTransactions?(transactions: Transaction[]): Promise<Transaction[]>;
   signMessage?(message: Uint8Array, display?: "utf8"): Promise<{ signature: Uint8Array }>;
   on?(event: "accountChanged" | "disconnect", handler: (publicKey: { toBase58(): string } | null) => void): void;
   removeListener?(event: "accountChanged" | "disconnect", handler: (publicKey: { toBase58(): string } | null) => void): void;
