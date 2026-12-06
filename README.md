@@ -1,29 +1,32 @@
 # ParityPilot
 
-**Trade a whole multi-outcome market as one basket, and know your worst case before you sign.**
+**The parity layer for PREDICT's multi-outcome markets. Know the least you can get back before you sign.**
 
-ParityPilot keeps three-outcome prediction markets on [PREDICT's pm-AMM](https://predict-pm-amm.dev) adding up to 100%, and pays the people who close the gap. Pick a market and a budget. ParityPilot buys the same side on all three outcomes, shows the lowest payout the basket can return before anything is approved, and tracks the position through resolution and claims.
+On [PREDICT's pm-AMM](https://predict-pm-amm.dev) every outcome of an event trades in its own pool, and nothing ties the pools together. ParityPilot is the layer that does. It prices every way into a market of two to eight outcomes after fees and price impact: one outcome by the cheaper of two ways, or every outcome as a basket. It shows what you pay and the lowest payout before anything is approved, and follows the position through an early sale or resolution and claims.
 
 > Live app: _add the deployed URL here_ · Demo video: _add link here_ · Network: Solana Devnet with test USDC
 
 ## The problem
 
-On PREDICT, each outcome of an event (say "Atlas", "Beacon" or "Comet wins") is its own binary YES/NO market with its own pm-AMM curve. Nothing ties the three prices together, so their YES prices can add up to more or less than 100%.
+On PREDICT, each outcome of an event (say "Atlas", "Beacon" or "Comet wins") is its own binary YES/NO market with its own pm-AMM curve. Nothing ties the prices together, so their YES prices can add up to more or less than 100%. Venues that keep a multi-outcome event in one book let a trader turn a position against one outcome into a position on all the others in one step. PREDICT has no such step, so the work falls to the trader:
 
-That gap is either an opportunity or a trap, and the displayed prices can't tell you which:
-
-- Displayed prices aren't fills. Fees, price impact and slippage decide what three buys actually cost.
-- Buying three legs one at a time can leave you holding one or two legs of a bet you meant to hedge.
-- After resolution you still have to claim each leg and work out what the basket really returned.
+- Backing an outcome has two prices. Buying NO on every other outcome backs it just as buying YES on it does, and the pools price the two separately.
+- Displayed prices aren't fills. Fees, price impact and slippage decide what the buys actually cost; in a small pool the real price can be several times the displayed one.
+- Buying several legs one at a time can leave you holding part of a bet you meant to hedge.
+- After resolution you still have to claim each leg and work out what the position really returned.
 
 ## What ParityPilot does
 
 | | |
 |---|---|
-| **Baskets, not single bets** | A **NO basket** holds NO on every outcome. In a normal resolution exactly one outcome wins, so two NO legs pay out. A **YES basket** holds YES on every outcome, and exactly one leg pays. |
+| **Cheapest way to back one outcome** | Buying YES on an outcome and buying NO on every other are priced for the same amount at risk, and the cheaper one is chosen. The Markets board lists the price per $1.00 of payout for every outcome, so a market is useful whether or not its prices have drifted. |
+| **Baskets** | A **NO basket** holds NO on every outcome. In a normal resolution exactly one outcome wins, so every other NO leg pays out. A **YES basket** holds YES on every outcome, and exactly one leg pays. When the prices drift far enough from 100%, a basket has a minimum profit whichever outcome wins. |
 | **Protected surplus** | Every basket is priced from the pm-AMM's own quote, with protocol fees and a 1% slippage floor. *Protected surplus* is the guaranteed minimum payout minus the exact spend. Markets are ranked by it. The optimistic figure is shown beside it but is never used for ranking. |
 | **Best size, not biggest size** | Price impact means profit rises and then falls with size. ParityPilot searches the budget for the size with the highest guaranteed result. |
-| **Guided execution** | Each leg gets a fresh quote and a simulation against the exact transaction bytes. The guest wallet buys all three with one approval; a connected wallet approves each buy. If a later leg can't be bought profitably, you can finish at a clearly shown small loss that beats the worst case of stopping, or sell what you hold. |
+| **Guided execution** | Each leg gets a fresh quote and a simulation against the exact transaction bytes. The Guest wallet buys every leg with one approval. If a later leg can't be bought profitably, you can finish at a clearly shown small loss that beats the worst case of stopping, or sell what you hold. |
+| **Auto-pilot** | Set a budget per basket, a total budget, a minimum profit and a side. While the tab is open, the Guest wallet buys qualifying baskets as they appear, logs every decision, and stops on a total-spend cap or repeated failures. |
+| **Exit before settlement** | A position's page shows what selling now returns against holding to the result, with a minimum for the sale. |
+| **Who decides the result** | One account, the market's creator, names the winner. Each market shows how many results that creator has named, cancelled or left waiting, and how long they took. |
 | **Positions to claims** | Fills are reconciled from finalized receipts. Claims settle each leg's full balance. Proceeds are allocated first-in, first-out across baskets that share a market, so realized results stay exact. |
 | **Parity monitor** | A public page shows how far each listed market's YES prices sit from 100%, now and over the last 24 hours and 7 days, and how often a protected basket was profitable. Where prices were recorded on both sides, it also shows the gap just before the first buy made through the app and just after the latest. |
 | **Verified activity** | Baskets completed, test USDC traded and claims settled, counted only from finalized receipts that match the execution journal. Wallets the operator declares as their own tests are left out. |
@@ -31,13 +34,13 @@ That gap is either an opportunity or a trap, and the displayed prices can't tell
 
 ## Why it needs pm-AMM
 
-pm-AMM is built for outcome tokens. Its liquidity is shaped for prices that converge to 0 or 1, and it changes as expiry approaches. That makes each binary market good to trade on its own. But each outcome is priced on a separate curve, so a multi-outcome event is really three markets that can drift apart. An order book or LMSR over all outcomes would keep them in sync by construction. On pm-AMM, keeping them in sync needs a layer above the markets. ParityPilot is that layer: it reads every leg's curve state, quotes the exact basket, and trades it as one position. Every completed basket also pulls the legs back toward parity.
+pm-AMM is built for outcome tokens. Its liquidity is shaped for prices that converge to 0 or 1, and it changes as expiry approaches. That makes each binary market good to trade on its own. But each outcome is priced on a separate curve, so a multi-outcome event is really several markets that can drift apart. An order book or LMSR over all outcomes would keep them in sync by construction. On pm-AMM, keeping them in sync needs a layer above the markets. ParityPilot is that layer: it reads every leg's curve state, quotes the exact basket, and trades it as one position. Every completed basket also pulls the legs back toward parity.
 
 ## Why Solana
 
-- A basket is three swaps and three claims. At Solana fees that costs a fraction of a cent: the recorded run below paid 0.000030 SOL in network fees for all six transactions.
+- A three-outcome basket is three swaps and three claims. At Solana fees that costs a fraction of a cent: the recorded run below paid 0.000030 SOL in network fees for all six transactions.
 - Quotes are only worth something while they're fresh. ParityPilot rejects quotes older than five seconds and simulates against the same slot it quoted.
-- A basket does not fit in one transaction: one swap uses about 650,000 to 690,000 compute units, so three exceed the 1,400,000 limit (measured on Devnet with `pnpm measure:basket`). Instead, the guest wallet buys all three with one approval: three transactions sent one after another, each with a fresh price and its own minimum. If one does not go through, the run stops and the holder decides what happens next.
+- A basket does not fit in one transaction: one swap uses about 640,000 to 825,000 compute units depending on the market, so at most two fit under the 1,400,000 limit and three never do (measured on Devnet with `pnpm measure:basket`). Instead, the Guest wallet buys every leg with one approval: one transaction per outcome, sent one after another, each with a fresh price and its own minimum. If one does not go through, the run stops and the holder decides what happens next.
 
 ## Verified devnet activity
 
@@ -60,7 +63,7 @@ At a 10 test USDC budget, the scanner showed a protected surplus of 0.544176. Th
 - **What you sign is what you saw.** The browser decodes each swap and checks the direction, amount and minimum output against the terms on screen before asking your wallet.
 - **Durable sends.** An attempt is written as `broadcasting` before it reaches the RPC, so a crash, a lost response or a second tab can't double-send. Reconciliation uses finalized receipts only.
 - **Listed markets only.** A market is listed either after an operator review of its outcome definitions, resolver, expiry and cancellation rules, signed with an allowlisted key, or (with `CATALOG_AUTO_APPROVE=1`) after automatic onchain checks. Automatically listed markets are labelled as not reviewed by a person, take smaller baskets, and are not listed when their creator has overdue results. A suspension stops new buys. Holders can still sell until trading closes.
-- **No server-held user keys.** External wallets sign in the browser. The optional Guest wallet lives only in the browser and is for test funds.
+- **No server-held user keys.** The Guest wallet is created and kept in the browser, signs there, and is for test funds. Browser-extension wallets are switched off for now.
 
 ## Architecture
 
@@ -93,7 +96,7 @@ Key settings (see [.env.example](.env.example)):
 | `SOLANA_RPC_URL`, `SOLANA_RPC_FALLBACK_URLS` | Primary devnet RPC and a comma-separated list of backups |
 | `SOLANA_WS_URL` | Optional websocket endpoint for live invalidation |
 | `CATALOG_DISCOVERY_SECONDS` | How often to scan the whole program for new market groups (default 300) |
-| `CATALOG_AUTO_APPROVE` | `1` lists third-party three-outcome markets that pass every onchain check, labelled as not reviewed by a person (default off) |
+| `CATALOG_AUTO_APPROVE` | `1` lists third-party markets of two to eight outcomes that pass every onchain check, labelled as not reviewed by a person (default off) |
 | `HOSTED_DEVNET_EXECUTION` | Enable browser trading on every listed market. Automatically listed markets take up to $25 a basket and $50 per wallet; operator-reviewed markets up to $100 a basket |
 | `HOSTED_DEVNET_GROUP` | Optional. Limits new baskets to one market address |
 | `HOSTED_ATOMIC_WALLETS` | Wallet kinds whose one-transaction basket passed measurement; empty keeps it off |
@@ -112,4 +115,4 @@ The suites cover sizing against an exhaustive oracle and price-impact curves, FI
 
 ## Status
 
-ParityPilot runs on Solana Devnet with test USDC. It does not predict outcomes, trade automatically, or guarantee profit. Protected surplus is a guarantee about the basket's payout under normal resolution at the quoted prices, not a promise about future quotes.
+ParityPilot runs on Solana Devnet with test USDC. It does not predict outcomes or guarantee profit, and it trades automatically only when you turn auto-pilot on, within the limits you set. Protected surplus is a guarantee about the basket's payout under normal resolution at the quoted prices, not a promise about future quotes.
