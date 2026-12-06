@@ -16,6 +16,8 @@ export type LimitOrder = {
   atRiskMicro: string;
   /** Trading on the market ends here; an order still open then expires. */
   endUnix: number;
+  /** Fill only once the market's creator has named a result on some market before. A creator with no record keeps the order waiting. */
+  settledCreatorOnly?: boolean;
   createdAtMs: number; status: LimitOrderStatus;
   /** Failed attempts to record the position since the order was placed or last matched. */
   attempts: number;
@@ -68,6 +70,10 @@ export function matchLimitOrder(order: Pick<LimitOrder, "leg" | "limitPricePpm" 
   return best && best.pricePpm <= limit ? best : null;
 }
 
+/** Whether the creator's record lets the order fill now. Without the condition every creator does; with it, an unread record does not. */
+export const creatorAllowsFill = (order: Pick<LimitOrder, "settledCreatorOnly">, creator: { settled: number } | undefined): boolean =>
+  !order.settledCreatorOnly || (creator?.settled ?? 0) > 0;
+
 /** The lowest price either allowed way offers now, for "now 46.3¢" beside an open order. */
 export function currentPricePpm(choice: OutcomeChoiceView | undefined, directAllowed: boolean): bigint | null {
   if (!choice) return null;
@@ -101,7 +107,8 @@ function valid(value: unknown): value is LimitOrder {
   const order = value as Partial<LimitOrder> | null;
   return !!order && typeof order.id === "string" && typeof order.wallet === "string" && typeof order.groupAddress === "string" && typeof order.marketName === "string" &&
     Number.isSafeInteger(order.leg) && typeof order.label === "string" && digits(order.limitPricePpm) !== null && digits(order.atRiskMicro) !== null &&
-    Number.isSafeInteger(order.endUnix) && Number.isSafeInteger(order.createdAtMs) && typeof order.status === "string" && order.status in limitOrderStatusWord;
+    Number.isSafeInteger(order.endUnix) && Number.isSafeInteger(order.createdAtMs) &&
+    (order.settledCreatorOnly === undefined || typeof order.settledCreatorOnly === "boolean") && typeof order.status === "string" && order.status in limitOrderStatusWord;
 }
 
 const patch = (id: string, change: (order: LimitOrder) => LimitOrder) => set(state.orders.map(order => order.id === id ? change(order) : order));

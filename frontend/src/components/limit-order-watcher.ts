@@ -2,7 +2,7 @@
 
 import { useEffect, useSyncExternalStore, type RefObject } from "react";
 import { autopilotStore } from "@/lib/autopilot";
-import { limitOrderStore, matchLimitOrder, type LimitOrder } from "@/lib/limit-orders";
+import { creatorAllowsFill, limitOrderStore, matchLimitOrder, type LimitOrder } from "@/lib/limit-orders";
 import { usdMicro } from "@/lib/money";
 import { centsLabel } from "@/lib/outcome";
 import { readOutcomeQuotes, readScannerMarket } from "@/scanner/client";
@@ -61,6 +61,7 @@ export function useLimitOrderWatcher({ origin, guestKey, walletRef, matchesRef }
             const riskVersion = market.review.resolutionModel === "exactly_one_yes_all_no_on_cancellation" ? market.decisionVersion : undefined;
             const match = matchLimitOrder(order, quotes.outcomes[order.leg], riskVersion !== undefined);
             if (!match) continue;
+            if (!creatorAllowsFill(order, market.creator)) { tell(order, `The limit order for ${what} reached its price, but it waits until the market's creator has named a result on one of their markets.`); continue; }
             const balances = walletRef.current.balances;
             if (balances && balances.solLamports <= 0n) { tell(order, `The limit order for ${what} reached its price, but the wallet needs Devnet SOL to pay network fees.`); continue; }
             if (balances && (balances.musdcMicro ?? 0n) < BigInt(match.view.spendMicro)) {

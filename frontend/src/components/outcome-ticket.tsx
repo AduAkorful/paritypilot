@@ -249,7 +249,7 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
         <button type="button" aria-pressed={mode === "limit"} disabled={busy} onClick={() => setMode("limit")}><b>Limit order</b><span>When the price drops</span></button>
       </div>
       {mode === "limit" ? <LimitOrderForm group={group} marketName={row.name} endUnix={row.endUnix} leg={target} label={label} outcomes={labels.length} amount={amount}
-        choice={choice} comparedMicro={compared} directAllowed={riskVersion !== undefined} connected={session !== null}
+        choice={choice} comparedMicro={compared} directAllowed={riskVersion !== undefined} creator={row.creator} connected={session !== null}
         guestKey={session?.kind === "guest" && session.connectionState === "connected" ? session.publicKey : null} /> : <>
       {route ? <div className="sums">
         <div><span>You pay now</span><b className="num">{usdMicro(route.spendMicro)}</b></div>

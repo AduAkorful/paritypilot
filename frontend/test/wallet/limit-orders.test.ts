@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { OutcomeChoiceView, OutcomeRouteView } from "@paritypilot/domain";
-import { currentPricePpm, limitFromCents, limitOrderProblem, matchLimitOrder } from "../../src/lib/limit-orders";
+import { creatorAllowsFill, currentPricePpm, limitFromCents, limitOrderProblem, matchLimitOrder } from "../../src/lib/limit-orders";
 
 const route = (kind: "direct" | "indirect", pricePpm: string | null): OutcomeRouteView => pricePpm === null
   ? { available: false, route: kind, reason: "No price." }
@@ -48,4 +48,12 @@ test("an order needs a price, at least a dollar at risk, and room among the open
   assert.match(limitOrderProblem({ ...ok, atRiskMicro: 500_000n })!, /at least/);
   assert.match(limitOrderProblem({ ...ok, maxAtRiskMicro: 2_000_000n })!, /more than this market takes/);
   assert.match(limitOrderProblem({ ...ok, openOrders: 5 })!, /Cancel one/);
+});
+
+test("an order that asks for a settled creator waits until the creator has named a result", () => {
+  assert.equal(creatorAllowsFill({}, undefined), true);
+  assert.equal(creatorAllowsFill({ settledCreatorOnly: false }, { settled: 0 }), true);
+  assert.equal(creatorAllowsFill({ settledCreatorOnly: true }, { settled: 0 }), false);
+  assert.equal(creatorAllowsFill({ settledCreatorOnly: true }, undefined), false);
+  assert.equal(creatorAllowsFill({ settledCreatorOnly: true }, { settled: 2 }), true);
 });

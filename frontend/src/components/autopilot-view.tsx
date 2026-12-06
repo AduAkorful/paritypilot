@@ -164,7 +164,7 @@ export function AutopilotView() {
               <li key={order.id} className="card ap-entry">
                 <span className={`chip${ORDER_TONE[order.status] ?? ""}`}>{limitOrderStatusWord[order.status]}</span>
                 <div>
-                  <p><b>{order.label}</b> on <Link href={`/market/${order.groupAddress}?back=${order.leg}`}>{order.marketName}</Link>: buy when $1.00 of payout costs <span className="num">{centsLabel(order.limitPricePpm)}</span> or less, with {usdMicro(order.atRiskMicro)} at risk.
+                  <p><b>{order.label}</b> on <Link href={`/market/${order.groupAddress}?back=${order.leg}`}>{order.marketName}</Link>: buy when $1.00 of payout costs <span className="num">{centsLabel(order.limitPricePpm)}</span> or less, with {usdMicro(order.atRiskMicro)} at risk{order.settledCreatorOnly ? ", only once the creator has named a result before" : ""}.
                     {order.filledPricePpm ? <> {order.status === "filled" ? "Filled" : "Matched"} at <span className="num">{centsLabel(order.filledPricePpm)}</span> by buying {order.filledRoute === "direct" ? "YES" : "NO on the others"}.</> : null}
                     {order.note ? ` ${order.note}` : ""}</p>
                   <small className="num">Placed {formatUtcShortDateTime(Math.floor(order.createdAtMs / 1000))}{order.status === "open" ? ` · expires when trading closes, ${formatUtcShortDateTime(order.endUnix)}` : ""}</small>
