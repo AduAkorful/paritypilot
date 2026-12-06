@@ -1,4 +1,5 @@
 import { openDatabase } from "./db.js";
+import { CachedCatalogStore } from "./catalog/cached-store.js";
 import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { OutcomeBoardView } from "@paritypilot/domain";
 import { PublicKey } from "@solana/web3.js";
@@ -52,7 +53,8 @@ const network = loadNetworkConfig();
 const port = Number(process.env.PORT ?? 4000);
 const useDatabase = process.env.CATALOG_STORE === "database";
 const db = useDatabase ? openDatabase() : null;
-const service = new CatalogService(db ? new PrismaCatalogStore(db) : new MemoryCatalogStore(), { programId: network.programId, collateralMint: network.collateralMint }, useDatabase ? "database" : "memory");
+const cachedStore = db ? new CachedCatalogStore(new PrismaCatalogStore(db), undefined, () => { process.stderr.write("catalog_flush_failed\n"); }) : null;
+const service = new CatalogService(cachedStore ?? new MemoryCatalogStore(), { programId: network.programId, collateralMint: network.collateralMint }, useDatabase ? "database" : "memory");
 const audience = process.env.OPERATOR_AUTH_AUDIENCE ?? "";
 const auth = db && process.env.DATABASE_URL && validAudience(audience) && operatorAllowlist().size > 0 && network.cluster === "devnet" && network.programId === PREDICT_PROGRAM_ID && network.collateralMint === DEVNET_MUSDC_MINT
   ? new OperatorAuth(new PrismaChallengeStore(db), audience, (key) => isOperator(key))
@@ -428,6 +430,7 @@ async function stop() {
   }, 25_000).unref();
   const closed = new Promise<void>(resolve => server.close(() => resolve()));
   await Promise.allSettled([closed, refreshInFlight, discoveryInFlight, accountWatch?.stop(), ...secondaryInFlight.values()]);
+  try { await cachedStore?.close(); } catch { process.stderr.write("catalog_flush_failed\n"); }
   try { await db?.$disconnect(); }
   finally { clearTimeout(deadline); }
 }

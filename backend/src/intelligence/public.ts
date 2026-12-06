@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { DEFAULT_BUDGET_MICRO, paritySpark, rankParity, signedDriftPpm, summarizeParityWindow, type BasketEffect, type ParityMarket, type ParityReport, type PublicStats } from "@paritypilot/domain";
+import { DEFAULT_BUDGET_MICRO, paritySpark, rankParity, signedDriftPpm, summarizeParityWindow, type BasketEffect, type ParityMarket, type MarketHistoryPoint, type ParityReport, type PublicStats } from "@paritypilot/domain";
 import type { NetworkConfig } from "@paritypilot/protocol";
 import { reviewedBy } from "../catalog/auto-approval.js";
 import type { CatalogService } from "../catalog/service.js";
@@ -11,8 +11,10 @@ import { decodeObservation, type MarketIntelligence } from "./history.js";
 const CACHE_SECONDS = 60;
 const DAY = 86_400;
 const WEEK = 7 * DAY;
-// One 15-second bucket every two minutes keeps a week to about 5,000 rows per market.
-const WEEK_SAMPLE_SECONDS = 120;
+// The windows are summaries, so they read a sample: one reading a minute for the day (the readings that carry
+// the sized quotes) and one every ten minutes for the week. That is about 2,400 rows a market in all.
+const DAY_SAMPLE_SECONDS = 60;
+const WEEK_SAMPLE_SECONDS = 600;
 const ROW_LIMIT = 5_000;
 const MARKET_LIMIT = 50;
 // A price counts as "before" or "after" a buy only if it was recorded within this long of it.
@@ -28,9 +30,12 @@ type ObservationRow = { groupAddress: string; observedAtUnix: number; slot: stri
  */
 export class PublicMetrics {
   private readonly cache = new Map<"parity" | "stats", { atUnix: number; value: Promise<unknown> }>();
+  // Decoded readings per market, kept between reports so each report reads only what was recorded since the last.
+  private readonly series = new Map<string, { day: MarketHistoryPoint[]; week: MarketHistoryPoint[] }>();
 
   constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig,
-    private readonly history: MarketIntelligence, private readonly now = () => Math.floor(Date.now() / 1000)) {}
+    private readonly history: MarketIntelligence, private readonly now = () => Math.floor(Date.now() / 1000),
+    private readonly sampleSeconds = { day: DAY_SAMPLE_SECONDS, week: WEEK_SAMPLE_SECONDS }) {}
 
   parity(): Promise<ParityReport> { return this.cached("parity", () => this.computeParity()) as Promise<ParityReport>; }
   stats(): Promise<PublicStats> { return this.cached("stats", () => this.computeStats()) as Promise<PublicStats>; }
@@ -46,6 +51,26 @@ export class PublicMetrics {
     return value;
   }
 
+  /** The sampled readings of one window, oldest first. Only rows newer than the ones already held are read. */
+  private async window(group: string, kind: "day" | "week", span: number, sampleSeconds: number, now: number) {
+    const held = this.series.get(group) ?? { day: [], week: [] };
+    this.series.set(group, held);
+    const points = held[kind];
+    const after = Math.max(now - span, points.at(-1)?.observedAtUnix ?? 0);
+    const rows = await this.db.$queryRaw<ObservationRow[]>`
+      SELECT "groupAddress", "observedAtUnix", "slot", "fingerprint", "payload", "payloadHash"
+      FROM "MarketObservation"
+      WHERE "groupAddress" = ${group} AND "observedAtUnix" > ${after} AND "observedAtUnix" <= ${now}
+        AND "bucketUnix" % ${sampleSeconds} = 0
+      ORDER BY "observedAtUnix" ASC
+      LIMIT ${ROW_LIMIT + 1}`;
+    for (const row of rows.slice(0, ROW_LIMIT)) points.push(decodeObservation({ ...row, observedAtUnix: Number(row.observedAtUnix) }));
+    const expired = points.findIndex(point => point.observedAtUnix > now - span);
+    points.splice(0, expired === -1 ? points.length : expired);
+    // A window cut short here is completed by the next report, which continues from the last reading held.
+    return { points, truncated: rows.length > ROW_LIMIT };
+  }
+
   private async computeParity(): Promise<ParityReport> {
     const now = this.now();
     const budgetMicro = DEFAULT_BUDGET_MICRO.toString();
@@ -55,28 +80,22 @@ export class PublicMetrics {
       if (visible.length >= MARKET_LIMIT) break;
       if (await this.history.isPublic(record.groupAddress)) visible.push(record);
     }
+    const shown = new Set(visible.map(record => record.groupAddress));
+    for (const group of this.series.keys()) if (!shown.has(group)) this.series.delete(group);
     const markets: ParityMarket[] = [];
     for (const record of visible) {
       const group = record.groupAddress;
       const approval = [...await this.catalog.approvals(group)].reverse().find(event => event.newStatus === "approved" && event.fingerprint === record.approvedFingerprint);
-      const [dayRows, weekRows] = await Promise.all([
-        this.db.marketObservation.findMany({
-          where: { groupAddress: group, observedAtUnix: { gt: now - DAY, lte: now } },
-          orderBy: { observedAtUnix: "desc" }, take: ROW_LIMIT * 2 + 1,
+      const [dayWindow, weekWindow, latestRow] = await Promise.all([
+        this.window(group, "day", DAY, this.sampleSeconds.day, now),
+        this.window(group, "week", WEEK, this.sampleSeconds.week, now),
+        this.db.marketObservation.findFirst({
+          where: { groupAddress: group, observedAtUnix: { gt: now - LIVE_SECONDS, lte: now } }, orderBy: { observedAtUnix: "desc" },
           select: { groupAddress: true, observedAtUnix: true, slot: true, fingerprint: true, payload: true, payloadHash: true },
         }),
-        this.db.$queryRaw<ObservationRow[]>`
-          SELECT "groupAddress", "observedAtUnix", "slot", "fingerprint", "payload", "payloadHash"
-          FROM "MarketObservation"
-          WHERE "groupAddress" = ${group} AND "observedAtUnix" > ${now - WEEK} AND "observedAtUnix" <= ${now}
-            AND "bucketUnix" % ${WEEK_SAMPLE_SECONDS} = 0
-          ORDER BY "observedAtUnix" DESC
-          LIMIT ${ROW_LIMIT + 1}`,
       ]);
-      const dayLimit = ROW_LIMIT * 2;
-      const day = dayRows.slice(0, dayLimit).reverse().map(decodeObservation);
-      const week = weekRows.slice(0, ROW_LIMIT).reverse().map(row => decodeObservation({ ...row, observedAtUnix: Number(row.observedAtUnix) }));
-      const latest = day.at(-1);
+      const day = dayWindow.points, week = weekWindow.points;
+      const latest = latestRow ? decodeObservation(latestRow) : day.at(-1);
       const current = latest?.yesPrices && now - latest.observedAtUnix <= LIVE_SECONDS
         ? { observedAtUnix: latest.observedAtUnix, driftPpm: signedDriftPpm(latest.yesPrices) } : null;
       markets.push({
@@ -84,8 +103,8 @@ export class PublicMetrics {
         open: now < record.endUnix && record.approvalStatus === "approved",
         current,
         windows: {
-          "24h": summarizeParityWindow(day, budgetMicro, dayRows.length > dayLimit),
-          "7d": summarizeParityWindow(week, budgetMicro, weekRows.length > ROW_LIMIT),
+          "24h": summarizeParityWindow(day, budgetMicro, dayWindow.truncated),
+          "7d": summarizeParityWindow(week, budgetMicro, weekWindow.truncated),
         },
         spark: paritySpark(day, now),
         basketEffect: await this.basketEffect(group, now),

@@ -16,6 +16,7 @@ export function historyWindow(value: unknown): keyof typeof HISTORY_WINDOWS {
 }
 export class MarketIntelligence {
   constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly now = () => Math.floor(Date.now()/1000)) {}
+  private readonly lastBucket = new Map<string, number>();
   async capture(observed: number | readonly number[], priced: readonly CatalogReadRow[] = []) {
     const byGroup = new Map(priced.map(row => [row.group.groupAddress, row]));
     const times = new Set(typeof observed === "number" ? [observed] : observed);
@@ -26,7 +27,9 @@ export class MarketIntelligence {
       if (!g || !times.has(g.observedAtUnix) || record.programId !== this.network.programId || !supportedOutcomeCount(g.legs.length) || g.legs.some(l=>l.collateralMint!==this.network.collateralMint)) continue;
       const observedAtUnix = g.observedAtUnix;
       const bucketUnix = Math.floor(observedAtUnix / 15) * 15;
-      if (await this.db.marketObservation.findUnique({ where: { groupAddress_bucketUnix: { groupAddress: g.groupAddress, bucketUnix } }, select: { id: true } })) continue;
+      // This process is the only recorder, so the last bucket it wrote says whether this one is taken; after a
+      // restart the unique index turns a repeat into a skipped insert.
+      if (this.lastBucket.get(g.groupAddress) === bucketUnix) continue;
       const review = record.approvedFingerprint !== null && record.approvedFingerprint === record.latest?.fingerprint && (await this.catalog.approvals(g.groupAddress)).some(a=>a.newStatus==="approved"&&a.fingerprint===record.approvedFingerprint&&a.reviewEvidence);
       const q = record.quote?.quotedAtUnix === observedAtUnix && record.quote.observationSlot === g.slot ? record.quote : null;
       const pricedRow = byGroup.get(g.groupAddress);
@@ -50,6 +53,7 @@ export class MarketIntelligence {
       const quoteSnapshot = coherent?.quoteSnapshot && groupFingerprint(coherent.group) === groupFingerprint(g) ? JSON.stringify(coherent.quoteSnapshot) : null;
       const quoteSnapshotHash = quoteSnapshot ? createHash("sha256").update(quoteSnapshot).digest("hex") : null;
       const result=await createSkippingDuplicates(row => this.db.marketObservation.create(row), [{id:randomUUID(),groupAddress:g.groupAddress,observedAtUnix,bucketUnix,slot:g.slot,fingerprint:point.fingerprint,payload,quoteSnapshot,quoteSnapshotHash,payloadHash:createHash("sha256").update(payload).digest("hex")}]);
+      this.lastBucket.set(g.groupAddress, bucketUnix);
       captured+=result.count;
     }
     return {captured,groupsTruncated:records.length>1000};
