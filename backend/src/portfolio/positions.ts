@@ -91,8 +91,11 @@ export class WalletPositionOverview {
       select: { id: true, groupAddress: true, budgetMicro: true, strategy: true, createdAt: true, legs: true, targetLeg: true },
     });
     const page = plans.slice(0, BASKET_PAGE);
+    // A position that backs one outcome holds nothing on it, so its name cannot come from the wallet's holdings.
+    const outcomeLabels = new Map<string, string>();
     const groupNames = new Map(await Promise.all([...new Set(page.map(plan => plan.groupAddress))].map(async address => {
       const record = await this.catalog.get(address);
+      if (record) for (const [index, leg] of record.legAddresses.entries()) { const label = record.outcomeLabels[index]?.trim(); if (label) outcomeLabels.set(leg, label); }
       return [address, record?.name.trim() || null] as const;
     })));
     const records = await this.db.manualBasket.findMany({ where: { wallet, id: { in: page.map(plan => plan.id) } } });
@@ -106,6 +109,7 @@ export class WalletPositionOverview {
           if (basket.id === plan.id && basket.wallet === wallet && supportedOutcomeCount(basket.legs.length)) {
             return { id: plan.id, groupAddress: plan.groupAddress, budgetMicro: plan.budgetMicro, ...(plan.strategy === "yes" ? { strategy: "yes" as const } : {}),
               groupName: groupNames.get(plan.groupAddress) ?? null, createdAtUnix: Math.floor(plan.createdAt.getTime() / 1000),
+              legLabels: basket.legs.map(leg => outcomeLabels.get(leg.address) ?? null),
               version: record.version, basket, status: manualBasketStatus(basket), sale: await this.sale(wallet, plan, basket, nowUnix, browserScope) };
           }
         } catch { /* Preserve the plan when its workflow state is unavailable. */ }

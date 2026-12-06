@@ -325,7 +325,7 @@ function BasketCard({ basket, section, markets }: LedgerRow & { markets: Portfol
   const used = legs ? legs.filter(leg => leg.status !== "skipped") : null;
   const total = used?.length ?? 3;
   const target = legs ? backedOutcome(legs, basket.strategy) : null;
-  const targetLabel = target === null || !legs ? null : markets.find(row => row.market === legs[target]!.address)?.label ?? `Outcome ${target + 1}`;
+  const targetLabel = target === null || !legs ? null : basket.legLabels?.[target] ?? markets.find(row => row.market === legs[target]!.address)?.label ?? `Outcome ${target + 1}`;
   const stage = basketStage(basket, section, bought, total, target !== null);
   const claims = basketClaimMarkets(basket, markets);
   // A claim collects the wallet's whole balance on an outcome, so the figure is labelled as a wallet total, not as this basket's share.
@@ -356,7 +356,7 @@ function BasketCard({ basket, section, markets }: LedgerRow & { markets: Portfol
                 {legs.map((leg, index) => {
                   if (leg.status === "skipped") return null;
                   const market = markets.find(row => row.market === leg.address);
-                  return <li key={leg.address}><span>{target !== null ? `${(basket.strategy ?? "no").toUpperCase()} ` : ""}{market?.label ?? `Outcome ${index + 1}`}</span><span>{legWords[leg.status] ?? leg.status.replaceAll("_", " ")}</span></li>;
+                  return <li key={leg.address}><span>{target !== null ? `${(basket.strategy ?? "no").toUpperCase()} ` : ""}{basket.legLabels?.[index] ?? market?.label ?? `Outcome ${index + 1}`}</span><span>{legWords[leg.status] ?? leg.status.replaceAll("_", " ")}</span></li>;
                 })}
               </ol>
             ) : null}

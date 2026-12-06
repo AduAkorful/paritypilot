@@ -43,6 +43,8 @@ export type PortfolioBasket = {
   /** Optional for compatibility with older authenticated Positions responses. */
   groupName?: string | null;
   createdAtUnix?: number | null;
+  /** The name of each outcome, in the order of the basket's buys. Null where the catalog has no name. */
+  legLabels?: (string | null)[];
   version: number;
   /** Present for a complete basket on a market that is trading and priced. */
   sale?: BasketSaleQuote | null;
@@ -56,6 +58,7 @@ export type PortfolioBasket = {
   /** Optional for compatibility with older authenticated Positions responses. */
   groupName?: string | null;
   createdAtUnix?: number | null;
+  legLabels?: undefined;
   version: null;
   basket: null;
   status: "unavailable";
