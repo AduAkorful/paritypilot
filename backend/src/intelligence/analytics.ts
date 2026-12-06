@@ -10,7 +10,7 @@ import { decodeStoredReceipt } from "../portfolio/service.js";
 import { conversionReport, receiptKey } from "./conversion.js";
 import { decodeObservation, MarketIntelligence, historyWindow, HISTORY_WINDOWS } from "./history.js";
 export class IntelligenceAnalytics {
-  constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly history: MarketIntelligence, private readonly now=()=>Math.floor(Date.now()/1000)) {}
+  constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly history: MarketIntelligence, private readonly now=()=>Math.floor(Date.now()/1000), private readonly writes: PrismaClient = db) {}
   async report(body: Record<string,unknown>): Promise<AnalyticsReport<bigint>> {
     const window=historyWindow(body.window);
     const now=this.now();
@@ -71,7 +71,7 @@ export class IntelligenceAnalytics {
     try{if(typeof wallet!=="string"||new PublicKey(wallet).toBase58()!==wallet)throw Error();}catch{throw new CatalogRequestError("Canonical wallet address required.",400);}
     if(typeof category!=="string"||!ACTIVITY_CATEGORIES.includes(category as ActivityCategory)||typeof reason!=="string"||!reason.trim()||reason.length>500)throw new CatalogRequestError("Choose an activity category and a reason of 1–500 characters.",400);
     const data={wallet:wallet as string,category:category as ActivityCategory,reason:reason.trim(),actor:operator};
-    await this.db.$transaction([this.db.activityClassification.upsert({where:{wallet:data.wallet},create:data,update:data}),this.db.activityClassificationEvent.create({data:{id:randomUUID(),...data}})]);
+    await this.writes.$transaction([this.writes.activityClassification.upsert({where:{wallet:data.wallet},create:data,update:data}),this.writes.activityClassificationEvent.create({data:{id:randomUUID(),...data}})]);
     return {wallet,category:data.category,classificationBasis:"operator_declaration",audited:true};
   }
 }

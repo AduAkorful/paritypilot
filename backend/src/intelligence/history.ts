@@ -23,7 +23,9 @@ export function historyWindow(value: unknown): keyof typeof HISTORY_WINDOWS {
 export class MarketIntelligence {
   constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly now = () => Math.floor(Date.now()/1000),
     private readonly reuse: { answerSeconds: number; heldDayMarkets: number; spacingSeconds: Record<keyof typeof HISTORY_WINDOWS, number> } =
-      { answerSeconds: HISTORY_ANSWER_SECONDS, heldDayMarkets: HELD_DAY_MARKETS, spacingSeconds: HISTORY_SPACING_SECONDS }) {}
+      { answerSeconds: HISTORY_ANSWER_SECONDS, heldDayMarkets: HELD_DAY_MARKETS, spacingSeconds: HISTORY_SPACING_SECONDS },
+    // Readings are written through the connection that records sends, so two connections never write at once.
+    private readonly writes: PrismaClient = db) {}
   private readonly lastBucket = new Map<string, number>();
   private readonly answers = new Map<string, { atUnix: number; value: ScannerHistory }>();
   private readonly days = new Map<string, MarketHistoryPoint[]>();
@@ -62,7 +64,7 @@ export class MarketIntelligence {
       validateHistoryPoint(point); const payload=JSON.stringify(point);
       const quoteSnapshot = coherent?.quoteSnapshot && groupFingerprint(coherent.group) === groupFingerprint(g) ? JSON.stringify(coherent.quoteSnapshot) : null;
       const quoteSnapshotHash = quoteSnapshot ? createHash("sha256").update(quoteSnapshot).digest("hex") : null;
-      const result=await createSkippingDuplicates(row => this.db.marketObservation.create(row), [{id:randomUUID(),groupAddress:g.groupAddress,observedAtUnix,bucketUnix,slot:g.slot,fingerprint:point.fingerprint,payload,quoteSnapshot,quoteSnapshotHash,payloadHash:createHash("sha256").update(payload).digest("hex")}]);
+      const result=await createSkippingDuplicates(row => this.writes.marketObservation.create(row), [{id:randomUUID(),groupAddress:g.groupAddress,observedAtUnix,bucketUnix,slot:g.slot,fingerprint:point.fingerprint,payload,quoteSnapshot,quoteSnapshotHash,payloadHash:createHash("sha256").update(payload).digest("hex")}]);
       this.lastBucket.set(g.groupAddress, bucketUnix);
       captured+=result.count;
     }

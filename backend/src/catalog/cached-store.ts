@@ -20,7 +20,7 @@ export class CachedCatalogStore implements CatalogStore {
   private flushing: Promise<void> = Promise.resolve();
   private readonly timer: NodeJS.Timeout;
 
-  /** `prices` writes the held-back price state. It may use its own connection, so a long write-back does not hold up a send. */
+  /** `prices` writes the held-back price state. It must share the connection that records sends: a second writer fails an open send with "database is locked". */
   constructor(private readonly inner: CatalogStore, flushMs = FLUSH_MS, private readonly onError: (error: unknown) => void = () => {},
     private readonly prices: Pick<CatalogStore, "save"> = inner) {
     this.timer = setInterval(() => { void this.flush().catch(this.onError); }, flushMs);

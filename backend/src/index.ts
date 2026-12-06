@@ -56,9 +56,11 @@ const db = useDatabase ? openDatabase() : null;
 // Prisma runs one query at a time on a connection. Sends, claims and signed reads keep the first to themselves;
 // recorded prices, the reports read from them and the catalog's price write-back share a second, so a report
 // that reads for seconds never holds up a trade or a price pass.
+// INVARIANT: this second connection only reads. Every write goes through `db`, which runs one statement or
+// transaction at a time; a write here met an open send or sale and failed it with "database is locked".
 const backgroundDb = useDatabase ? openDatabase() : null;
 const describeFailure = (error: unknown) => `${(error as { name?: string })?.name ?? "Error"}: ${String((error as { message?: unknown })?.message ?? "").replace(/\s+/g, " ").replace(/[a-z]+:\/\/\S+/gi, "[address]").slice(-200)}`;
-const cachedStore = db && backgroundDb ? new CachedCatalogStore(new PrismaCatalogStore(db), undefined, error => { process.stderr.write(`catalog_flush_failed ${describeFailure(error)}\n`); }, new PrismaCatalogStore(backgroundDb)) : null;
+const cachedStore = db && backgroundDb ? new CachedCatalogStore(new PrismaCatalogStore(db), undefined, error => { process.stderr.write(`catalog_flush_failed ${describeFailure(error)}\n`); }) : null;
 const service = new CatalogService(cachedStore ?? new MemoryCatalogStore(), { programId: network.programId, collateralMint: network.collateralMint }, useDatabase ? "database" : "memory");
 const audience = process.env.OPERATOR_AUTH_AUDIENCE ?? "";
 const auth = db && process.env.DATABASE_URL && validAudience(audience) && operatorAllowlist().size > 0 && network.cluster === "devnet" && network.programId === PREDICT_PROGRAM_ID && network.collateralMint === DEVNET_MUSDC_MINT
@@ -95,10 +97,10 @@ function outcomeBoard(amountMicro: bigint): Promise<OutcomeBoardView> {
   view.catch(() => outcomeBoards.delete(key));
   return view;
 }
-const intelligence = backgroundDb ? new MarketIntelligence(backgroundDb, service, network) : null;
+const intelligence = backgroundDb ? new MarketIntelligence(backgroundDb, service, network, undefined, undefined, db!) : null;
 const alerts = db ? new TrackedMarketAlerts(db,service,(record,budget,nowUnix,strategy)=>scannerQuotes.quote(record,budget,nowUnix,strategy)) : null;
 const pushDelivery = db ? new PushDelivery(db) : null;
-const analytics = backgroundDb && intelligence ? new IntelligenceAnalytics(backgroundDb, service, network, intelligence) : null;
+const analytics = backgroundDb && intelligence ? new IntelligenceAnalytics(backgroundDb, service, network, intelligence, undefined, db!) : null;
 const publicMetrics = backgroundDb && intelligence ? new PublicMetrics(backgroundDb, service, network, intelligence) : null;
 // The Monitor's first report reads a week of readings per market. It is prepared shortly after start, so the
 // first visitor does not wait for it.
@@ -414,7 +416,7 @@ if (retentionDays !== undefined && (!/^\d{1,4}$/.test(retentionDays) || Number(r
 if (db && retentionDays !== undefined) {
   const SECONDS_PER_DAY = 86_400;
   const trim = () => queueSecondary("observation_retention", async () => {
-    await (backgroundDb ?? db).marketObservation.deleteMany({ where: { observedAtUnix: { lt: Math.floor(Date.now() / 1_000) - Number(retentionDays) * SECONDS_PER_DAY } } });
+    await db.marketObservation.deleteMany({ where: { observedAtUnix: { lt: Math.floor(Date.now() / 1_000) - Number(retentionDays) * SECONDS_PER_DAY } } });
   });
   scheduledTasks.push(setInterval(trim, 60 * 60 * 1_000).unref());
   trim();
