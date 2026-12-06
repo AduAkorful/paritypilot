@@ -58,7 +58,7 @@ test("guest funding is one player request and surfaces a skipped SOL drip", asyn
   });
   assert.deepEqual(bodies, [{ wallet: "Pub111", role: "player" }]);
   assert.equal(report.ok, true);
-  assert.match(report.message, /reserve/);
+  assert.match(report.message, /no SOL/);
   assert.equal(report.message.includes("Pub111"), false);
 });
 

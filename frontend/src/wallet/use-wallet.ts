@@ -98,6 +98,27 @@ function browserStore(): GuestStore {
   return localStorage;
 }
 
+async function readServer(path: string): Promise<Record<string, unknown> | null> {
+  const configured = backendUrl();
+  if (!configured.ok) return null;
+  try {
+    const response = await fetch(`${configured.origin}${path}`, { cache: "no-store", signal: AbortSignal.timeout(8_000) });
+    return response.ok ? await response.json() as Record<string, unknown> : null;
+  } catch { return null; }
+}
+
+async function readServerBalances(publicKey: string): Promise<{ solLamports: bigint; musdcMicro: bigint | null } | null> {
+  const body = await readServer(`/wallet/balances?address=${publicKey}`);
+  const sol = body?.solLamports, usdc = body?.musdcMicro;
+  if (typeof sol !== "string" || !/^\d+$/.test(sol) || (usdc !== null && (typeof usdc !== "string" || !/^\d+$/.test(usdc)))) return null;
+  return { solLamports: BigInt(sol), musdcMicro: usdc === null ? null : BigInt(usdc) };
+}
+
+async function readServerGenesisHash(): Promise<string | null> {
+  const hash = (await readServer("/network"))?.genesisHash;
+  return typeof hash === "string" && hash.length > 0 ? hash : null;
+}
+
 async function loadPublicNetwork(): Promise<NetworkConfig> {
   const networkModule = await import("@paritypilot/protocol/network");
   const network: NetworkConfig = {
@@ -175,8 +196,9 @@ export function useWallet(): WalletView {
         const [{ Connection, PublicKey }, { readOwnerBalances }] = await Promise.all([
           import("@solana/web3.js"), import("@paritypilot/protocol/balances"),
         ]);
-        const connection = new Connection(network.rpcUrl, "confirmed");
-        const read = await readOwnerBalances(connection, new PublicKey(publicKey), new PublicKey(network.collateralMint));
+        // The server reads through its own RPC. The public endpoint is the fallback: it refuses a busy address.
+        const read = await readServerBalances(publicKey) ??
+          await readOwnerBalances(new Connection(network.rpcUrl, "confirmed"), new PublicKey(publicKey), new PublicKey(network.collateralMint));
         if (sessionRef.current?.publicKey === publicKey) setBalances(read);
       } catch {
         if (sessionRef.current?.publicKey === publicKey) setBalanceError("Devnet balances could not be read.");
@@ -384,7 +406,7 @@ export function useWallet(): WalletView {
       readGenesisHash: () => {
         const known = genesisHashes.get(network.rpcUrl);
         if (known) return known;
-        const reading = new Connection(network.rpcUrl, "confirmed").getGenesisHash();
+        const reading = readServerGenesisHash().then(hash => hash ?? new Connection(network.rpcUrl, "confirmed").getGenesisHash());
         genesisHashes.set(network.rpcUrl, reading);
         reading.catch(() => { if (genesisHashes.get(network.rpcUrl) === reading) genesisHashes.delete(network.rpcUrl); });
         return reading;

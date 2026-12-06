@@ -29,20 +29,20 @@ export function interpretFaucetResponse(status: number, body: unknown, retryAfte
   if (record.solSkipped === "reserve") {
     return {
       ok: true,
-      message: "Test mUSDC was requested. Devnet SOL was skipped because the faucet reserve is low.",
+      message: "Test USDC was sent, but no SOL: the faucet is out of Devnet SOL right now. Buying needs a little SOL for network fees. Get some from the Solana Devnet faucet below.",
       retryAfterSeconds: null,
     };
   }
   if (record.solSkipped === "ip-cap") {
     return {
       ok: true,
-      message: "Test mUSDC was requested. The devnet SOL drip already reached its network limit.",
+      message: "Test USDC was sent, but no SOL: the faucet has given this network its SOL limit for now. Buying needs a little SOL for network fees. Get some from the Solana Devnet faucet below.",
       retryAfterSeconds: null,
     };
   }
   return {
     ok: true,
-    message: "Test funds were requested. Balances below are read from devnet.",
+    message: "Test funds were sent. The balances below are read from Devnet.",
     retryAfterSeconds: null,
   };
 }
