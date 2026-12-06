@@ -39,6 +39,9 @@ export function createCatalogHandler(options: {
   realtime?: RealtimeHub;
   authorizeWalletStream?: (wallet: string, token: string) => Promise<boolean>;
   liveHealth?: () => unknown;
+  /** A wallet's SOL and test USDC, read through the server's own RPC so the browser does not depend on a public endpoint. */
+  walletBalances?: (wallet: PublicKey) => Promise<{ solLamports: bigint; musdcMicro: bigint | null }>;
+  genesisHash?: () => Promise<string>;
   watchWallet?: (wallet: string, onChange: () => void) => (() => void) | undefined;
 }) {
   // Pages refetch on every price update (about ten a minute). Sizing is cached per snapshot, so only
@@ -128,6 +131,19 @@ export function createCatalogHandler(options: {
       if (method === "GET" && url.pathname === "/ready") {
         const readiness = await options.readiness?.() ?? { ready: false, reason: "readiness_unconfigured" };
         send(readiness.ready ? 200 : 503, readiness);
+        return;
+      }
+      if (method === "GET" && (url.pathname === "/network" || url.pathname === "/wallet/balances")) {
+        if (!options.walletBalances || !options.genesisHash) { send(404, { error: "Not found." }); return; }
+        if (!publicCostRate.take(clientIp, 1)) { send(429, { error: "Too many requests. Wait a few seconds and try again." }); return; }
+        try {
+          if (url.pathname === "/network") { send(200, { cluster: options.cluster, genesisHash: await options.genesisHash() }); return; }
+          const address = url.searchParams.get("address") ?? "";
+          let wallet: PublicKey | null = null;
+          try { wallet = new PublicKey(address); } catch { /* Invalid address. */ }
+          if (!wallet || wallet.toBase58() !== address || url.searchParams.size !== 1) { send(400, { error: "A wallet address is required." }); return; }
+          send(200, await options.walletBalances(wallet));
+        } catch { send(503, { error: "Devnet could not be read. Try again." }); }
         return;
       }
       if (method === "GET" && url.pathname === "/capabilities") {

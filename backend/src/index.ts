@@ -11,6 +11,7 @@ import { IntelligenceAnalytics } from "./intelligence/analytics.js";
 import { PublicMetrics } from "./intelligence/public.js";
 import { createServer } from "node:http";
 import { PrismaClient } from "@prisma/client";
+import { readOwnerBalances } from "@paritypilot/protocol/balances";
 import { assertDevnetSendAllowed, DEVNET_MUSDC_MINT, PREDICT_PROGRAM_ID, loadNetworkConfig, openReadClient, readLpPosition } from "@paritypilot/protocol";
 import { isOperator, operatorAllowlist } from "./operators.js";
 import { OperatorAuth, PrismaChallengeStore, validAudience } from "./operator-auth/auth.js";
@@ -322,6 +323,8 @@ const walletRoute = db && portfolio && settlementService
   })() : undefined;
 const operations = db ? new OperatorReadiness(db, service, network, { operator: auth !== null, wallet: walletRoute !== undefined }) : undefined;
 const fallbackLiveHealth = { configured: false, connected: false, subscriptionCount: 0, lastNotificationUnix: null, reconnects: 0, fallbackMode: true };
+// A cluster's genesis hash never changes; one successful read serves every later request.
+let genesisHash: Promise<string> | undefined;
 const server = createServer(createCatalogHandler({
   service,
   publicPreview: publicRoutes,
@@ -336,6 +339,8 @@ const server = createServer(createCatalogHandler({
     atomic: !!hostedPolicy && atomicWallets.length > 0,
   },
   cluster: network.cluster,
+  walletBalances: wallet => readOwnerBalances(openReadClient(network, 5_000).connection, wallet, new PublicKey(network.collateralMint)),
+  genesisHash: () => genesisHash ??= openReadClient(network, 5_000).connection.getGenesisHash().catch(error => { genesisHash = undefined; throw error; }),
   auth,
   isOperator,
   refresh: async () => { await refresh(); },
