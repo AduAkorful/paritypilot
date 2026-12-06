@@ -270,6 +270,18 @@ if (hostedExecution) {
 }
 const WALLET_READS_PER_MINUTE = 60;
 const publicRoutes = publicPreview || hostedExecution;
+// A managed host (Render and the like) routes public traffic to the container's own interface, so the hosted
+// profile may be told to listen beyond loopback. Local execution never may: it has no origin checks.
+const publicBind = process.env.LISTEN_HOST;
+if (publicBind !== undefined && (publicBind !== "0.0.0.0" || !publicRoutes || localExecution)) {
+  throw new Error("LISTEN_HOST may only be 0.0.0.0, and only for the public preview or hosted Devnet execution.");
+}
+const listenHost = publicBind ?? (localExecution || publicRoutes ? "127.0.0.1" : undefined);
+// The platform's proxy names the visitor in a header of its own. It is used only to keep rate limits per visitor.
+const clientIpHeader = process.env.CLIENT_IP_HEADER?.toLowerCase();
+if (clientIpHeader !== undefined && (!/^[a-z0-9-]{1,40}$/.test(clientIpHeader) || publicBind === undefined)) {
+  throw new Error("CLIENT_IP_HEADER must be a header name, and needs LISTEN_HOST.");
+}
 const portfolio = db ? new WalletPortfolioService(db, network) : null;
 const walletAuthConfigured = validAudience(walletAudience) && network.cluster === "devnet" &&
   network.programId === PREDICT_PROGRAM_ID && network.collateralMint === DEVNET_MUSDC_MINT;
@@ -331,6 +343,7 @@ const server = createServer(createCatalogHandler({
   frontendOrigin,
   controlledGroupAddress: publicRoutes ? controlledGroup : undefined,
   trustedLocalProxy: publicRoutes && process.env.TRUST_LOCAL_PROXY === "1",
+  clientIpHeader,
   marketAvailability: hostedPolicy && (group => hostedPolicy!.availability(group)),
   readiness: () => catalogReadiness(db, service, Math.floor(Date.now() / 1000)),
   capabilities: {
@@ -365,7 +378,7 @@ const server = createServer(createCatalogHandler({
     report: body => analytics.report(body),
     classify: (operator, body) => analytics.classify(operator, body),
   } : undefined,
-})).listen(port, localExecution || publicRoutes ? "127.0.0.1" : undefined, () => {
+})).listen(port, listenHost, () => {
   process.stdout.write(`paritypilot-backend listening on ${port} (${service.health.store}, operator auth ${auth ? "configured" : "disabled"})\n`);
 });
 
@@ -380,6 +393,21 @@ if (publicRoutes && operations) {
   const prune = () => queueSecondary("challenge_prune", () => operations.pruneExpired());
   scheduledTasks.push(setInterval(prune, 60 * 60 * 1_000).unref());
   prune();
+}
+
+// Recorded prices are the bulk of the database. A hosted database with a size cap needs old ones removed; with
+// no setting everything is kept. Seven days is the least the Monitor reads.
+const retentionDays = process.env.OBSERVATION_RETENTION_DAYS;
+if (retentionDays !== undefined && (!/^\d{1,4}$/.test(retentionDays) || Number(retentionDays) < 7)) {
+  throw new Error("OBSERVATION_RETENTION_DAYS must be a whole number of days, at least 7.");
+}
+if (db && retentionDays !== undefined) {
+  const SECONDS_PER_DAY = 86_400;
+  const trim = () => queueSecondary("observation_retention", async () => {
+    await db.marketObservation.deleteMany({ where: { observedAtUnix: { lt: Math.floor(Date.now() / 1_000) - Number(retentionDays) * SECONDS_PER_DAY } } });
+  });
+  scheduledTasks.push(setInterval(trim, 60 * 60 * 1_000).unref());
+  trim();
 }
 
 

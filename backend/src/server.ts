@@ -19,6 +19,8 @@ export function createCatalogHandler(options: {
   capabilities?: { manualTrade: boolean; claims: boolean; atomic: boolean };
   publicPreview?: boolean;
   trustedLocalProxy?: boolean;
+  /** Set only behind a platform proxy that owns this header; its first address is the visitor. */
+  clientIpHeader?: string;
   controlledGroupAddress?: string;
   marketAvailability?: (group: string) => Promise<unknown>;
   frontendOrigin?: string;
@@ -73,8 +75,10 @@ export function createCatalogHandler(options: {
       } else if (!options.publicPreview) response.setHeader("access-control-allow-origin", "*");
       const peer = request.socket.remoteAddress;
       const forwarded = request.headers["x-parity-client-ip"];
-      const clientIp = clientKey(options.trustedLocalProxy && partnerLoopback(peer) && typeof forwarded === "string" && isIP(forwarded)
-        ? forwarded : peer ?? "unknown");
+      const named = options.clientIpHeader ? request.headers[options.clientIpHeader] : undefined;
+      const visitor = typeof named === "string" ? named.split(",")[0]!.trim() : "";
+      const clientIp = clientKey(visitor && isIP(visitor) ? visitor
+        : options.trustedLocalProxy && partnerLoopback(peer) && typeof forwarded === "string" && isIP(forwarded) ? forwarded : peer ?? "unknown");
       if (options.publicPreview && method === "GET" && (/^\/catalog(?:\/|$)/.test(url.pathname) || (url.pathname === "/capabilities" && url.searchParams.has("group")))) {
         const batchPriceCost = url.pathname === "/catalog/last-recorded-prices"
           ? Math.max(1, Math.ceil(url.searchParams.getAll("group").length / 10)) : 0;

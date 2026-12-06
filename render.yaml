@@ -1,0 +1,57 @@
+# Render Blueprint for the backend API. The frontend is deployed separately on Vercel.
+# Values marked "sync: false" are entered in the Render dashboard and never stored in the repository.
+services:
+  - type: web
+    name: paritypilot-api
+    runtime: node
+    plan: free
+    region: frankfurt # next to the Turso database
+    buildCommand: pnpm install --frozen-lockfile --filter '@paritypilot/backend...' && pnpm --filter @paritypilot/backend exec prisma generate
+    # The schema is applied on every start; an applied migration is skipped.
+    startCommand: pnpm --filter @paritypilot/backend migrate && pnpm --filter @paritypilot/backend start
+    healthCheckPath: /live
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      # Render routes public traffic to the container's own interface and sets PORT itself.
+      - key: LISTEN_HOST
+        value: 0.0.0.0
+      - key: SOLANA_CLUSTER
+        value: devnet
+      - key: SOLANA_GENESIS_HASH
+        value: EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG
+      - key: PREDICT_PROGRAM_ID
+        value: GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y
+      - key: PREDICT_COLLATERAL_MINT
+        value: 3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ
+      - key: SOLANA_RPC_URL
+        sync: false
+      - key: SOLANA_RPC_FALLBACK_URLS
+        value: https://api.devnet.solana.com
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_AUTH_TOKEN
+        sync: false
+      - key: CATALOG_STORE
+        value: database
+      - key: CATALOG_REFRESH
+        value: 1
+      - key: CATALOG_AUTO_APPROVE
+        value: 1
+      - key: CATALOG_AUTO_APPROVE_LIMIT
+        value: 20
+      # Recorded prices older than this are removed, so the database stays inside its size cap.
+      - key: OBSERVATION_RETENTION_DAYS
+        value: 14
+      - key: HOSTED_DEVNET_EXECUTION
+        value: 1
+      # The exact HTTPS origin of the Vercel app, with no trailing slash.
+      - key: FRONTEND_ORIGIN
+        sync: false
+      # This service's own public HTTPS origin, with no trailing slash.
+      - key: WALLET_AUTH_AUDIENCE
+        sync: false
+      - key: OPERATOR_AUTH_AUDIENCE
+        sync: false
+      - key: OPERATOR_PUBKEYS
+        sync: false
