@@ -12,6 +12,7 @@ import {
   type WalletSession,
 } from "@paritypilot/domain/wallet";
 import type { NetworkConfig } from "@paritypilot/protocol/network";
+import { BROWSER_WALLETS_ENABLED } from "./browser-wallets";
 import { readActiveWallet, rememberActiveWallet, type GuestStore } from "./guest-storage";
 import type { FaucetReport } from "./funding";
 import { ALERT_PREFERENCE_AUTH_PREFIX } from "@paritypilot/domain/wallet-alert-preferences";
@@ -71,6 +72,8 @@ export function isDevnetRefusal(error: unknown): error is Error {
 function refusalText(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "This app only runs on Solana Devnet.";
 }
+
+const genesisHashes = new Map<string, Promise<string>>();
 
 const walletMessagePrefixes = {
   portfolio: "ParityPilot wallet read authorization v1\nPurpose: Read portfolio and activity only\n",
@@ -247,7 +250,7 @@ export function useWallet(): WalletView {
   }, [adopt, readBalances]);
 
   const refreshWalletOptions = useCallback(async () => {
-    if (optionsLoadingRef.current) return;
+    if (!BROWSER_WALLETS_ENABLED || optionsLoadingRef.current) return;
     optionsLoadingRef.current = true;
     setWalletOptionsLoading(true);
     try {
@@ -262,7 +265,7 @@ export function useWallet(): WalletView {
   }, []);
 
   const connectWallet = useCallback(async (option: WalletOption) => {
-    if (connectingRef.current) return;
+    if (!BROWSER_WALLETS_ENABLED || connectingRef.current) return;
     connectingRef.current = true;
     setConnectingWallet(true);
     const previous = sessionRef.current;
@@ -376,12 +379,21 @@ export function useWallet(): WalletView {
       currentSession: () => sessionRef.current,
       guestSecret: () => secretRef.current,
       browserProvider: () => providerRef.current,
-      readGenesisHash: () => new Connection(network.rpcUrl, "confirmed").getGenesisHash(),
+      // A cluster's genesis hash never changes, so one successful read per endpoint serves the whole visit.
+      // Reading it before every signature made a busy public endpoint refuse the read and block the buy.
+      readGenesisHash: () => {
+        const known = genesisHashes.get(network.rpcUrl);
+        if (known) return known;
+        const reading = new Connection(network.rpcUrl, "confirmed").getGenesisHash();
+        genesisHashes.set(network.rpcUrl, reading);
+        reading.catch(() => { if (genesisHashes.get(network.rpcUrl) === reading) genesisHashes.delete(network.rpcUrl); });
+        return reading;
+      },
       signPurpose: signPurposeMessage,
     });
   }, [signPurposeMessage]);
 
-  const signsBatches = useCallback(() => sessionRef.current?.kind !== "guest" && typeof providerRef.current?.signAllTransactions === "function", []);
+  const signsBatches = useCallback(() => BROWSER_WALLETS_ENABLED && sessionRef.current?.kind !== "guest" && typeof providerRef.current?.signAllTransactions === "function", []);
 
   const exportGuestKey = useCallback(async () => {
     const current = sessionRef.current;
@@ -448,7 +460,7 @@ export function useWallet(): WalletView {
         }
         return;
       }
-      if (!storedWallet) return;
+      if (!storedWallet || !BROWSER_WALLETS_ENABLED) return;
       const { resolveInstalledWallet } = await import("./standard-wallet");
       const provider = resolveInstalledWallet(storedWallet);
       if (!provider) return;

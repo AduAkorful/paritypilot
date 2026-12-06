@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { BrandMark } from "@/components/brand-mark";
 import { useAppWallet } from "@/components/wallet-context";
 import { sol, usdMicro } from "@/lib/money";
+import { BROWSER_WALLETS_ENABLED } from "@/wallet/browser-wallets";
 import { GuestReplaceRequired } from "@/wallet/use-wallet";
 
 type OpenOptions = { next?: string };
@@ -110,7 +111,7 @@ function WalletDialogBody({ title, close, next }: { title: string; close: () => 
   const missingKnown = installLinks.filter(link => !detectedNames.has(link.name.toLowerCase()));
   const wrongNetwork = wallet.session?.connectionState === "wrong_network";
   const guest = wallet.session?.kind === "guest";
-  const heading = wrongNetwork ? "Switch to Solana Devnet" : wallet.session ? "Your wallet" : "Connect a wallet";
+  const heading = wrongNetwork ? "Switch to Solana Devnet" : wallet.session ? "Your wallet" : BROWSER_WALLETS_ENABLED ? "Connect a wallet" : "Start with a Guest wallet";
   return <>
     <button type="button" aria-label="Close wallet dialog" className="ac-x" onClick={close}><span aria-hidden="true">✕</span></button>
     <div className="ac-hero">
@@ -125,7 +126,7 @@ function WalletDialogBody({ title, close, next }: { title: string; close: () => 
     </> : wallet.session ? <Connected budget={budget} /> : null}
     {wallet.status ? <p role="status" className="ac-status">{wallet.status}</p> : null}
     {wallet.session?.connectionState === "connected" && next ? <button type="button" onClick={() => { close(); router.push(next); }} className="btn btn-buy ac-continue">Continue</button> : null}
-    <section className="ac-pick" aria-label="Available wallets">
+    {!BROWSER_WALLETS_ENABLED && guest ? null : <section className="ac-pick" aria-label="Available wallets">
       {wallet.session ? <h3 className="ac-sub">Switch wallet</h3> : null}
       <ul className="ac-wallets">
         {wallet.walletOptionsLoading ? <li><p role="status" className="ac-wrow ac-wrow-quiet"><span className="ac-logo ac-logo-mono" aria-hidden="true">…</span><span><b>Looking for wallets</b><small>Checking this browser</small></span></p></li> : null}
@@ -139,21 +140,21 @@ function WalletDialogBody({ title, close, next }: { title: string; close: () => 
         })}
         {guest ? null : <li><button type="button" className="ac-wrow" disabled={wallet.fundingInFlight || wallet.connectingWallet} onClick={() => void wallet.createGuest()}>
           <GuestLogo />
-          <span><b>Guest wallet</b><small>A key kept in this browser</small></span>
+          <span><b>{BROWSER_WALLETS_ENABLED ? "Guest wallet" : "Create a Guest wallet"}</b><small>A key kept in this browser</small></span>
           <span className="chip">Test funds</span>
         </button></li>}
       </ul>
-      {!wallet.walletOptionsLoading && wallet.walletOptions.length === 0 ? <p className="ac-quiet ac-none">No Solana wallet was found in this browser. Use a Guest wallet, or get {installLinks.map((link, index) => <span key={link.name}>{index ? " or " : ""}<a className="pp-link" href={link.href} target="_blank" rel="noreferrer">{link.name}<span className="sr-only"> (opens in a new tab)</span></a></span>)} and reopen this dialog.</p> : null}
-      {!wallet.walletOptionsLoading && mobile && missingKnown.length ? <div className="ac-install">
+      {BROWSER_WALLETS_ENABLED && !wallet.walletOptionsLoading && wallet.walletOptions.length === 0 ? <p className="ac-quiet ac-none">No Solana wallet was found in this browser. Use a Guest wallet, or get {installLinks.map((link, index) => <span key={link.name}>{index ? " or " : ""}<a className="pp-link" href={link.href} target="_blank" rel="noreferrer">{link.name}<span className="sr-only"> (opens in a new tab)</span></a></span>)} and reopen this dialog.</p> : null}
+      {BROWSER_WALLETS_ENABLED && !wallet.walletOptionsLoading && mobile && missingKnown.length ? <div className="ac-install">
         <p className="ac-quiet">On a phone, open this page inside a wallet app:</p>
         <ul className="ac-links ac-plain-list">{deepLinks().filter(link => missingKnown.some(item => item.name === link.name)).map(link => <li key={link.name}><a className="btn btn-ghost btn-sm" href={link.href}>Open in {link.name}</a></li>)}</ul>
       </div> : null}
-    </section>
+    </section>}
     <GuestControls />
     {wallet.session ? <button type="button" className="ac-linkbtn ac-forget" onClick={() => {
       if (wallet.session?.kind !== "guest" || window.confirm("Delete the Guest key from this browser? Export it first if you want to use this Guest wallet again.")) void wallet.forget();
     }}>{wallet.session.kind === "guest" ? "Forget this Guest wallet" : "Disconnect"}</button> : null}
-    <p className="ac-fine">Connecting shares your wallet address and nothing else. Nothing is sent without your approval.</p>
+    <p className="ac-fine">{BROWSER_WALLETS_ENABLED ? "Connecting shares your wallet address and nothing else. Nothing is sent without your approval." : "The Guest wallet signs inside this page, so a basket is bought on one click. This browser keeps it, so you use the same wallet each visit."}</p>
   </>;
 }
 

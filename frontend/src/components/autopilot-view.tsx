@@ -91,7 +91,7 @@ export function AutopilotView() {
         {!guest ? (
           <div className="banner warn ac-banner" role="status">
             <b>Auto-pilot needs the guest wallet.</b>
-            <span>The guest wallet signs inside this page, so it can buy without a prompt. A wallet such as Phantom asks you to approve every buy, so it cannot run unattended.</span>
+            <span>The guest wallet signs inside this page, so it can buy without a prompt.</span>
             <WalletDialogButton className="btn btn-ghost btn-sm">Open wallet</WalletDialogButton>
           </div>
         ) : null}
