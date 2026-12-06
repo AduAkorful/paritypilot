@@ -1,9 +1,9 @@
 import type { MarketAccount } from "@pm-amm/sdk";
-import { compareBasketSizes, type Strategy, type LegQuoter } from "@paritypilot/domain";
+import { compareBasketSizes, supportedOutcomeCount, type Strategy, type LegQuoter } from "@paritypilot/domain";
 import { marketState, quoteSwap, minOutput } from "./pm-amm-helpers.js";
 /** Read-only hypothetical quotes after accrual; no transaction is built or sent. */
 export function analyzeMarketSizes(markets: readonly (object | null)[], budgets: readonly bigint[], slippageBps: number, strategy: Strategy, observedAtUnix: number, nowUnix: number) {
-  if (markets.length !== 3 || markets.some(m => !m)) throw new Error("Three market accounts are required");
+  if (!supportedOutcomeCount(markets.length) || markets.some(m => !m)) throw new Error("One market account per outcome is required");
   if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 100) throw new Error("Slippage must be between 0 and 100 basis points");
   const factory = (direction: Strategy): LegQuoter => (leg, input) => {
     try {
@@ -17,5 +17,5 @@ export function analyzeMarketSizes(markets: readonly (object | null)[], budgets:
       return { ok: true, quote: { input, expectedOutput: BigInt(q.out), minimumOutput: BigInt(floor), fee: BigInt(q.fee) } };
     } catch { return { ok: false, reason: "unquotable" }; }
   };
-  return compareBasketSizes(factory, budgets, strategy, observedAtUnix, nowUnix);
+  return compareBasketSizes(factory, markets.length, budgets, strategy, observedAtUnix, nowUnix);
 }

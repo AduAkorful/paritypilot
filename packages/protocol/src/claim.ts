@@ -7,7 +7,7 @@ import { observeProofBalances } from "./proof-read.js";
 import { readSettlementMonitoringSnapshot } from "./settlement-read.js";
 
 export type ClaimContext = {
-  client: PmAmmClient; network: NetworkConfig; wallet: PublicKey; group: PublicKey; market: PublicKey; legIndex: 0 | 1 | 2;
+  client: PmAmmClient; network: NetworkConfig; wallet: PublicKey; group: PublicKey; market: PublicKey; legIndex: number;
 };
 type ClaimTerms = NonNullable<WalletReceipt["claim"]>;
 export class ClaimBlocked extends Error {}

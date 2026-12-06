@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { GroupMarketAccount, MarketAccount, PmAmmClient } from "@pm-amm/sdk";
 import { PublicKey, ComputeBudgetProgram, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { AccountLayout, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
@@ -29,7 +30,7 @@ export async function prepareOutcomeExit(client: PmAmmClient, network: NetworkCo
   const account = client.program.coder.accounts.decode("market", Buffer.from(marketInfo.data, "base64")) as MarketAccount;
   const group = client.program.coder.accounts.decode("groupMarket", Buffer.from(groupInfo.data, "base64")) as GroupMarketAccount;
   if (limit && !initialMarket.group.equals(limit.group)) throw new Error("Exit group changed");
-  if (!account.group.equals(initialMarket.group) || !account.authority.equals(group.authority) || account.endTs.toString() !== group.endTs.toString() || !account.collateralMint.equals(client.collateralMint) || !account.yesMint.equals(yes) || !account.noMint.equals(no) || group.legCount !== 3 || new Set(group.legs.slice(0, 3).map(String)).size !== 3 || !group.legs.slice(0, 3).some(k => k.equals(market))) throw new Error("Exit market/group identity mismatch");
+  if (!account.group.equals(initialMarket.group) || !account.authority.equals(group.authority) || account.endTs.toString() !== group.endTs.toString() || !account.collateralMint.equals(client.collateralMint) || !account.yesMint.equals(yes) || !account.noMint.equals(no) || !supportedOutcomeCount(group.legCount) || new Set(group.legs.slice(0, group.legCount).map(String)).size !== group.legCount || !group.legs.slice(0, group.legCount).some(k => k.equals(market))) throw new Error("Exit market/group identity mismatch");
   const quotedAtUnix = Math.floor(Date.now() / 1000), state = marketState(account, quotedAtUnix);
   if (state.expired || state.resolved || group.resolved) throw new Error("Market no longer accepts exits");
   const balances = snapshot.wallets[wallet.toBase58()]!;

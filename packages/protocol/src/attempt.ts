@@ -56,7 +56,7 @@ export function verifyManualBuyCommitment(args: { client: PmAmmClient; network: 
 }
 
 /** Verify exactly one wallet-signed transaction containing the three committed outcome swaps. */
-export function verifyAtomicBuyCommitment(args:{client:PmAmmClient;network:NetworkConfig;wallet:string;markets:[string,string,string];message:Uint8Array;signature:string;strategy?: "yes" | "no"; selling?: boolean;effects:[{inputMicro:string;minimumMicro:string},{inputMicro:string;minimumMicro:string},{inputMicro:string;minimumMicro:string}]}){
+export function verifyAtomicBuyCommitment(args:{client:PmAmmClient;network:NetworkConfig;wallet:string;markets:readonly string[];message:Uint8Array;signature:string;strategy?: "yes" | "no"; selling?: boolean;effects:[{inputMicro:string;minimumMicro:string},{inputMicro:string;minimumMicro:string},{inputMicro:string;minimumMicro:string}]}){
   assertDevnetSendAllowed(args.network);const {client}=args;
   if(client.programId.toBase58()!==args.network.programId||client.collateralMint.toBase58()!==args.network.collateralMint||args.message.length>1167||args.effects.some(effect=>!(args.selling ? /^[1-9][0-9]{0,19}$/ : /^[1-9][0-9]{0,8}$/).test(effect.inputMicro)||! /^[1-9][0-9]{0,19}$/.test(effect.minimumMicro)))throw new Error("Invalid atomic commitment");
   const message=VersionedMessage.deserialize(args.message);

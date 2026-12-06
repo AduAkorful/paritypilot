@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { GroupMarketAccount, MarketAccount, PmAmmClient } from "@pm-amm/sdk";
 import { AccountLayout, MintLayout, TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { ComputeBudgetProgram, PACKET_DATA_SIZE, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, Transaction, VersionedTransaction, type AccountInfo } from "@solana/web3.js";
@@ -8,6 +9,8 @@ import { tryQuoteOutcomeBuy } from "./leg-quote.js";
 import { assertDevnetSendAllowed, type NetworkConfig } from "./network.js";
 
 export class ManualBuyPreviewBlocked extends Error {}
+/** The RPC answered with accounts from two different banks. The same read usually succeeds a moment later. */
+class SnapshotMismatch extends ManualBuyPreviewBlocked {}
 
 export type AtomicApproval = {
   transaction: VersionedTransaction;
@@ -21,36 +24,36 @@ type PreviewInput = {
   network: NetworkConfig;
   wallet: PublicKey;
   groupAddress: PublicKey;
-  markets: [PublicKey, PublicKey, PublicKey];
+  /** One market per outcome, in the group's order. */
+  markets: PublicKey[];
   fingerprint: string;
   source: SourceClassification;
   budgetMicro: bigint;
   strategy?: Strategy;
-  reconciledFirstLeg?: { spent: bigint; acquired: bigint; walletNo: bigint };
-  reconciledSecondLeg?: { spent: bigint; acquired: bigint; walletNo: bigint };
+  /** Outcomes of this basket already bought and confirmed, in order from the first. */
+  reconciledLegs?: readonly { spent: bigint; acquired: bigint; walletNo: bigint }[];
   /** The user saw and accepted that finishing this partly filled basket locks in a loss. */
   acceptLockedLoss?: boolean;
   /**
-   * Backing one outcome instead of buying the basket: YES on the target, or NO on the two others, as
+   * Backing one outcome instead of buying the basket: YES on the target, or NO on every other outcome, as
    * `strategy` says. `held` are this position's legs already bought. `minWinPayoutMicro` is what the holder
    * was shown when they chose the route; terms more than a slippage step worse than it are refused.
    */
-  outcome?: { target: 0 | 1 | 2; held: readonly PriorLeg[]; minWinPayoutMicro: bigint | null };
+  outcome?: { target: number; held: readonly PriorLeg[]; minWinPayoutMicro: bigint | null };
 };
-type PriorLeg = { leg: 0 | 1 | 2; spent: bigint; acquired: bigint; walletNo: bigint };
+type PriorLeg = { leg: number; spent: bigint; acquired: bigint; walletNo: bigint };
 
 /** Which leg this preview buys, and the legs of the same position bought before it. */
-function plannedLeg(input: PreviewInput): { legIndex: 0 | 1 | 2; prior: PriorLeg[] } {
+function plannedLeg(input: PreviewInput): { legIndex: number; prior: PriorLeg[] } {
   if (!input.outcome) {
-    const prior: PriorLeg[] = [];
-    if (input.reconciledFirstLeg) prior.push({ leg: 0, ...input.reconciledFirstLeg });
-    if (input.reconciledSecondLeg) prior.push({ leg: 1, ...input.reconciledSecondLeg });
-    return { legIndex: input.reconciledSecondLeg ? 2 : input.reconciledFirstLeg ? 1 : 0, prior };
+    const prior: PriorLeg[] = (input.reconciledLegs ?? []).map((held, leg) => ({ leg, ...held }));
+    if (prior.length >= input.markets.length) throw new ManualBuyPreviewBlocked("Every buy of this basket is already complete.");
+    return { legIndex: prior.length, prior };
   }
-  const order = outcomeRouteLegs(outcomeRouteOf(input.strategy ?? "no"), input.outcome.target, 3);
+  const order = outcomeRouteLegs(outcomeRouteOf(input.strategy ?? "no"), input.outcome.target, input.markets.length);
   const next = order.find(leg => !input.outcome!.held.some(held => held.leg === leg));
   if (next === undefined) throw new ManualBuyPreviewBlocked("Every buy of this position is already complete.");
-  return { legIndex: next as 0 | 1 | 2, prior: [...input.outcome.held] };
+  return { legIndex: next, prior: [...input.outcome.held] };
 }
 
 // A fresh quote may be this much worse than the terms the holder chose before the buy is refused.
@@ -61,13 +64,13 @@ function evaluateOutcome(accounts: MarketAccount[], input: PreviewInput, nowUnix
   const result = sizeOutcomeRoute((side, leg, amount) => {
     const quote = tryQuoteOutcomeBuy(accounts[leg]!, amount, nowUnix, side);
     return quote ? { ok: true, quote: { input: amount, expectedOutput: quote.expectedOutputMicro, minimumOutput: quote.minimumOutputMicro, fee: quote.feeMicro } } : { ok: false, reason: "unquotable" };
-  }, 3, outcome.target, outcomeRouteOf(strategy), { capitalMicro: input.budgetMicro }, outcome.held.map(({ leg, spent, acquired }) => ({ leg, spent, acquired })));
+  }, accounts.length, outcome.target, outcomeRouteOf(strategy), { capitalMicro: input.budgetMicro }, outcome.held.map(({ leg, spent, acquired }) => ({ leg, spent, acquired })));
   if (!result.ok) throw new ManualBuyPreviewBlocked(result.reason === "too_small" ? "The amount left is too small to buy the next outcome." : "This market cannot be quoted right now.");
   const quote: OutcomeRouteQuote = result.quote;
   if (outcome.minWinPayoutMicro !== null && quote.winPayoutMicro * 10_000n < outcome.minWinPayoutMicro * (10_000n - OUTCOME_TOLERANCE_BPS)) {
     throw new ManualBuyPreviewBlocked("The price moved since you chose this route. Go back to the market to see current terms.");
   }
-  const legs: Array<{ input: bigint; expectedOutput: bigint; minimumOutput: bigint; fee: bigint } | undefined> = [undefined, undefined, undefined];
+  const legs: Array<{ input: bigint; expectedOutput: bigint; minimumOutput: bigint; fee: bigint } | undefined> = accounts.map(() => undefined);
   for (const leg of quote.legs) legs[leg.leg] = leg;
   return {
     legs, totalSpendMicro: quote.spendMicro, protectedPayoutMicro: quote.otherwisePayoutMicro,
@@ -90,13 +93,13 @@ function evaluatePurchase(accounts: MarketAccount[], input: PreviewInput, nowUni
     const quote = tryQuoteOutcomeBuy(accounts[leg]!, amount, nowUnix, strategy);
     return quote ? { ok: true, quote: { input: amount, expectedOutput: quote.expectedOutputMicro, minimumOutput: quote.minimumOutputMicro, fee: quote.feeMicro } } : { ok: false, reason: "unquotable" };
   };
-  const { budgetMicro, reconciledFirstLeg, reconciledSecondLeg } = input;
+  const { budgetMicro } = input, reconciledLegs = input.reconciledLegs ?? [], legCount = accounts.length;
   if (strategy === "no") {
-    const request = { budgetMicro, nowUnix, quotedAtUnix: nowUnix, solFeeLamports: 0n, reconciledFirstLeg, reconciledSecondLeg };
+    const request = { legCount, budgetMicro, nowUnix, quotedAtUnix: nowUnix, solFeeLamports: 0n, reconciledLegs };
     const result = evaluateBasket(quoter, request);
     if (result.ok) return { ...result, lockedLossMicro: 0n, worstIfStoppedMicro: null };
     // A partly filled basket may be worth finishing at a small loss to remove directional exposure.
-    const completion = reconciledFirstLeg ? evaluateCompletion(quoter, request) : null;
+    const completion = reconciledLegs.length > 0 ? evaluateCompletion(quoter, request) : null;
     if (completion?.ok) {
       if (completion.lockedLossMicro > 0n && input.acceptLockedLoss !== true) throw new CompletionAtLoss(completion.lockedLossMicro, completion.worstIfStoppedMicro);
       return completion;
@@ -104,8 +107,8 @@ function evaluatePurchase(accounts: MarketAccount[], input: PreviewInput, nowUni
     throw new ManualBuyPreviewBlocked(`No positive protected basket quote is available (${result.reason}).`);
   }
 
-  const committed = [reconciledFirstLeg, reconciledSecondLeg].flatMap(leg => leg ? [{ input: leg.spent, expectedOutput: leg.acquired, minimumOutput: leg.acquired, fee: 0n }] : []);
-  const [result] = compareBasketSizes(() => quoter, [budgetMicro], strategy, nowUnix, nowUnix, committed);
+  const committed = reconciledLegs.map(leg => ({ input: leg.spent, expectedOutput: leg.acquired, minimumOutput: leg.acquired, fee: 0n }));
+  const [result] = compareBasketSizes(() => quoter, legCount, [budgetMicro], strategy, nowUnix, nowUnix, committed);
   if (!result?.allocations || BigInt(result.protectedSurplusMicro ?? "0") <= 0n) {
     throw new ManualBuyPreviewBlocked("No positive protected YES basket was found. Review the held legs before continuing.");
   }
@@ -118,6 +121,8 @@ function evaluatePurchase(accounts: MarketAccount[], input: PreviewInput, nowUni
   };
 }
 
+/** The single-transaction basket was measured with three swaps; more do not fit Solana's limits. */
+const ATOMIC_LEGS = 3;
 const SYSVAR_OWNER = new PublicKey("Sysvar1111111111111111111111111111111111111");
 
 function accountData(info: AccountInfo<Buffer> | null | undefined, owner: PublicKey, message: string) {
@@ -134,7 +139,7 @@ function tokenAmount(data: Buffer, wallet: PublicKey, mint: PublicKey): bigint {
 
 function chainClock(data: Buffer, slot: number): number {
   // Solana Clock: slot at offset 0, Unix timestamp at offset 32.
-  if (data.length !== 40 || data.readBigUInt64LE(0) !== BigInt(slot)) throw new ManualBuyPreviewBlocked("Chain clock did not match the account snapshot.");
+  if (data.length !== 40 || data.readBigUInt64LE(0) !== BigInt(slot)) throw new SnapshotMismatch("Chain clock did not match the account snapshot.");
   const nowUnix = Number(data.readBigInt64LE(32));
   if (!Number.isSafeInteger(nowUnix) || nowUnix <= 0) throw new ManualBuyPreviewBlocked("Chain clock is unavailable.");
   return nowUnix;
@@ -160,8 +165,13 @@ export async function prepareManualBuy(input: PreviewInput) {
 
   // A changed account or unaligned simulation bank requires a completely new quote.
   for (let attempt = 0; attempt < 3; attempt++) {
-    const preview = await previewAtCurrentBank(input, markets[plannedLeg(input).legIndex]);
-    if (preview) return preview;
+    try {
+      const preview = await previewAtCurrentBank(input, markets[plannedLeg(input).legIndex]!);
+      if (preview) return preview;
+    } catch (error) {
+      // Nothing was quoted from the mismatched read, so reading again is safe; every other block stops here.
+      if (!(error instanceof SnapshotMismatch)) throw error;
+    }
   }
   throw new ManualBuyPreviewBlocked("Devnet moved before simulation could use the quote snapshot. Verify and preview again.");
 }
@@ -194,6 +204,7 @@ export async function prepareAtomicBasketExit(input: PreviewInput, quantities: r
 
 async function prepareAtomicBasket(input: PreviewInput, exit?: readonly { sell: bigint; wallet: bigint }[], approval?: AtomicApproval) {
   const {client,network,wallet,groupAddress,markets,budgetMicro}=input;
+  if(markets.length!==ATOMIC_LEGS)throw new ManualBuyPreviewBlocked("One transaction holds a three-outcome basket only. Approve each buy separately.");
   assertDevnetSendAllowed({...network,genesisHash:await client.connection.getGenesisHash()});
   const startedAt=Date.now(),recent=await client.connection.getLatestBlockhashAndContext("confirmed");
   const outcomeMints=markets.flatMap(market=>[client.yesMint(market),client.noMint(market)]),mints=[client.collateralMint,...outcomeMints];
@@ -260,7 +271,7 @@ async function prepareAtomicBasket(input: PreviewInput, exit?: readonly { sell: 
   const composed = approval ? {
     unsigned: approval.transaction, transaction: Transaction.from(approval.transaction.serialize()),
     packetBytes: approval.transaction.serialize().length,
-  } : await composeAtomicNoTransaction({ client, wallet, markets, authorities: accounts.map(account => account.authority) as [PublicKey, PublicKey, PublicKey],
+  } : await composeAtomicNoTransaction({ client, wallet, markets: markets as [PublicKey, PublicKey, PublicKey], authorities: accounts.map(account => account.authority) as [PublicKey, PublicKey, PublicKey],
     legs, blockhash: recent.value.blockhash, missingMints: missing, strategy: input.strategy, selling: Boolean(exit) });
   const [fee, simulation, baseline] = await Promise.all([
     client.connection.getFeeForMessage(composed.unsigned.message, "confirmed"),
@@ -361,13 +372,15 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
   const strategy = input.strategy ?? "no";
   const selected = strategy === "yes" ? 1 : 2;
   const other = selected === 1 ? 2 : 1;
-  const priorMints = priorLegs.map(prior => strategy === "yes" ? client.yesMint(markets[prior.leg]) : client.noMint(markets[prior.leg]));
+  const priorMints = priorLegs.map(prior => strategy === "yes" ? client.yesMint(markets[prior.leg]!) : client.noMint(markets[prior.leg]!));
   const keys = [groupAddress, ...markets, SYSVAR_CLOCK_PUBKEY, wallet, ...mints, ...atas];
   keys.push(...priorMints.map(mint => getAssociatedTokenAddressSync(mint, wallet)));
   const { context, value } = await connection.getMultipleAccountsInfoAndContext(keys, {
     commitment: "confirmed", minContextSlot: recent.context.slot,
   });
-  const [groupInfo, first, second, third, clockInfo, walletInfo, ...tokenInfos] = value;
+  if (!supportedOutcomeCount(markets.length)) throw new ManualBuyPreviewBlocked("This market has an unsupported number of outcomes.");
+  const groupInfo = value[0], marketInfos = value.slice(1, 1 + markets.length);
+  const [clockInfo, walletInfo, ...tokenInfos] = value.slice(1 + markets.length);
   for (const [index, info] of tokenInfos.splice(mints.length + atas.length).entries()) {
     const mint = priorMints[index]!, prior = priorLegs[index];
     const account = accountData(info, TOKEN_PROGRAM_ID, "A reconciled outcome token account is unavailable.");
@@ -379,7 +392,7 @@ async function previewAtCurrentBank(input: PreviewInput, market: PublicKey) {
   if (!Number.isSafeInteger(slot) || slot < recent.context.slot) throw new ManualBuyPreviewBlocked("Devnet did not return a current bank.");
   const nowUnix = chainClock(accountData(clockInfo, SYSVAR_OWNER, "Chain clock is unavailable."), slot);
   const group = client.program.coder.accounts.decode("groupMarket", accountData(groupInfo, client.programId, "Invalid PREDICT group account.")) as GroupMarketAccount;
-  const accounts = [first, second, third].map((info, index) => {
+  const accounts = marketInfos.map((info, index) => {
     const data = accountData(info, client.programId, "Invalid PREDICT market account.");
     const account = client.program.coder.accounts.decode("market", data) as MarketAccount;
     const key = markets[index]!;

@@ -1,3 +1,4 @@
+import { MAX_OUTCOMES, supportedOutcomeCount, validLegIndex } from "@paritypilot/domain";
 import type { GroupMarketAccount, MarketAccount, PmAmmClient } from "@pm-amm/sdk";
 import type { ClaimAttemptState, GroupResolution, SettlementSnapshot } from "@paritypilot/domain";
 import { AccountLayout, MintLayout, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
@@ -11,7 +12,7 @@ import { assertDevnetSendAllowed, type NetworkConfig } from "./network.js";
  */
 type SettlementReadArgs = {
   client: PmAmmClient; network: NetworkConfig; group: PublicKey; market: PublicKey;
-  wallet: PublicKey; legIndex: 0 | 1 | 2; claim: ClaimAttemptState;
+  wallet: PublicKey; legIndex: number; claim: ClaimAttemptState;
 };
 
 /** Strict compatibility check retained for future claim preparation. */
@@ -26,7 +27,7 @@ export async function readSettlementMonitoringSnapshot(args: Omit<SettlementRead
 
 async function readSettlement(args: SettlementReadArgs, monitoring: boolean) {
   const { client, group, market, wallet, legIndex } = args;
-  if (![0, 1, 2].includes(legIndex)) throw new Error("Invalid leg index");
+  if (!validLegIndex(legIndex, MAX_OUTCOMES)) throw new Error("Invalid leg index");
   const observedAtUnix = Math.floor(Date.now() / 1000);
   const genesisHash = await client.connection.getGenesisHash();
   assertDevnetSendAllowed({ ...args.network, genesisHash });
@@ -55,7 +56,7 @@ async function readSettlement(args: SettlementReadArgs, monitoring: boolean) {
   const marketAccount = client.program.coder.accounts.decode("market", marketInfo.data) as MarketAccount;
   if (!/^\d+$/.test(groupAccount.endTs.toString())) throw new Error("Invalid group expiry");
   const legKeys = groupAccount.legs.slice(0, groupAccount.legCount);
-  if (groupAccount.legCount !== 3 || legKeys.length !== 3 || new Set(legKeys.map((key) => key.toBase58())).size !== 3 || !legKeys[legIndex]?.equals(market)) throw new Error("Group leg membership mismatch");
+  if (!supportedOutcomeCount(groupAccount.legCount) || legKeys.length !== groupAccount.legCount || new Set(legKeys.map((key) => key.toBase58())).size !== legKeys.length || !legKeys[legIndex]?.equals(market)) throw new Error("Group leg membership mismatch");
   if (!marketAccount.group.equals(group) || !marketAccount.authority.equals(groupAccount.authority) || marketAccount.endTs.toString() !== groupAccount.endTs.toString() || !marketAccount.collateralMint.equals(client.collateralMint)) throw new Error("Market group or collateral mismatch");
   if (!marketAccount.yesMint.equals(yesMint) || !marketAccount.noMint.equals(noMint)) throw new Error("Market outcome mint mismatch");
   for (const info of [yesMintInfo, noMintInfo]) {
@@ -67,8 +68,8 @@ async function readSettlement(args: SettlementReadArgs, monitoring: boolean) {
     ? { kind: "pending" }
     : groupAccount.resolved && groupAccount.winningLeg === 255
       ? { kind: "cancelled" }
-      : groupAccount.resolved && [0, 1, 2].includes(groupAccount.winningLeg)
-        ? { kind: "normal", winningIndex: groupAccount.winningLeg as 0 | 1 | 2 }
+      : groupAccount.resolved && validLegIndex(groupAccount.winningLeg, groupAccount.legCount)
+        ? { kind: "normal", winningIndex: groupAccount.winningLeg }
         : (() => { throw new Error("Invalid group resolution state"); })();
   const side = marketAccount.winningSide === 0 ? null : marketAccount.winningSide === 1 ? "yes" : marketAccount.winningSide === 2 ? "no" : (() => { throw new Error("Invalid market winning side"); })();
   function balance(mint: PublicKey, rows: typeof yesAccounts.value) {
@@ -93,7 +94,7 @@ async function readSettlement(args: SettlementReadArgs, monitoring: boolean) {
   }
   const yes = balance(yesMint, yesAccounts.value), no = balance(noMint, noAccounts.value);
   const snapshot: SettlementSnapshot = {
-    group: resolution, legIndex,
+    group: resolution, legIndex, legCount: groupAccount.legCount,
     leg: { resolved: marketAccount.resolved, winningSide: side },
     yesBalance: { ...yes.quantity, symbol: "YES" }, noBalance: { ...no.quantity, symbol: "NO" },
     claim: args.claim, observedAtUnix, minContextSlot: BigInt(result.context.slot),

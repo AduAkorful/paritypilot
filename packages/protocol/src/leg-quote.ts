@@ -1,3 +1,4 @@
+import { legIndexes, supportedOutcomeCount } from "@paritypilot/domain";
 import type { MarketAccount } from "@pm-amm/sdk";
 import {
   DEFAULT_BUDGET_MICRO,
@@ -39,9 +40,9 @@ export function tryQuoteUsdcToNo(market: object, inputMicro: bigint, nowUnix: nu
   return tryQuoteOutcomeBuy(market, inputMicro, nowUnix, "no");
 }
 
-/** Quote three legs with quoteSwap after accrual. This is not a simulation. */
+/** Quote every outcome with quoteSwap after accrual. This is not a simulation. */
 export function quoteGroupMarkets(markets: readonly (object | null)[], nowUnix: number, budgetMicro = DEFAULT_BUDGET_MICRO): GroupQuote {
-  const yesPrices = yesPriceTriple(markets, nowUnix);
+  const yesPrices = yesPriceList(markets, nowUnix);
   if (!yesPrices) {
     return groupQuoteFromEvaluation(
       { ok: false, eligible: false, reason: "missing_quote", solFeeLamports: 0n },
@@ -50,9 +51,9 @@ export function quoteGroupMarkets(markets: readonly (object | null)[], nowUnix: 
       yesPrices,
     );
   }
-  const legs = markets as [object, object, object];
+  const legs = markets as object[], count = BigInt(legs.length);
   const quoter: LegQuoter = (leg, inputMicro) => {
-    const quoted = tryQuoteUsdcToNo(legs[leg], inputMicro, nowUnix);
+    const quoted = tryQuoteUsdcToNo(legs[leg]!, inputMicro, nowUnix);
     if (!quoted) return { ok: false, reason: "unquotable" };
     return {
       ok: true,
@@ -65,22 +66,23 @@ export function quoteGroupMarkets(markets: readonly (object | null)[], nowUnix: 
     };
   };
   const evaluation = evaluateBasket(quoter, {
+    legCount: legs.length,
     budgetMicro,
     quotedAtUnix: nowUnix,
     nowUnix,
     solFeeLamports: 0n,
   });
   // A negative opportunity can still be reviewed. Verify fill estimates independently of profitability.
-  const liquidityVerified = budgetMicro >= 3n && ([0, 1, 2] as const).every(leg => {
-    const spend = budgetMicro / 3n + (BigInt(leg) < budgetMicro % 3n ? 1n : 0n);
+  const liquidityVerified = budgetMicro >= count && legIndexes(legs.length).every(leg => {
+    const spend = budgetMicro / count + (BigInt(leg) < budgetMicro % count ? 1n : 0n);
     const quote = quoter(leg, spend);
     return quote.ok && quote.quote.minimumOutput > 0n && quote.quote.expectedOutput >= quote.quote.minimumOutput;
   });
   return { ...groupQuoteFromEvaluation(evaluation, budgetMicro, nowUnix, yesPrices), liquidityVerified };
 }
 
-function yesPriceTriple(markets: readonly (object | null)[], nowUnix: number): [number, number, number] | null {
-  if (markets.length !== 3) return null;
+function yesPriceList(markets: readonly (object | null)[], nowUnix: number): number[] | null {
+  if (!supportedOutcomeCount(markets.length)) return null;
   const prices: number[] = [];
   for (const market of markets) {
     if (!market) return null;
@@ -96,5 +98,5 @@ function yesPriceTriple(markets: readonly (object | null)[], nowUnix: number): [
       return null;
     }
   }
-  return [prices[0]!, prices[1]!, prices[2]!];
+  return prices;
 }

@@ -1,15 +1,15 @@
 import type { MarketAccount, PmAmmClient } from "@pm-amm/sdk";
-import type { ObservedHolding } from "@paritypilot/domain";
+import { supportedOutcomeCount, type ObservedHolding } from "@paritypilot/domain";
 import type { PublicKey } from "@solana/web3.js";
 import type { NetworkConfig } from "./network.js";
 import { observeProofBalances } from "./proof-read.js";
 
-/** All three NO totals and validated markets at one finalized bank. */
+/** Every outcome's token total and its validated market at one finalized bank. */
 export async function readBasketNoBalances(input: {
   client: PmAmmClient; network: NetworkConfig; wallet: PublicKey; markets: PublicKey[]; strategy?: "yes" | "no";
 }): Promise<ObservedHolding[]> {
   const { client, network, wallet, markets } = input;
-  if (markets.length !== 3 || new Set(markets.map(String)).size !== 3 ||
+  if (!supportedOutcomeCount(markets.length) || new Set(markets.map(String)).size !== markets.length ||
       client.programId.toBase58() !== network.programId || client.collateralMint.toBase58() !== network.collateralMint) {
     throw new Error("Invalid basket balance identity.");
   }
