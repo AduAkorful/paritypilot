@@ -267,6 +267,7 @@ if (hostedExecution) {
   // HOSTED_DEVNET_GROUP is optional: set, it limits buying to that one market; unset, every listed market can be bought.
   hostedPolicy = new HostedPolicy(db, service, group ?? null, atomicWallets);
 }
+const WALLET_READS_PER_MINUTE = 60;
 const publicRoutes = publicPreview || hostedExecution;
 const portfolio = db ? new WalletPortfolioService(db, network) : null;
 const walletAuthConfigured = validAudience(walletAudience) && network.cluster === "devnet" &&
@@ -279,7 +280,8 @@ const walletRoute = db && portfolio && settlementService
     const exits = new WalletExitEstimates(db, network);
     const lpDirectory = publicRoutes ? null : new WalletLpDirectory(service, network);
     const positions = new WalletPositionOverview(db, directory, network, service, group => scannerQuotes.snapshot(group));
-    const walletUsage = new WindowLimiter(20);
+    // A basket run reads the wallet after each buy; eight buys inside a minute passed the old limit of 20 and stopped the run.
+    const walletUsage = new WindowLimiter(WALLET_READS_PER_MINUTE);
     const limitVerifiedWallet = publicRoutes ? (wallet: string) => {
       if (!walletUsage.take(wallet)) throw new CatalogRequestError("Too many wallet operations. Retry shortly.", 429);
     } : undefined;

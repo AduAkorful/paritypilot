@@ -260,7 +260,7 @@ function present(record: CatalogRecord, nowUnix: number, service: CatalogService
     protectedReturnBps: quote?.protectedReturnBps ?? null,
     priceObservedAtUnix: yesPrices ? priceQuote?.quotedAtUnix ?? null : null,
     yesPrices,
-    noPrices: yesPrices ? [1 - yesPrices[0], 1 - yesPrices[1], 1 - yesPrices[2]] : null,
+    noPrices: yesPrices ? yesPrices.map(price => 1 - price) : null,
     yesPriceSum: priceQuote?.yesPriceSum ?? null,
     drift: priceQuote?.drift ?? null,
     quoteEligible: quote?.eligible ?? false,
