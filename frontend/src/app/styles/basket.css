@@ -106,3 +106,4 @@
 .bx-run b { color: var(--ink); }
 .bx-run .bx-quiet { justify-self: start; }
 .bx-terms dt small { font-weight: 400; color: var(--muted); }
+.bx-why { margin: 6px 0 4px; }

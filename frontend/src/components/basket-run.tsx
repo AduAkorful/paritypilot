@@ -505,6 +505,10 @@ export function BasketRunPanel({ run, inspection, labels, variant, showLegs = va
       {variant === "ticket" ? (
         <h3>{total === 1 ? "The buy" : `The ${count} buys`} <span className={`chip${finished ? " good" : ""}`}>{bought} of {total}</span></h3>
       ) : null}
+      {/* Backing one outcome through the others is several buys; say why, so the list is not a surprise. */}
+      {variant === "ticket" && backing !== null && total > 1 && inspection.strategy !== "yes" ? (
+        <p className="bx-note bx-why">You back {labels[backing]} by buying NO on the {count} other outcomes. Together they pay the most if {labels[backing]} wins, and part of it back if another outcome wins.</p>
+      ) : null}
       {showLegs ? (
         <div className="prog" role="list" aria-label={total === 1 ? "The buy" : `The ${count} buys`}>
           {legs.map((leg, index) => {

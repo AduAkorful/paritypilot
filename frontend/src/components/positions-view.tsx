@@ -333,13 +333,15 @@ function BasketCard({ basket, section, markets }: LedgerRow & { markets: Portfol
   const readyTotal = ready.reduce((sum, market) => sum + BigInt(market.claimable!.amount), 0n);
   const needsYou = section === "needs_recovery" || section === "ready_to_claim";
   const href = `/basket/${basket.id}`;
+  // Backing one outcome by holding NO on every other is several buys; the row says so.
+  const viaOthers = target !== null && (basket.strategy ?? "no") === "no" && total > 1;
   const canEstimateExit = target === null && section === "open" && basket.status === "complete" && !basket.basket?.stopped && basket.version !== null;
   return (
     <li className={`card bk${section === "needs_recovery" ? " attn" : ""}`}>
       <div className="pf-main">
         <h3><Link href={href}>{basket.groupName || "Market name unavailable"}</Link></h3>
         <div className="meta">
-          <span className="chip side">{targetLabel !== null ? `Backing ${targetLabel}` : `${(basket.strategy ?? "no").toUpperCase()} basket`}</span>
+          <span className="chip side">{targetLabel !== null ? `Backing ${targetLabel}${viaOthers ? " with NO on the others" : ""}` : `${(basket.strategy ?? "no").toUpperCase()} basket`}</span>
           {stage.chip ? <span className={`chip ${stage.chip.tone}`}>{stage.chip.text}</span> : null}
           <span>{basket.createdAtUnix && basket.createdAtUnix > 0 ? `Started ${formatUtcDate(basket.createdAtUnix)}` : "Start date unavailable"}</span>
         </div>
@@ -348,6 +350,7 @@ function BasketCard({ basket, section, markets }: LedgerRow & { markets: Portfol
         {legs ? (
           <details className="pf-legs">
             <summary>{theBuys(total).replace(/^t/, "T")}</summary>
+            {viaOthers ? <p className="pf-fine">This position backs {targetLabel} by holding NO on every other outcome, so it is one buy per other outcome.</p> : null}
             {legs ? (
               <ol>
                 {legs.map((leg, index) => {
