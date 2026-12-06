@@ -1,5 +1,6 @@
 import { evaluateBasket, MAX_BUDGET_MICRO, type LegQuote, type LegQuoter } from "./surplus.js";
 import { calculateStrategyPayouts } from "./exposure.js";
+import { minimalInputFinder } from "./minimal-input.js";
 import { searchBestQuantity } from "./quantity-search.js";
 import { supportedOutcomeCount } from "./outcomes.js";
 export type Strategy = "no" | "yes";
@@ -31,16 +32,11 @@ export function compareBasketSizes(quoter: (strategy: Strategy) => LegQuoter, le
     }
     const baselineValue = yesValue(baseline), equalSpend = { inputMicro: baselineValue.spend.toString(), protectedPayoutMicro: baselineValue.minimum.toString(), protectedSurplusMicro: baselineValue.protectedSurplus.toString() };
     let best = baseline, bestValue = baselineValue;
+    const findInput = minimalInputFinder(quote, validQuote);
     const minimumInput = (leg: number, target: bigint): LegQuote | null | "quote_failed" => {
       const fixed = committed[leg];
       if (fixed) return fixed.minimumOutput >= target ? fixed : null;
-      let low = 1n, high = unusedBudget, found: LegQuote | null = null;
-      while (low <= high) {
-        const mid = (low + high) / 2n, result = quote(leg, mid);
-        if (!result.ok || !validQuote(result.quote, mid)) return "quote_failed";
-        if (result.quote.minimumOutput >= target) { found = result.quote; high = mid - 1n; } else low = mid + 1n;
-      }
-      return found;
+      return findInput(leg, target, unusedBudget);
     };
     const size = (target: bigint): LegQuote[] | null | "quote_failed" => {
       const found: LegQuote[] = [];

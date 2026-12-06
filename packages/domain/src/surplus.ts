@@ -1,4 +1,5 @@
 import type { TokenAmount } from "./types.js";
+import { minimalInputFinder } from "./minimal-input.js";
 import { searchBestQuantity } from "./quantity-search.js";
 import { supportedOutcomeCount } from "./outcomes.js";
 
@@ -181,13 +182,14 @@ function sizeBasket(quoter: LegQuoter, request: BasketRequest): SizedBasket | Bl
     if (!validLegQuote(probe.quote, remainingBudget)) return blocked("unquotable", request.solFeeLamports);
     caps.push(probe.quote.minimumOutput);
   }
+  const minimalInput = minimalInputFinder(quoter, validLegQuote);
   let hi = lowest(caps);
   let lo = 1n, feasibleMax = 0n;
   // Feasibility (total cost within budget) is monotonic when leg outputs are
   // monotonic. Profitability is deliberately excluded from this search.
   while (lo <= hi) {
     const mid = (lo + hi) / 2n;
-    const sized = sizeForQuantity(quoter, request.legCount, mid, request.budgetMicro, fixed, remainingBudget);
+    const sized = sizeForQuantity(minimalInput, request.legCount, mid, request.budgetMicro, fixed, remainingBudget);
     if (sized === "quote_failed") return blocked("unquotable", request.solFeeLamports);
     if (sized) { feasibleMax = mid; lo = mid + 1n; } else hi = mid - 1n;
   }
@@ -195,7 +197,7 @@ function sizeBasket(quoter: LegQuoter, request: BasketRequest): SizedBasket | Bl
   // Size for the highest protected surplus, not the largest feasible quantity: past the
   // peak, extra size only adds price impact and drives the guaranteed result toward zero.
   const search = searchBestQuantity(feasibleMax, quantity => {
-    const sized = sizeForQuantity(quoter, request.legCount, quantity, request.budgetMicro, fixed, remainingBudget);
+    const sized = sizeForQuantity(minimalInput, request.legCount, quantity, request.budgetMicro, fixed, remainingBudget);
     if (sized === "quote_failed" || sized === null) return sized;
     return { surplus: sized.surplus, value: sized.legs };
   });
@@ -278,7 +280,7 @@ function worstNoResultIfStopped(held: readonly { spent: bigint; acquired: bigint
 
 /** Cheapest legs that each guarantee `quantity`, with the resulting protected surplus (may be negative). */
 function sizeForQuantity(
-  quoter: LegQuoter,
+  minimalInput: ReturnType<typeof minimalInputFinder>,
   legCount: number,
   quantity: bigint,
   budgetMicro: bigint,
@@ -287,7 +289,7 @@ function sizeForQuantity(
 ): { legs: LegQuote[]; surplus: bigint } | "quote_failed" | null {
   const legs: LegQuote[] = [];
   for (let leg = 0; leg < legCount; leg++) {
-    const found = fixed[leg] ?? minimalInput(quoter, leg, quantity, remainingBudget);
+    const found = fixed[leg] ?? minimalInput(leg, quantity, remainingBudget);
     if (found === "quote_failed") return "quote_failed";
     if (!found) return null;
     legs.push(found);
@@ -295,29 +297,6 @@ function sizeForQuantity(
   const spend = sum(legs.map(leg => leg.input));
   if (spend > budgetMicro) return null;
   return { legs, surplus: protectedPayout(...legs.map(leg => leg.minimumOutput)) - spend };
-}
-
-function minimalInput(
-  quoter: LegQuoter,
-  leg: number,
-  targetMin: bigint,
-  budgetMicro: bigint,
-): LegQuote | "quote_failed" | null {
-  let lo = 1n;
-  let hi = budgetMicro;
-  let best: LegQuote | null = null;
-  while (lo <= hi) {
-    const mid = (lo + hi) / 2n;
-    const result = quoter(leg, mid);
-    if (!result.ok || !validLegQuote(result.quote, mid)) return "quote_failed";
-    if (result.quote.minimumOutput >= targetMin) {
-      best = result.quote;
-      hi = mid - 1n;
-    } else {
-      lo = mid + 1n;
-    }
-  }
-  return best;
 }
 
 function validLegQuote(quote: LegQuote, requestedInput: bigint): boolean {
