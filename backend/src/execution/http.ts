@@ -34,7 +34,7 @@ export function basketRoutes(auth: WalletReadAuth, service: BasketTrackingServic
     const browserAction = [
       "list", "create", "inspect", "reconcile", "stop", "estimate_basket_exit", "preview_first_leg",
       "prepare_reduction", "prepare_atomic_basket", "prepare_atomic_exit",
-      "prepare_devnet_leg",
+      "prepare_devnet_leg", "prepare_devnet_batch",
     ].includes(String(input.action));
     if (browser && browserAction && input.action !== "list" && input.action !== "create" &&
         (!uuid(input.id) || !await service.browserOwns(browser.wallet, input.id, browser.scope))) {
@@ -62,8 +62,13 @@ export function basketRoutes(auth: WalletReadAuth, service: BasketTrackingServic
       return { status: 200, body: await localSend.prepareReduction(wallet, input.id, input.version, input.leg) };
     }
     if((input.action==="prepare_atomic_basket"||input.action==="prepare_atomic_exit")&&localSend?.usesTransactionProof&&typeof input.version==="number"&&Number.isSafeInteger(input.version)&&input.version>=0)return {status:200,body:await localSend.prepareAtomic(wallet,input.id,input.version,input.action==="prepare_atomic_exit")};
-    if (input.action === "prepare_devnet_leg" || input.action === "submit_devnet_leg") {
+    if (input.action === "prepare_devnet_leg" || input.action === "submit_devnet_leg" || input.action === "prepare_devnet_batch") {
       if (!localSend) return { status: 409, body: { error: "Local devnet sending is disabled." } };
+      if (input.action === "prepare_devnet_batch" && typeof input.version === "number" && Number.isSafeInteger(input.version) &&
+          input.version >= 0 && validLegIndex(input.leg, MAX_OUTCOMES) && typeof input.count === "number") {
+        const { legs } = await localSend.prepareBatch(wallet, input.id, input.version, input.leg, input.count, input.acceptLockedLoss === true);
+        return { status: 200, body: { legs: legs.map(leg => ({ ...leg, transactionProof: !!browser || leg.transactionProof })) } };
+      }
       if (input.action === "prepare_devnet_leg" && typeof input.version === "number" && Number.isSafeInteger(input.version) &&
           input.version >= 0 && validLegIndex(input.leg, MAX_OUTCOMES)) {
         const prepared = await localSend.prepare(wallet, input.id, input.version, input.leg, input.acceptLockedLoss === true);

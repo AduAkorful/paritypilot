@@ -1,13 +1,18 @@
 import { proofQuoteGapPpb } from "@paritypilot/domain";
 import { randomUUID } from "node:crypto";
 import { VersionedTransaction } from "@solana/web3.js";
-import { assertDevnetSendAllowed, encodeTransactionSignature, messageDigest, openReadClient, verifyAtomicBuyCommitment, verifyWalletMessageSignature, type NetworkConfig } from "@paritypilot/protocol";
+import { assertDevnetSendAllowed, BATCH_MAX_BUYS, encodeTransactionSignature, messageDigest, openReadClient, verifyAtomicBuyCommitment, verifyWalletMessageSignature, type NetworkConfig } from "@paritypilot/protocol";
 import { CatalogRequestError } from "../catalog/service.js";
 import type { HostedPolicy } from "./hosted-policy.js";
 import type { BasketTrackingService } from "./tracking.js";
 
-type PreparedLeg = { action: "buy"; data: Awaited<ReturnType<BasketTrackingService["prepareLeg"]>> }
+/** `later` marks a buy signed in a batch that is sent after the first: by when, and which batch it belongs to. */
+type PreparedLeg = { action: "buy"; data: Awaited<ReturnType<BasketTrackingService["prepareLeg"]>>; later?: { batchId: string; sendByMs: number } }
   | { action: "reduce"; data: Awaited<ReturnType<BasketTrackingService["prepareReduction"]>> };
+
+/** A wallet holds at most this many prepared transactions at once, which is one full batch. */
+const WALLET_PREPARED_LIMIT = 4;
+const deadline = (entry: PreparedLeg) => entry.action === "buy" && entry.later ? entry.later.sendByMs : entry.data.preview.expiresAtMs;
 
 export class LocalManualSend {
   private readonly prepared = new Map<string, PreparedLeg>();
@@ -103,47 +108,75 @@ export class LocalManualSend {
     return { signature, status: "reconcile_required" as const };
   }
 
+  private dropBatch(batchId: string) {
+    for (const [id, entry] of this.prepared) if (entry.action === "buy" && entry.later?.batchId === batchId) this.prepared.delete(id);
+  }
+
   /**
    * Preparations live until their quote expires. Buys and recovery sales have separate pools so
    * entry traffic can never crowd out a holder's exit, and each wallet holds only a few at once.
    */
-  private reserveSlot(wallet: string, action: "buy" | "reduce") {
+  private reserveSlot(wallet: string, action: "buy" | "reduce", slots = 1) {
     const now = Date.now();
     let forAction = 0, forWallet = 0;
     for (const [id, entry] of this.prepared) {
-      if (entry.data.preview.expiresAtMs <= now) { this.prepared.delete(id); continue; }
+      if (deadline(entry) <= now) { this.prepared.delete(id); continue; }
       if (entry.action === action) forAction++;
       if (entry.data.preview.wallet === wallet) forWallet++;
     }
-    if (forWallet >= 4) throw new CatalogRequestError("This wallet already has transactions waiting for approval. Approve or let them expire first.", 429);
-    if (forAction >= 32) throw new CatalogRequestError("Too many transactions are being prepared. Retry after the current quotes expire.", 429);
+    if (forWallet + slots > WALLET_PREPARED_LIMIT) throw new CatalogRequestError("This wallet already has transactions waiting for approval. Approve or let them expire first.", 429);
+    if (forAction + slots > 32) throw new CatalogRequestError("Too many transactions are being prepared. Retry after the current quotes expire.", 429);
   }
 
   async prepare(wallet: string, basketId: string, version: number, leg: number, acceptLockedLoss = false) {
+    return (await this.prepareBuys(wallet, basketId, version, leg, 1, acceptLockedLoss))[0]!;
+  }
+
+  /**
+   * Prepares the next `count` buys of a basket for one wallet prompt. They are kept until they are sent or
+   * expire; the buys after the first are checked again when their turn comes (see `submit`).
+   */
+  async prepareBatch(wallet: string, basketId: string, version: number, leg: number, count: number, acceptLockedLoss = false) {
+    if (!Number.isSafeInteger(count) || count < 2 || count > BATCH_MAX_BUYS) throw new CatalogRequestError("One approval covers two to four buys.", 400);
+    return { legs: await this.prepareBuys(wallet, basketId, version, leg, count, acceptLockedLoss) };
+  }
+
+  private async prepareBuys(wallet: string, basketId: string, version: number, leg: number, count: number, acceptLockedLoss: boolean) {
     const basket = this.hosted ? await this.service.get(wallet, basketId) : null;
     if (basket) {
       await this.hosted!.check("buy", basket.groupAddress);
       await this.hosted!.checkEntry(wallet, basket.groupAddress, BigInt(basket.budgetMicro), basketId);
     }
-    const result = await this.service.prepareLeg(wallet, basketId, version, leg, acceptLockedLoss);
+    const results = await this.service.prepareLegs(wallet, basketId, version, leg, count, acceptLockedLoss);
     // Without the hosted policy there are no per-market limits, so local sending stays on controlled markets.
-    if ((!this.hosted && result.source !== "controlled_demo") || BigInt(result.preview.observedQuoteGapPpb) > this.maxGapPpb) {
+    if (results.some(result => (!this.hosted && result.source !== "controlled_demo") || BigInt(result.preview.observedQuoteGapPpb) > this.maxGapPpb)) {
       throw new CatalogRequestError("This trade needs a market that allows buying and an acceptable simulation gap.", 409);
     }
-    this.reserveSlot(wallet, "buy");
-    const attemptId = randomUUID();
-    if (this.hosted) {
-      const decisionVersion = await this.hosted.check("buy", result.preview.groupAddress);
-      if (decisionVersion !== result.decisionVersion) throw new CatalogRequestError("Market review changed. Prepare again.", 409);
-      await this.hosted.record({ id: attemptId, action: "buy", wallet, basketId, groupAddress: result.preview.groupAddress,
-        market: result.preview.marketAddress, leg, decisionVersion, expiresAtMs: result.preview.expiresAtMs,
-        messageHash: messageDigest(result.transaction.message.serialize()) });
+    // Preparing again replaces what this wallet had waiting for the same basket, so an abandoned approval does not block the next one.
+    for (const [id, entry] of this.prepared) {
+      if (entry.action === "buy" && entry.data.preview.wallet === wallet && entry.data.preview.id === basketId) this.prepared.delete(id);
     }
-    this.prepared.set(attemptId, { action: "buy", data: result });
-    return {
-      preview: result.preview, attemptId, transactionProof: this.usesTransactionProof,
-      unsignedTransaction: Buffer.from(result.transaction.serialize()).toString("base64"),
-    };
+    this.reserveSlot(wallet, "buy", results.length);
+    const decisionVersion = this.hosted ? await this.hosted.check("buy", results[0]!.preview.groupAddress) : null;
+    if (decisionVersion !== null && results.some(result => result.decisionVersion !== decisionVersion)) throw new CatalogRequestError("Market review changed. Prepare again.", 409);
+    const batchId = randomUUID();
+    const prepared = [];
+    for (const result of results) {
+      const attemptId = randomUUID();
+      const batch = result.preview.batch;
+      const later = batch && batch.index > 0 ? { batchId, sendByMs: batch.sendByMs } : undefined;
+      if (this.hosted && decisionVersion !== null) {
+        await this.hosted.record({ id: attemptId, action: "buy", wallet, basketId, groupAddress: result.preview.groupAddress,
+          market: result.preview.marketAddress, leg: result.preview.legIndex, decisionVersion, expiresAtMs: later?.sendByMs ?? result.preview.expiresAtMs,
+          messageHash: messageDigest(result.transaction.message.serialize()) });
+      }
+      this.prepared.set(attemptId, { action: "buy", data: result, later });
+      prepared.push({
+        preview: result.preview, attemptId, transactionProof: this.usesTransactionProof,
+        unsignedTransaction: Buffer.from(result.transaction.serialize()).toString("base64"),
+      });
+    }
+    return prepared;
   }
 
   async prepareReduction(wallet: string, basketId: string, version: number, leg: number) {
@@ -199,12 +232,29 @@ export class LocalManualSend {
     const { connection } = openReadClient(this.network, 3_000);
     const [genesisHash, height] = await Promise.all([connection.getGenesisHash(), connection.getBlockHeight("confirmed")]);
     assertDevnetSendAllowed({ ...this.network, genesisHash });
-    if (Date.now() >= preview.expiresAtMs || height > lastValidBlockHeight) {
-      throw new CatalogRequestError("The quote expired before the attempt was recorded. Prepare again.", 409);
+    const later = prepared.action === "buy" ? prepared.later : undefined;
+    const sendBy = later?.sendByMs ?? preview.expiresAtMs;
+    if (Date.now() >= sendBy || height > lastValidBlockHeight) {
+      if (later) this.dropBatch(later.batchId);
+      throw new CatalogRequestError(later ? "This approval expired before the buy could be sent. Approve the remaining buys again." : "The quote expired before the attempt was recorded. Prepare again.", 409);
+    }
+    // A buy signed in a batch was prepared before the buys ahead of it were sent, so it is checked again now.
+    let version = preview.version, minimumSlot = Number(preview.simulationSlot);
+    if (later) {
+      try {
+        const checked = await this.service.recheckSignedLeg(wallet, basketId, preview.legIndex, tx);
+        if (checked.decisionVersion !== decisionVersion) throw new CatalogRequestError("Market review changed. Prepare again.", 409);
+        version = checked.version;
+        minimumSlot = checked.slot;
+      } catch (error) {
+        // A buy that fails its check is dropped with the ones signed after it; the holder is asked again.
+        this.dropBatch(later.batchId);
+        throw error;
+      }
     }
 
     const commitment = {
-      wallet, basketId, id: attemptId, version: preview.version, leg: preview.legIndex,
+      wallet, basketId, id: attemptId, version, leg: preview.legIndex,
       signature, message, quoteId, validity: { blockhash: tx.message.recentBlockhash, blockhashContextSlot, lastValidBlockHeight },
       inputMicro: "inputMicro" in preview ? preview.inputMicro : preview.quantityMicro, minimumMicro: preview.minimumOutputMicro,
     };
@@ -212,13 +262,13 @@ export class LocalManualSend {
     else await this.service.recordSignedAttempt(commitment);
 
     this.prepared.delete(attemptId);
-    if (Date.now() >= preview.expiresAtMs || !await this.service.beginBroadcast(attemptId, this.hosted)) {
+    if (Date.now() >= sendBy || !await this.service.beginBroadcast(attemptId, this.hosted)) {
       return { signature, status: "reconcile_required" as const };
     }
-    if (Date.now() >= preview.expiresAtMs) return { signature, status: "reconcile_required" as const };
+    if (Date.now() >= sendBy) return { signature, status: "reconcile_required" as const };
     try {
       const returned = await connection.sendRawTransaction(raw, {
-        maxRetries: 0, skipPreflight: false, preflightCommitment: "confirmed", minContextSlot: Number(preview.simulationSlot),
+        maxRetries: 0, skipPreflight: false, preflightCommitment: "confirmed", minContextSlot: minimumSlot,
       });
       if (returned === signature) {
         await this.service.noteSubmitted(attemptId);

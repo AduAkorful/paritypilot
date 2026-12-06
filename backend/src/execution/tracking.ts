@@ -2,9 +2,9 @@ import { MAX_OUTCOMES, legIndexes, supportedOutcomeCount, validLegIndex } from "
 import { createHash, randomUUID } from "node:crypto";
 import { basketSaleQuote, type SaleSnapshot } from "./sale-quote.js";
 import type { PrismaClient, TrackedBasketPlan } from "@prisma/client";
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, type VersionedTransaction } from "@solana/web3.js";
 import { basketPosition, calculateStrategyPayouts, groupFingerprint, UNRESOLVED_WINNING_LEG, validTrackingBudget, commitmentFitsBudget, receiptMatchesManualPurchase, createManualBasket, manualBasketLegs, manualBasketStatus, outcomeRouteLegs, outcomeRouteOf, transitionManualBasket, type ManualBasket, type TrackedBasket, type TrackedBasketInspection, type TrackedBasketList, type WalletReceipt } from "@paritypilot/domain";
-import { assertDevnetSendAllowed, prepareAtomicBasketExit, readQuoteGroup, ManualBuyPreviewBlocked, CompletionAtLoss, openReadClient, prepareAtomicManualBuy, prepareManualBuy, prepareOutcomeExit, readFinalizedAbsence, readBasketNoBalances, readCommittedManualReceipt, readAtomicCommittedReceipts, readWalletOutcomeBalances, verifyAtomicBuyCommitment, verifyManualBuyCommitment, type AtomicApproval, type NetworkConfig } from "@paritypilot/protocol";
+import { assertDevnetSendAllowed, prepareAtomicBasketExit, readQuoteGroup, ManualBuyPreviewBlocked, CompletionAtLoss, openReadClient, prepareAtomicManualBuy, prepareManualBuyBatch, recheckSignedBuy, prepareOutcomeExit, readFinalizedAbsence, readBasketNoBalances, readCommittedManualReceipt, readAtomicCommittedReceipts, readWalletOutcomeBalances, verifyAtomicBuyCommitment, verifyManualBuyCommitment, type AtomicApproval, type NetworkConfig } from "@paritypilot/protocol";
 import type { CatalogService } from "../catalog/service.js";
 import { CatalogRequestError } from "../catalog/service.js";
 import { PortfolioLedger, walletReceiptPayload } from "../portfolio/service.js";
@@ -143,6 +143,13 @@ export class BasketTrackingService {
     return (await this.prepareLeg(wallet, id, version, 1)).preview;
   }
   async prepareLeg(wallet: string, id: string, version: number, legIndex: number, acceptLockedLoss = false) {
+    return (await this.prepareLegs(wallet, id, version, legIndex, 1, acceptLockedLoss))[0]!;
+  }
+  /**
+   * Prepares the next `count` buys from one read of the chain, for a wallet that signs them in one prompt.
+   * The first is the buy `prepareLeg` would prepare; the rest follow it in the basket's order.
+   */
+  async prepareLegs(wallet: string, id: string, version: number, legIndex: number, count: number, acceptLockedLoss = false) {
     const current = await this.owned(wallet, id);
     if (current.version !== version || current.basket.stopped || !current.basket.acknowledged ||
       current.basket.legs.some((leg, i) => leg.status !== "skipped" && leg.status !== (i < legIndex ? "reconciled" : "ready")) || !validLegIndex(legIndex, current.basket.legs.length) || current.basket.legs[legIndex]!.status === "skipped") {
@@ -165,12 +172,12 @@ export class BasketTrackingService {
       minWinPayoutMicro: current.plan.minWinPayoutMicro ? BigInt(current.plan.minWinPayoutMicro) : null,
     };
     const { client } = this.chain.open(this.network);
-    const { preview: result, transaction, lastValidBlockHeight, blockhashContextSlot } = await prepareManualBuy({
+    const prepared = await prepareManualBuyBatch({
       client, network: this.network, wallet: new PublicKey(wallet), groupAddress: new PublicKey(current.plan.groupAddress),
       markets: current.legs.map(leg => new PublicKey(leg.market)),
       fingerprint: current.plan.fingerprint, source: group.source, strategy: current.strategy, budgetMicro: BigInt(current.plan.budgetMicro), reconciledLegs, outcome,
       acceptLockedLoss: !outcomePlan && legIndex > 0 && acceptLockedLoss,
-    }).catch(error => {
+    }, count).catch(error => {
       if (error instanceof CompletionAtLoss) {
         throw new CatalogRequestError(error.message, 409, { code: "completion_at_loss", lockedLossMicro: error.lockedLossMicro.toString(), worstIfStoppedMicro: error.worstIfStoppedMicro.toString() });
       }
@@ -179,8 +186,34 @@ export class BasketTrackingService {
     });
     const [latest, currentGroup] = await Promise.all([this.owned(wallet, id), this.eligible(current.plan.groupAddress), assertUnreserved()]);
     if (latest.version !== version || currentGroup.decisionVersion !== group.decisionVersion || currentGroup.approvedFingerprint !== group.approvedFingerprint || currentGroup.source !== group.source ||
-      result.outputMint !== current.legs[legIndex].mint || Date.now() >= result.expiresAtMs) return bad("Basket state, approval or quote changed during simulation.");
-    return { preview: { id, version, executionEnabled: false, ...result }, transaction, lastValidBlockHeight, blockhashContextSlot, source: group.source, decisionVersion: group.decisionVersion };
+      prepared[0]?.preview.legIndex !== legIndex || prepared.some(({ preview }) => preview.outputMint !== current.legs[preview.legIndex]?.mint || Date.now() >= preview.expiresAtMs)) return bad("Basket state, approval or quote changed during simulation.");
+    return prepared.map(({ preview, transaction, lastValidBlockHeight, blockhashContextSlot }) =>
+      ({ preview: { id, version, executionEnabled: false, ...preview }, transaction, lastValidBlockHeight, blockhashContextSlot, source: group.source, decisionVersion: group.decisionVersion }));
+  }
+  /**
+   * A buy signed in a batch is sent after the buys before it. This checks it again at that moment: the basket
+   * is where the batch expected it to be, the earlier buys are confirmed and still held, the market review is
+   * unchanged, and the signed transaction still executes at the current price.
+   */
+  async recheckSignedLeg(wallet: string, id: string, legIndex: number, transaction: VersionedTransaction) {
+    const current = await this.owned(wallet, id);
+    if (current.basket.stopped || !current.basket.acknowledged || !validLegIndex(legIndex, current.basket.legs.length) || current.basket.legs[legIndex]!.status === "skipped" ||
+      current.basket.legs.some((leg, i) => leg.status !== "skipped" && leg.status !== (i < legIndex ? "reconciled" : "ready"))) {
+      return bad("The buys before this one are not all confirmed, or the basket changed. Approve the remaining buys again.");
+    }
+    const group = await this.eligible(current.plan.groupAddress);
+    if (group.approvedFingerprint !== current.plan.fingerprint || (current.strategy === "yes" && current.plan.yesRiskReviewVersion !== group.decisionVersion)) return bad("Basket approval changed. Review the current rules again.");
+    if (await this.db.manualExecutionReservation.findFirst({ where: { wallet, OR: [{ basketId: id }, { market: { in: current.legs.map(leg => leg.market) } }] } })) {
+      return bad("A conflicting wallet market has an unresolved attempt.");
+    }
+    const held = await Promise.all(manualBasketLegs(current.basket).filter(leg => leg < legIndex).map(async leg => ({ leg, walletNo: (await this.reconciledLeg(wallet, id, leg)).walletNo })));
+    const { client } = this.chain.open(this.network);
+    const { slot } = await recheckSignedBuy({
+      client, network: this.network, wallet: new PublicKey(wallet), groupAddress: new PublicKey(current.plan.groupAddress),
+      markets: current.legs.map(leg => new PublicKey(leg.market)), fingerprint: current.plan.fingerprint, source: group.source,
+      strategy: current.strategy, transaction, held,
+    }).catch(error => bad(error instanceof ManualBuyPreviewBlocked ? error.message : "Devnet could not check this buy again. Approve the remaining buys again.", error instanceof ManualBuyPreviewBlocked ? 409 : 503));
+    return { version: current.version, decisionVersion: group.decisionVersion, slot };
   }
   private async reconciledLeg(wallet: string, basketId: string, leg: number) {
     const attempt = await this.db.trackedExecutionAttempt.findFirst({ where: { wallet, basketId, leg, state: "reconciled", kind: "buy" } });
