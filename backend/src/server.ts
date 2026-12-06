@@ -58,6 +58,7 @@ export function createCatalogHandler(options: {
   let walletReadsActive = 0;
   let analysisActive = false;
   const partnerRate = new WindowLimiter(60);
+  const SLOW_REQUEST_MS = 300;
   // Sends and reconciliation get their own pool so slow portfolio reads cannot starve them.
   let walletWritesActive = 0;
   let partnerReadsActive = 0;
@@ -66,9 +67,19 @@ export function createCatalogHandler(options: {
       response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify(body, (_key, value) => typeof value === "bigint" ? value.toString() : value));
     };
+    let requestAction = "";
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
       const method = request.method ?? "GET";
+      // One line per write and per slow read, so a slow step on the hosted service can be traced to its request.
+      // The path carries market and basket ids only; the query string, which can hold a wallet, is left out.
+      const startedAt = performance.now();
+      response.once("finish", () => {
+        const elapsed = Math.round(performance.now() - startedAt);
+        if (url.pathname !== "/live" && !url.pathname.startsWith("/events/") && method !== "OPTIONS" && (method !== "GET" || elapsed >= SLOW_REQUEST_MS)) {
+          process.stdout.write(`request ${method} ${url.pathname}${requestAction ? ` ${requestAction}` : ""} ${response.statusCode} ${elapsed}ms\n`);
+        }
+      });
       if (options.frontendOrigin) {
         response.setHeader("vary", "Origin");
         if (request.headers.origin === options.frontendOrigin) response.setHeader("access-control-allow-origin", options.frontendOrigin);
@@ -203,6 +214,7 @@ export function createCatalogHandler(options: {
         if (!options.walletRoute) { send(503, { error: "Wallet portfolio is unavailable." }); return; }
         if (!walletRate.take(clientIp)) { send(429, { error: "Too many wallet requests. Try again shortly." }); return; }
         const action = body && typeof body === "object" && !Array.isArray(body) && "action" in body ? String((body as { action: unknown }).action) : "";
+        requestAction = /^[a-z_]{1,40}$/.test(action) ? action : "";
         const writing = /^(submit|reconcile|stop|prepare)/.test(action);
         if (writing ? walletWritesActive >= (options.publicPreview ? 16 : 2) : walletReadsActive >= (options.publicPreview ? 12 : 2)) {
           send(503, { error: writing ? "Transaction requests are busy. Try again shortly." : "Wallet reads are busy. Try again shortly." }); return;
