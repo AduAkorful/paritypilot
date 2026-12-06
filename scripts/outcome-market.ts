@@ -5,11 +5,12 @@
  *   node --env-file=.env.catalog --import tsx scripts/outcome-market.ts balance
  *   node --env-file=.env.catalog --import tsx scripts/outcome-market.ts create <minutes> <price-bps> <liquidity-usdc> "<name>" "<outcome>" "<outcome>" ...
  *   node --env-file=.env.catalog --import tsx scripts/outcome-market.ts resolve <group-address> <winning-outcome-number>
+ *   node --env-file=.env.catalog --import tsx scripts/outcome-market.ts fund <wallet-address> <sol> <test-usdc>
  */
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { ComputeBudgetProgram, Keypair, PublicKey, Transaction, type TransactionInstruction } from "@solana/web3.js";
-import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction, type TransactionInstruction } from "@solana/web3.js";
+import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { MAX_OUTCOMES, MIN_OUTCOMES } from "@paritypilot/domain";
 import { assertDevnetSendAllowed, loadNetworkConfig, openReadClient } from "@paritypilot/protocol";
 
@@ -44,6 +45,20 @@ async function main() {
   if (command === "balance") {
     const [sol, token] = await Promise.all([connection.getBalance(builder.publicKey), connection.getTokenAccountBalance(collateralAta).catch(() => null)]);
     console.log(`Builder ${builder.publicKey.toBase58()}: ${sol / 1e9} SOL, ${token?.value.uiAmountString ?? "0"} test USDC`);
+    return;
+  }
+
+  if (command === "fund") {
+    // Gives a wallet Devnet SOL for fees and test USDC to trade with, for trying the app with a browser wallet.
+    const [address, solAmount, usdcAmount] = args;
+    const to = new PublicKey(address ?? ""), lamports = Math.round(Number(solAmount) * 1e9), micro = Math.round(Number(usdcAmount) * MICRO);
+    if (!PublicKey.isOnCurve(to.toBytes()) || !(lamports >= 0) || !(micro >= 0) || lamports + micro === 0) throw new Error("Usage: fund <wallet-address> <sol> <test-usdc>");
+    const toAta = getAssociatedTokenAddressSync(client.collateralMint, to);
+    await send(`Sent ${lamports / 1e9} SOL and ${micro / MICRO} test USDC to ${to.toBase58()}`, [
+      ...(lamports > 0 ? [SystemProgram.transfer({ fromPubkey: builder.publicKey, toPubkey: to, lamports })] : []),
+      ...(micro > 0 ? [createAssociatedTokenAccountIdempotentInstruction(builder.publicKey, toAta, to, client.collateralMint),
+        createTransferCheckedInstruction(collateralAta, client.collateralMint, toAta, builder.publicKey, micro, 6)] : []),
+    ]);
     return;
   }
 
