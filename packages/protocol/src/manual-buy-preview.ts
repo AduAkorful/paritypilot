@@ -611,7 +611,14 @@ export async function recheckSignedBuy(input: Pick<PreviewInput, "client" | "net
     commitment: "confirmed", minContextSlot: context.slot, sigVerify: true, replaceRecentBlockhash: false,
   });
   if (!Number.isSafeInteger(simulation.context.slot) || simulation.context.slot < context.slot) throw new ManualBuyPreviewBlocked("Devnet did not return a current bank.");
-  if (simulation.value.err) throw new ManualBuyPreviewBlocked("The price moved past this buy's limit, or its approval expired, so it was not sent.");
+  if (simulation.value.err) {
+    const reason = JSON.stringify(simulation.value.err);
+    // The reason is kept in the server log: the two causes need different fixes and look the same to the holder otherwise.
+    console.warn(`A signed buy failed its check before sending: ${reason}`, (simulation.value.logs ?? []).slice(-6));
+    throw new ManualBuyPreviewBlocked(reason.includes("BlockhashNotFound")
+      ? "The approval expired before this buy's turn came, so it was not sent."
+      : "The price moved past this buy's limit, so it was not sent.");
+  }
   return { slot: simulation.context.slot };
 }
 
