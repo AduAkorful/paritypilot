@@ -1,4 +1,4 @@
-import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { Keypair, Message, PublicKey, Transaction } from "@solana/web3.js";
 
 /** Signing only; callers must first independently authorize the exact transaction and devnet context. */
 type SigningRequest = {
@@ -27,8 +27,37 @@ function prepare(request: SigningRequest): { transaction: Transaction; message: 
 }
 function verify(request: SigningRequest, signed: Transaction, message: Uint8Array): Transaction {
   if (!request.isCurrent()) throw new Error("Wallet session changed during signing.");
-  if (!(signed instanceof Transaction) || !equal(signed.serializeMessage(), message) || signed.signatures.length !== 1 || !signed.signatures[0]?.publicKey.equals(new PublicKey(request.wallet)) || !signed.verifySignatures()) throw new Error("Wallet returned a modified or invalid signed transaction.");
+  if (!(signed instanceof Transaction)) throw new Error("Wallet returned something that is not a signed transaction.");
+  if (!equal(signed.serializeMessage(), message)) throw new Error(describeWalletChange(Message.from(message), signed.compileMessage()));
+  if (signed.signatures.length !== 1 || !signed.signatures[0]?.publicKey.equals(new PublicKey(request.wallet)) || !signed.verifySignatures()) throw new Error("Wallet returned a modified or invalid signed transaction.");
   return signed;
+}
+
+/**
+ * Says what a wallet changed in a transaction it was asked to sign. Some wallets add their own instructions
+ * (Phantom adds Lighthouse checks); the app only sends the exact transaction the server prepared, so the
+ * holder is told what happened instead of a bare refusal.
+ */
+export function describeWalletChange(asked: Message, returned: Message): string {
+  const programs = (message: Message) => message.instructions.map(instruction => message.accountKeys[instruction.programIdIndex]?.toBase58() ?? "unknown");
+  const same = (a: Message, i: number, b: Message, j: number) => {
+    const x = a.instructions[i]!, y = b.instructions[j]!;
+    return programs(a)[i] === programs(b)[j] && x.data === y.data && x.accounts.length === y.accounts.length &&
+      x.accounts.every((account, k) => a.accountKeys[account]?.equals(b.accountKeys[y.accounts[k]!]!));
+  };
+  const changes: string[] = [];
+  if (asked.recentBlockhash !== returned.recentBlockhash) changes.push("replaced its expiry reference");
+  if (!asked.accountKeys[0]?.equals(returned.accountKeys[0]!)) changes.push("changed who pays");
+  const kept = asked.instructions.filter((_, i) => returned.instructions.some((__, j) => same(asked, i, returned, j))).length;
+  if (kept < asked.instructions.length) changes.push(`changed ${asked.instructions.length - kept} of the app's instructions`);
+  const extra = returned.instructions.flatMap((_, j) => asked.instructions.some((__, i) => same(asked, i, returned, j)) ? [] : [programs(returned)[j]!]);
+  const added = extra.length - (asked.instructions.length - kept);
+  if (added > 0) {
+    const counts = new Map<string, number>();
+    for (const program of extra) counts.set(program, (counts.get(program) ?? 0) + 1);
+    changes.push(`added ${added} instruction${added === 1 ? "" : "s"} of its own (${[...counts].map(([program, count]) => `${program}${count > 1 ? ` ×${count}` : ""}`).join(", ")})`);
+  }
+  return `Wallet returned a modified or invalid signed transaction: it ${changes.length ? changes.join(", and ") : "re-ordered or re-encoded it"}. Nothing was sent.`;
 }
 export function signGuestLegacy(request: SigningRequest, secret: Uint8Array): Transaction {
   const { transaction, message } = prepare(request), signer = Keypair.fromSecretKey(secret);

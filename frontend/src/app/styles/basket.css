@@ -29,7 +29,10 @@
 
 /* ---------- Buy engine ---------- */
 .bx-run { display: block; }
-.bx-step { display: grid; gap: 10px; margin-top: 14px; }
+.bx-step { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 14px; }
+/* A long button label wraps inside a narrow ticket; it never widens the ticket past its column. */
+.bx-step .btn { height: auto; min-height: 46px; padding-block: 10px; white-space: normal; text-align: center; }
+.bx-step .btn-buy { min-height: 54px; }
 .bx-step:empty { display: none; }
 .bx-step .btn-buy, .ticket .bx-step .btn-buy, .ticket .bx-actions .btn-buy { margin-top: 2px; }
 .bx-run > .btn { margin-top: 10px; }

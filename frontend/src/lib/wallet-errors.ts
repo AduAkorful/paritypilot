@@ -12,5 +12,7 @@ export function isWalletRejection(error: unknown): boolean {
 /** Friendly message for a failed wallet action; keeps the original text for anything that is not a rejection. */
 export function walletActionMessage(error: unknown, fallback: string): string {
   if (isWalletRejection(error)) return WALLET_DECLINED;
+  // The Devnet network sometimes refuses a read because too many arrived at once; its raw reply is not for the holder.
+  if (error instanceof Error && /\b429\b|rate limit/i.test(error.message)) return "Solana Devnet is busy right now. Nothing was sent. Wait a few seconds and try again.";
   return error instanceof Error && error.message ? error.message : fallback;
 }
