@@ -8,6 +8,10 @@ import { analyzeMarketSizes } from "@paritypilot/protocol";
 import type { CatalogReadRow, NetworkConfig } from "@paritypilot/protocol";
 import { CatalogRequestError, type CatalogService } from "../catalog/service.js";
 import { createSkippingDuplicates } from "../db.js";
+// A history answer is reused for this long; a chart of a day does not change faster than its readings arrive.
+const HISTORY_ANSWER_SECONDS = 30;
+// Decoded day windows kept in memory, most recently viewed markets first to stay.
+const HELD_DAY_MARKETS = 4;
 export const HISTORY_WINDOWS = { "24h": 86400, "7d": 604800, "30d": 2592000 } as const;
 export function historyWindow(value: unknown): keyof typeof HISTORY_WINDOWS {
   if (value === undefined) return "24h";
@@ -15,8 +19,11 @@ export function historyWindow(value: unknown): keyof typeof HISTORY_WINDOWS {
   return value as keyof typeof HISTORY_WINDOWS;
 }
 export class MarketIntelligence {
-  constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly now = () => Math.floor(Date.now()/1000)) {}
+  constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly now = () => Math.floor(Date.now()/1000),
+    private readonly reuse = { answerSeconds: HISTORY_ANSWER_SECONDS, heldDayMarkets: HELD_DAY_MARKETS }) {}
   private readonly lastBucket = new Map<string, number>();
+  private readonly answers = new Map<string, { atUnix: number; value: ScannerHistory }>();
+  private readonly days = new Map<string, MarketHistoryPoint[]>();
   async capture(observed: number | readonly number[], priced: readonly CatalogReadRow[] = []) {
     const byGroup = new Map(priced.map(row => [row.group.groupAddress, row]));
     const times = new Set(typeof observed === "number" ? [observed] : observed);
@@ -94,10 +101,26 @@ export class MarketIntelligence {
     if (!Number.isSafeInteger(maximum)||maximum<2||maximum>720) throw new CatalogRequestError("Choose 2–720 history points.",400);
     if (!operator && !await this.isPublic(group)) throw new CatalogRequestError("Group history is not in the reviewed catalog.",404);
     const now=this.now(),since=now-HISTORY_WINDOWS[window];
+    const key = `${group}:${window}:${maximum}`;
+    const answered = this.answers.get(key);
+    if (answered && now - answered.atUnix < this.reuse.answerSeconds) return answered.value;
     const rawLimit = window === "24h" ? Math.floor(HISTORY_WINDOWS[window] / 15) + 1 : 5000;
-    const rows=await this.db.marketObservation.findMany({where:{groupAddress:group,observedAtUnix:{gte:since,lte:now}},orderBy:{observedAtUnix:"desc"},take:rawLimit + 1});
-    const points = rows.slice(0, rawLimit).reverse().map(decodeObservation);
-    return {groupAddress:group,window,requestedSinceUnix:since,asOfUnix:now,coverage:"collected_observations_only",truncated:rows.length>rawLimit,sampled:points.length>maximum,series:sampleHistory(points,maximum),summary:summarizeMarketHistory(points)};
+    // The readings of the day window are kept decoded for the markets viewed most recently, so a later view
+    // reads only what was recorded since. Other windows are read whole each time.
+    const held = window === "24h" ? this.days.get(group) ?? [] : [];
+    const after = Math.max(since - 1, held.at(-1)?.observedAtUnix ?? 0);
+    const rows=await this.db.marketObservation.findMany({where:{groupAddress:group,observedAtUnix:{gt:after,lte:now}},orderBy:{observedAtUnix:"desc"},take:rawLimit + 1,
+      select:{groupAddress:true,observedAtUnix:true,slot:true,fingerprint:true,payload:true,payloadHash:true}});
+    const expired = held.findIndex(point => point.observedAtUnix >= since);
+    const points = [...held.slice(expired === -1 ? held.length : expired), ...rows.slice(0, rawLimit).reverse().map(decodeObservation)].slice(-rawLimit);
+    if (window === "24h") {
+      this.days.delete(group); this.days.set(group, points);
+      while (this.days.size > this.reuse.heldDayMarkets) this.days.delete(this.days.keys().next().value!);
+    }
+    const value: ScannerHistory = {groupAddress:group,window,requestedSinceUnix:since,asOfUnix:now,coverage:"collected_observations_only",truncated:rows.length>rawLimit,sampled:points.length>maximum,series:sampleHistory(points,maximum),summary:summarizeMarketHistory(points)};
+    this.answers.set(key, { atUnix: now, value });
+    for (const [other, answer] of this.answers) if (now - answer.atUnix >= this.reuse.answerSeconds) this.answers.delete(other);
+    return value;
   }
 }
 
