@@ -85,8 +85,9 @@ button.ac-wrow:disabled:not(:has(.chip.good)) { opacity: .55; cursor: not-allowe
 .ac-sub { font: 600 13px/1.2 var(--f-sans); color: var(--muted); }
 .ac-install { margin-top: 12px; }
 .ac-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.ac-import { margin-top: 8px; }
-.ac-export { margin-top: 12px; }
+/* The export button and the import link share a row; an open export or confirm box takes the full width above the link. */
+.ac-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 12px; }
+.ac-keys > .ac-warnbox, .ac-keys > .ac-form { flex: 1 0 100%; margin-top: 0; }
 .ac-form { display: grid; gap: 8px; margin-top: 12px; font-size: 14px; }
 .ac-form label { font-weight: 600; }
 .ac-form .ac-quiet, .ac-form .ac-status { margin-top: 0; }

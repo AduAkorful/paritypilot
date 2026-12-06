@@ -188,8 +188,10 @@ function GuestControls() {
   return <section className="ac-section" aria-label="Guest wallet">
     <h3 className="ac-sub">About the Guest wallet</h3>
     <p className="ac-quiet">A Guest wallet is a key kept in this browser for Devnet test funds only. Never send real funds to it. Clearing site data deletes the key unless you export it.</p>
-    {guest ? <GuestExport /> : null}
-    {!importing ? <button type="button" className="ac-linkbtn ac-import" onClick={() => setImporting(true)}>{guest ? "Import a different Guest key" : "Import a Guest key"}</button> : null}
+    <div className="ac-keys">
+      {guest ? <GuestExport /> : null}
+      {!importing ? <button type="button" className="ac-linkbtn" onClick={() => setImporting(true)}>{guest ? "Import a different Guest key" : "Import a Guest key"}</button> : null}
+    </div>
     {importing ? <form className="ac-form" onSubmit={event => { event.preventDefault(); void runImport(); }}>
       <label htmlFor="guest-import">Exported Guest key</label>
       <textarea id="guest-import" className="ac-textarea" rows={3} autoComplete="off" spellCheck={false} value={importText} onChange={event => setImportText(event.target.value)} aria-describedby="guest-import-help" />
@@ -212,7 +214,7 @@ function GuestExport() {
     try { setKey(await wallet.exportGuestKey()); setStage("shown"); setMessage(null); }
     catch (error) { setMessage(error instanceof Error ? error.message : "The key could not be exported."); }
   };
-  if (stage === "hidden") return <button type="button" className="btn btn-ghost btn-sm ac-export" onClick={() => setStage("confirm")}>Export key</button>;
+  if (stage === "hidden") return <button type="button" className="btn btn-ghost btn-sm" onClick={() => setStage("confirm")}>Export key</button>;
   if (stage === "confirm") return <div className="ac-warnbox">
     <p><b>Anyone who sees this key controls this Guest wallet.</b> Show it only on a screen nobody else can see.</p>
     <p className="ac-quiet">Use it to restore this Guest wallet later with “Import a Guest key”. It holds Devnet test funds only.</p>
