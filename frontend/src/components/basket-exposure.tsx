@@ -58,10 +58,12 @@ export function ExposureTable({ title, labels, exposure }: {
   return <Scenarios title={title} labels={labels} spent={exposure?.remainingCost} outcomes={exposure?.outcomes} minimum={exposure?.worstEstimatedPayout} />;
 }
 
-export function RecordedBasketExposure({ position, labels, cancellation, backing }: {
+export function RecordedBasketExposure({ position, labels, cancellation, backing, onRefresh }: {
   position: TrackedBasketInspection["position"]; labels: string[]; cancellation?: string;
   /** The outcome a single-outcome position backs. A basket leaves this out. */
   backing?: string;
+  /** Reads the basket again. Holdings are only shown for a short time after they were read. */
+  onRefresh?: () => void;
 }) {
   const expired = useQuoteClock(position.observedAtUnix + SETTLEMENT_MAX_AGE_SECONDS);
   const exposure = expired || position.unresolved ? undefined : position.exposure;
@@ -79,7 +81,13 @@ export function RecordedBasketExposure({ position, labels, cancellation, backing
         minimum={exposure?.worstEstimatedPayout}
         results={exposure?.outcomes.map(outcome => outcome.estimatedCollateralResult ?? undefined)}
       />
-      {!exposure ? <p className="bx-note">{position.unresolved ? "A transaction is still being confirmed, so payouts are not shown yet." : "These figures are out of date. Reload the page for current holdings."}</p> : null}
+      {!exposure && position.unresolved ? <p className="bx-note">A transaction is still being confirmed, so payouts are not shown yet.</p> : null}
+      {!exposure && !position.unresolved ? (
+        <p className="bx-note">
+          Holdings are shown for {SETTLEMENT_MAX_AGE_SECONDS} seconds after they are read, then hidden so an old figure is never taken for a current one.{" "}
+          {onRefresh ? <button type="button" className="btn btn-ghost btn-sm" onClick={onRefresh}>Read holdings again</button> : "Reload the page for current holdings."}
+        </p>
+      ) : null}
       {backing ? <p className="bx-note">This position is paid most if {backing} wins. It is not a basket: if another outcome wins it pays less than it cost.</p>
         : held > 0 && held < position.holdings.length ? <p className="bx-note">With only {held} of the {position.holdings.length} outcomes held this is not a full basket: the result depends on which outcome wins.</p> : null}
       <p className="bx-note">If the market is cancelled, the market&rsquo;s cancellation rules apply instead of these payouts. {cancellation}</p>

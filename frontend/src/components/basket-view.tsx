@@ -213,7 +213,7 @@ function BasketBody({ inspection, market, marketError, stale, choice, onChoice, 
                   : "The market has resolved. Each outcome's payout is shown where you collect it."}</p>
               </>
             ) : (
-              <RecordedBasketExposure position={inspection.position} labels={labels} cancellation={market?.review.cancellationRules} backing={target !== null ? labels[target] : undefined} />
+              <RecordedBasketExposure position={inspection.position} labels={labels} cancellation={market?.review.cancellationRules} backing={target !== null ? labels[target] : undefined} onRefresh={onChange} />
             )}
           </div>
 

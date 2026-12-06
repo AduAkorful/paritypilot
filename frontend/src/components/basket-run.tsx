@@ -57,6 +57,10 @@ export const sideWord = (strategy: "yes" | "no" | undefined) => (strategy ?? "no
  * Reads one recorded basket for the connected wallet. A guest wallet's pending basket is reconciled on open,
  * because a guest has no wallet popup to come back from and would otherwise look stuck.
  */
+// A run tries a refused preparation this many more times, this far apart, before it stops and asks.
+const PREPARE_RETRIES = 2;
+const PREPARE_RETRY_MS = 2_000;
+
 export function useTrackedBasket(id: string | null, refresh: number) {
   const { wallet } = useLiveWallet();
   return usePurpose("baskets", id, async session => {
@@ -100,6 +104,8 @@ export function useBasketRun({ inspection, market, onChange }: {
   const [busy, setBusy] = useState(false);
   // A ref closes the gap between a click and React re-rendering `busy`, so a wallet is never prompted twice.
   const busyRef = useRef(false);
+  // Refusals in a row while a one-approval run prepares its next buy.
+  const refusedRef = useRef(0);
   const [atomic, setAtomic] = useState<Awaited<ReturnType<typeof prepareAtomicBasket>> | null>(null);
   const atomicExpired = useQuoteClock(atomic ? atomic.preview.approveByMs / 1000 : null);
   // One-transaction baskets are measured per wallet type; a pass for one wallet does not enable another.
@@ -171,13 +177,23 @@ export function useBasketRun({ inspection, market, onChange }: {
       setPrepared(next);
       setLossOffer(null);
       setLossAccepted(false);
+      refusedRef.current = 0;
     } catch (cause) {
       const detail = cause instanceof WalletRequestError && cause.status === 409 ? cause.detail : undefined;
       if (detail?.code === "completion_at_loss" && detail.lockedLossMicro && detail.worstIfStoppedMicro) {
         // The server refuses a losing completion until the holder sees both outcomes and opts in.
         setLossOffer({ leg, lockedLossMicro: detail.lockedLossMicro, worstIfStoppedMicro: detail.worstIfStoppedMicro });
         setLossAccepted(false);
+      } else if (cause instanceof WalletRequestError && cause.status === 409 && !detail?.code && !signal.aborted &&
+          mandateStore.snapshot().mandate?.basketId === inspection.id && refusedRef.current < PREPARE_RETRIES) {
+        // During a run the server can refuse a buy only because the one before it is still being recorded, or
+        // because its read of the chain did not line up. Nothing was sent, so read the basket again and let the
+        // run prepare once more instead of stopping; a refusal that repeats still stops it.
+        refusedRef.current++;
+        await new Promise(resolve => setTimeout(resolve, PREPARE_RETRY_MS));
+        onChange();
       } else {
+        refusedRef.current = 0;
         setLossOffer(null);
         setError(walletActionMessage(cause, "The buy was not prepared."));
       }

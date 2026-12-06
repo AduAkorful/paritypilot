@@ -28,6 +28,12 @@ const reasonText: Record<string, string> = {
   unquotable: "One or more legs could not be quoted.",
 };
 
+/** A short plain phrase for why an amount has no quote; never the internal code. */
+export function quoteReasonLabel(code: string | null | undefined): string {
+  if (code === "non_positive_surplus" || code === "search_incomplete") return "No profit at this amount";
+  return (code && reasonText[code]) || "Unavailable";
+}
+
 export function showPrices(row: ScannerRow): boolean {
   return row.yesPrices !== null;
 }

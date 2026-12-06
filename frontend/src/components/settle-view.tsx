@@ -170,7 +170,7 @@ function Claim({ result, target, compact, onChange }: { result: WalletSettlement
         <span className={`chip${result.status === "claim_candidate" || result.status === "already_claimed" ? " good" : result.status === "claim_unknown" || result.status === "stale" || result.status === "inconsistent" ? " warn" : ""}`}>{statusWords[result.status] ?? result.status.replaceAll("_", " ")}</span>
         <b className="fig">{estimate ?? "—"}</b>
       </div>
-      {result.claimBlockers.length > 0 ? <p className="bx-warn">{result.claimBlockers.join(", ")}</p> : compact ? null : <p className="bx-note">{CLAIM_DISCLOSURE}</p>}
+      {result.status === "no_winning_balance" ? <p className="bx-note">The wallet holds no winning shares on this outcome, so it pays nothing.</p> : result.claimBlockers.length > 0 ? <p className="bx-warn">{result.claimBlockers.map(blocker => blocker.replaceAll("_", " ")).join(", ")}</p> : compact ? null : <p className="bx-note">{CLAIM_DISCLOSURE}</p>}
       {claim?.claimAttempt ? <p className="bx-note">Recorded payout transaction · {claim.claimAttempt.state.replaceAll("_", " ")}</p> : null}
       {receipt ? <ClaimReceipt receipt={receipt} /> : null}
       {prepared ? (

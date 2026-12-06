@@ -20,7 +20,7 @@ import { useLoad, usePollingLoad, type SeededLoad } from "@/lib/load";
 import { shares, signedUsdMicro, usdMicro } from "@/lib/money";
 import { daysLabel, perDayLabel, yearLabel } from "@/lib/profit-rate";
 import { useClockMs, useQuoteClock } from "@/lib/quote-clock";
-import { budgetInputText, budgetMessage, readBudget, reasonLine } from "@/lib/rows";
+import { budgetInputText, budgetMessage, quoteReasonLabel, readBudget, reasonLine } from "@/lib/rows";
 import { mandateStore } from "@/wallet/basket-mandate";
 import { readBasketSizingView, readScannerMarket, type ScannerSizeView } from "@/scanner/client";
 import { trackManualBasket } from "@/wallet/basket-client";
@@ -323,7 +323,7 @@ function Composer({ ticket: t }: { ticket: BuyTicketState }) {
   // The last quote stays on screen while a newer one loads; buying prices the basket again first.
   const figuresHidden = !quote || !estimate;
   const status = !quote ? t.sizingError ?? "Waiting for a quote."
-    : !estimate ? scenario?.reason ?? "No estimate at this amount."
+    : !estimate ? (scenario?.reason ? quoteReasonLabel(scenario.reason) : "No estimate at this amount.")
     : null;
   const positive = !figuresHidden && t.hasPositiveEstimate;
   const lead = leadingSide(scenario, t.otherSide);
@@ -519,7 +519,7 @@ export function BasketDetails({ ticket: t }: { ticket: BuyTicketState }) {
               <td>{known ? usdMicro(item.protectedPayoutMicro, true) : "Unavailable"}</td>
               <td className={known && positiveMicro(item.protectedSurplusMicro) ? "profit" : undefined}>{known ? signedUsdMicro(item.protectedSurplusMicro, true) : "Unavailable"}</td>
               <td>{known ? signedUsdMicro(item.optimisticSurplusMicro, true) : "Unavailable"}</td>
-              <td className="mt-quiet">{item.optimizationNote ? <span title={item.optimizationNote}>Partial search</span> : known ? "Quoted" : item.reason ?? "Unavailable"}</td>
+              <td className="mt-quiet">{item.optimizationNote ? <span title={item.optimizationNote}>Partial search</span> : known ? "Quoted" : quoteReasonLabel(item.reason)}</td>
             </tr>;
           })}</tbody>
         </table>
@@ -527,7 +527,7 @@ export function BasketDetails({ ticket: t }: { ticket: BuyTicketState }) {
       {t.otherSide ? <div className="mt-sides" aria-label="YES and NO at this amount">
         {[scenario, t.otherSide].map(side => <div key={side.strategy}>
           <span>{sideName(side.strategy)} at {usdMicro(budget)}</span>
-          <b className="num">{side.status === "estimate" ? `Minimum profit ${signedUsdMicro(side.protectedSurplusMicro) ?? "—"}` : side.reason ?? "Estimate unavailable"}</b>
+          <b className="num">{side.status === "estimate" ? `Minimum profit ${signedUsdMicro(side.protectedSurplusMicro) ?? "—"}` : side.reason ? quoteReasonLabel(side.reason) : "Estimate unavailable"}</b>
         </div>)}
       </div> : null}
       <p className="mt-fine">Each row is its own quote from the same market snapshot. Minimum payout assumes every buy meets its minimum fill and the market resolves normally. Minimum profit is minimum payout less exact spend. &ldquo;Up to&rdquo; is a more favourable estimate; it never ranks or qualifies a basket.</p>

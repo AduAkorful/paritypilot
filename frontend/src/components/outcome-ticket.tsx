@@ -221,7 +221,7 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
           const cheaper = choice?.cheaper === key;
           return (
             <button key={key} type="button" role="radio" aria-checked={selected === key} className="ot-route" disabled={busy || !usable(view)} onClick={() => setPicked(key)}>
-              <span className="ot-route-head"><b>{key === "direct" ? "Buy YES" : "Buy NO on the others"}</b>{cheaper ? <span className="chip good">Cheaper</span> : null}</span>
+              <span className="ot-route-head"><b>{key === "direct" ? "Buy YES" : indirectBuys === 1 ? "Buy NO on the other" : "Buy NO on the others"}</b>{cheaper ? <span className="chip good">Cheaper</span> : null}</span>
               <small>{routeName(key)}</small>
               {usable(view) ? <>
                 <b className="fig ot-price">{centsLabel(view.effectivePricePpm) ?? "—"}</b>
@@ -229,7 +229,7 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
                 <dl>
                   <div><dt>Pay now</dt><dd className="num">{cents(view.spendMicro)}</dd></div>
                   <div><dt>If {label} wins</dt><dd className="num">{cents(view.winPayoutMicro)}</dd></div>
-                  <div><dt>If another wins</dt><dd className="num">{cents(view.otherwisePayoutMicro)}</dd></div>
+                  <div><dt>{indirectBuys === 1 ? "If the other wins" : "If another wins"}</dt><dd className="num">{cents(view.otherwisePayoutMicro)}</dd></div>
                   <div><dt>If cancelled</dt><dd className="num">{cents(view.allNoPayoutMicro)}</dd></div>
                 </dl>
               </> : <small className="ot-off">{!quotes.data ? (quotes.error ?? "Getting prices…") : view && !view.available ? view.reason : "Unavailable"}</small>}
@@ -238,14 +238,14 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
         })}
       </div>
       {advantage && choice?.cheaper ? <p className="ot-why" role="status">
-        {choice.cheaper === "indirect" ? "Buying NO on the others" : "Buying YES"} pays <b className="num">{cents(choice.advantageMicro!)}</b> more if {label} wins, for the same {usdMicro(choice.comparedAtRiskMicro)} at risk.
+        {choice.cheaper === "indirect" ? (indirectBuys === 1 ? "Buying NO on the other" : "Buying NO on the others") : "Buying YES"} pays <b className="num">{cents(choice.advantageMicro!)}</b> more if {label} wins, for the same {usdMicro(choice.comparedAtRiskMicro)} at risk.
       </p> : null}
       {limited ? <p className="mt-fine">This market takes at most {usdMicro(limit)} per position, so both ways are compared at {usdMicro(compared!)} at risk.</p> : null}
 
       {route ? <div className="sums">
         <div><span>You pay now</span><b className="num">{usdMicro(route.spendMicro)}</b></div>
         <div><span>If {label} wins, at least</span><b className="num">{usdMicro(route.winPayoutMicro)}</b></div>
-        <div><span>If another outcome wins, at least</span><b className="num">{usdMicro(route.otherwisePayoutMicro)}</b></div>
+        <div><span>{indirectBuys === 1 ? "If the other outcome wins, at least" : "If another outcome wins, at least"}</span><b className="num">{usdMicro(route.otherwisePayoutMicro)}</b></div>
         <div><span>If the market is cancelled</span><b className="num">{usdMicro(route.allNoPayoutMicro)}</b></div>
         <div className="key"><span>Profit if {label} wins<small>At risk if it does not: {usdMicro(route.atRiskMicro)}</small></span><b className="fig">+{usdMicro(route.winProfitMicro)}</b></div>
       </div> : null}
