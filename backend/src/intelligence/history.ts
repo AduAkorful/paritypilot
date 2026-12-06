@@ -2,7 +2,7 @@ import { supportedOutcomeCount } from "@paritypilot/domain";
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
-import { DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, PRESET_BUDGETS_MICRO, REGULAR_CUTOFF_SECONDS, groupFingerprint, sampleHistory, summarizeMarketHistory, validateHistoryPoint, type HistoricalClosePrices, type MarketHistoryPoint, type ScannerHistory } from "@paritypilot/domain";
+import { DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, PRESET_BUDGETS_MICRO, RECORDED_SPACING_SECONDS, REGULAR_CUTOFF_SECONDS, groupFingerprint, sampleHistory, summarizeMarketHistory, validateHistoryPoint, type HistoricalClosePrices, type MarketHistoryPoint, type ScannerHistory } from "@paritypilot/domain";
 import { quoteGroupMarkets } from "@paritypilot/protocol/quotes";
 import { analyzeMarketSizes } from "@paritypilot/protocol";
 import type { CatalogReadRow, NetworkConfig } from "@paritypilot/protocol";
@@ -41,7 +41,7 @@ export class MarketIntelligence {
       const g = record.observation;
       if (!g || !times.has(g.observedAtUnix) || record.programId !== this.network.programId || !supportedOutcomeCount(g.legs.length) || g.legs.some(l=>l.collateralMint!==this.network.collateralMint)) continue;
       const observedAtUnix = g.observedAtUnix;
-      const bucketUnix = Math.floor(observedAtUnix / 15) * 15;
+      const bucketUnix = Math.floor(observedAtUnix / RECORDED_SPACING_SECONDS) * RECORDED_SPACING_SECONDS;
       // This process is the only recorder, so the last bucket it wrote says whether this one is taken; after a
       // restart the unique index turns a repeat into a skipped insert.
       if (this.lastBucket.get(g.groupAddress) === bucketUnix) continue;
@@ -131,7 +131,7 @@ export class MarketIntelligence {
     if (answered && now - answered.atUnix < this.reuse.answerSeconds) return answered.value;
     // A window is read as a sample: one reading a minute for the day, fewer for the longer ones. The range and the
     // spacing are both taken from the bucket, which the (market, bucket) index answers without reading the rows
-    // between. Reading every 15-second row of a day took seconds against a database across a network.
+    // between. Reading every row of a day took seconds against a database across a network.
     const spacing = this.reuse.spacingSeconds[window];
     const rawLimit = Math.floor(HISTORY_WINDOWS[window] / spacing) + 1;
     // The readings of the day window are kept decoded for the markets viewed most recently, so a later view

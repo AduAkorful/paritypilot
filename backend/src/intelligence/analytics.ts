@@ -2,7 +2,7 @@ import { supportedOutcomeCount } from "@paritypilot/domain";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
-import { ACTIVITY_CATEGORIES, summarizeVerifiedActivity, receiptMatchesManualPurchase, commitmentFitsBudget, musdc, PRESET_BUDGETS_MICRO, summarizeMarketHistory, type ActivityCategory, type MarketHistoryPoint, type ActivityClassification, type AnalyticsReport, type WalletReceipt } from "@paritypilot/domain";
+import { ACTIVITY_CATEGORIES, summarizeVerifiedActivity, receiptMatchesManualPurchase, commitmentFitsBudget, musdc, PRESET_BUDGETS_MICRO, RECORDED_SPACING_SECONDS, summarizeMarketHistory, type ActivityCategory, type MarketHistoryPoint, type ActivityClassification, type AnalyticsReport, type WalletReceipt } from "@paritypilot/domain";
 import type { NetworkConfig } from "@paritypilot/protocol";
 import type { CatalogService } from "../catalog/service.js";
 import { CatalogRequestError } from "../catalog/service.js";
@@ -107,7 +107,7 @@ function summarizeOpportunityCoverage(points: MarketHistoryPoint[], truncated: b
   }
   let groupsWithSamplingGaps = 0;
   for (const group of groups.values()) {
-    if (group.some((point, index) => index > 0 && Math.floor(point.observedAtUnix / 15) - Math.floor(group[index - 1]!.observedAtUnix / 15) > 1)) {
+    if (group.some((point, index) => index > 0 && Math.floor(point.observedAtUnix / RECORDED_SPACING_SECONDS) - Math.floor(group[index - 1]!.observedAtUnix / RECORDED_SPACING_SECONDS) > 1)) {
       groupsWithSamplingGaps++;
     }
     const coverage = (point: MarketHistoryPoint) => point.reviewed && point.approvalStatus === "approved" ? "reviewed"

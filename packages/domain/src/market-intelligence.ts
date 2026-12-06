@@ -2,8 +2,11 @@ import { supportedOutcomeCount } from "./outcomes.js";
 import type { SourceClassification } from "./types.js";
 import type { ApprovalStatus } from "./catalog.js";
 type HistoricalQuote = { budgetMicro: string; spendMicro?: string | null; protectedSurplusMicro: string | null; optimisticSurplusMicro: string | null; eligible: boolean; reason: string | null };
-/** Prices are recorded once per 15-second bucket. */
-export const RECORDED_SPACING_SECONDS = 15;
+/**
+ * Prices are recorded once per minute. Every page reads readings a minute or more apart, and four a minute filled
+ * the hosted database about four times as fast. Rows written before this change are 15 seconds apart.
+ */
+export const RECORDED_SPACING_SECONDS = 60;
 export type MarketHistoryPoint = {
   groupAddress: string; outcomeLabels: string[]; legAddresses: string[]; observedAtUnix: number; slot: string; fingerprint: string;
   source: SourceClassification; approvalStatus: ApprovalStatus; reviewed: boolean; reasons: string[];
@@ -30,7 +33,7 @@ export function priceDirection(prices: readonly number[] | null): "overround" | 
   return ppm > 1_000_000 ? "overround" : ppm < 1_000_000 ? "underround" : "balanced";
 }
 /**
- * `spacingSeconds` is how far apart the readings were taken (15 as recorded, more when a sample is read). A hole in
+ * `spacingSeconds` is how far apart the readings were taken (60 as recorded, more when a sample is read). A hole in
  * the record is three missed readings, and only neighbouring readings are compared.
  */
 export function summarizeMarketHistory(points: readonly MarketHistoryPoint[], spacingSeconds = RECORDED_SPACING_SECONDS) {

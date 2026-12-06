@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_MARKET_FILTERS, filterMarkets, parseCollateralFilter, priceDirection, sampleHistory, summarizeMarketHistory, type MarketHistoryPoint } from "../src/market-intelligence.js";
+import { EMPTY_MARKET_FILTERS, filterMarkets, parseCollateralFilter, priceDirection, sampleHistory as sampleRecorded, summarizeMarketHistory as summarizeRecorded, type MarketHistoryPoint } from "../src/market-intelligence.js";
+// These cases use readings 15 seconds apart, the spacing of rows recorded before the move to one a minute.
+const summarizeMarketHistory=(points:readonly MarketHistoryPoint[])=>summarizeRecorded(points,15);
+const sampleHistory=(points:readonly MarketHistoryPoint[],maximum:number)=>sampleRecorded(points,maximum,15);
 const point=(observedAtUnix:number,patch:Partial<MarketHistoryPoint>={}):MarketHistoryPoint=>({groupAddress:"g",outcomeLabels:["A","B","C"],legAddresses:["a","b","c"],observedAtUnix,slot:String(observedAtUnix),fingerprint:"f",source:"controlled_demo",approvalStatus:"approved",reviewed:true,reasons:[],yesPrices:[0.4,0.3,0.4],quote:{budgetMicro:"10000000",protectedSurplusMicro:"1",optimisticSurplusMicro:"5",eligible:false,reason:"unvalidated"},...patch});
 test("history summarizes exact protected amounts by budget and separates price direction from execution",()=>{
  const a=point(100),b=point(115,{yesPrices:[0.2,0.2,0.2],quote:{...a.quote!,protectedSurplusMicro:"-900719925474099300"}}),c=point(130,{quote:{...a.quote!,budgetMicro:"5000000",protectedSurplusMicro:"900719925474099301"}});

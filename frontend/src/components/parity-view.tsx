@@ -318,7 +318,7 @@ function HowToRead() {
       </div>
       <ul>
         <li><b>Over 100%</b> points to a NO basket and <b>under 100%</b> to a YES basket, before fees. The scale runs 10 points each way; a wider gap is pinned to the end.</li>
-        <li><b>Average and widest gap</b> come from prices recorded every 15 seconds (24 hours) or every two minutes (7 days). Stretches with no recorded price are left out and show as breaks in the line. They are never filled in.</li>
+        <li><b>Average and widest gap</b> come from prices recorded once a minute, read every five minutes (24 hours) or every 30 minutes (7 days). Stretches with no recorded price are left out and show as breaks in the line. They are never filled in.</li>
         <li><b>Within 1 pt</b> is the share of recorded prices where the sum sat within one point of 100%.</li>
         <li><b>Had a profitable basket</b> is the share of recorded quotes where a basket&rsquo;s minimum payout beat its exact cost. A gap on its own is not enough: fees and price impact can use it up.</li>
       </ul>

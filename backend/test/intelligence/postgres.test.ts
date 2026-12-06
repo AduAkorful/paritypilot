@@ -29,14 +29,14 @@ async function fixture(){
  await refresh();const history=new MarketIntelligence(db,catalog,network,()=>now,{answerSeconds:0,heldDayMarkets:0,spacingSeconds:{"24h":15,"7d":15,"30d":15}}),analytics=new IntelligenceAnalytics(db,catalog,network,history,()=>now);
  async function approve(){await catalog.decide({groupAddress:address,status:"approved",actor:"fixture",nowUnix:now,rulesNote:"Test fixture only",riskNote:"Test fixture only",reviewEvidence:{authority:group.authority,deadlineUnix:group.endUnix,outcomes:group.legs.map(l=>({legAddress:l.address,definition:l.label})),normalResolution:"Exactly one fixture wins",settlementEvidence:"Isolated fixture",cancellationRules:"Cancel fixture"}});}
  async function cleanup(){await db.marketObservation.deleteMany({where:{groupAddress:address}});await db.approvalEvent.deleteMany({where:{groupAddress:address}});await db.catalogGroup.deleteMany({where:{groupAddress:address}});await db.$disconnect();}
- return{db,catalog,address,group,quote,history,analytics,refresh,approve,cleanup,advance:()=>{now+=15;},now:()=>now};
+ return{db,catalog,address,group,quote,history,analytics,refresh,approve,cleanup,advance:()=>{now+=60;},now:()=>now};
 }
 test("real refresh contract archives once per bucket, keeps candidates private and replays after restart",{skip:!url},async()=>{
  const f=await fixture();try{
   const a=await Promise.all([f.history.capture(f.now()),f.history.capture(f.now())]);assert.equal(a.reduce((s,r)=>s+r.captured,0),1);
   await assert.rejects(f.history.history(f.address,"24h"),/reviewed catalog/);
   await f.approve();f.advance();await f.refresh();await f.history.capture(f.now());
-  const restarted=new MarketIntelligence(f.db,f.catalog,network,f.now,{answerSeconds:0,heldDayMarkets:0,spacingSeconds:{"24h":15,"7d":15,"30d":15}}),h=await restarted.history(f.address,"24h",2);
+  const restarted=new MarketIntelligence(f.db,f.catalog,network,f.now,{answerSeconds:0,heldDayMarkets:0,spacingSeconds:{"24h":60,"7d":60,"30d":60}}),h=await restarted.history(f.address,"24h",2);
   assert.equal(h.summary.samples,2);assert.equal(h.summary.quality.pricedSamples,2);assert.equal(h.summary.quality.meanAbsoluteDriftPpm,200000);assert.equal(h.summary.quality.comparablePairs,1);assert.equal(h.series[0]?.reviewed,false);assert.equal(h.series[0]?.yesQuotes,undefined);assert.equal(h.summary.strategyBudgets.some(b=>b.strategy==="yes"),false);assert.equal(h.series[1]?.reviewed,true);assert.equal(h.summary.changeCount,1);assert.equal(h.summary.executionEnabled,false);
   f.advance();await f.history.capture(f.now());assert.equal((await restarted.history(f.address,"24h")).summary.samples,2); // no stale refresh backfill
   f.group.resolved=true;f.group.winningLeg=0;await f.refresh();await f.history.capture(f.now());assert.ok((await restarted.history(f.address,"24h")).summary.changes.some(c=>c.fields.includes("identity_or_resolution")));
@@ -133,8 +133,8 @@ test("collector archives paired estimates and reports pre-review samples separat
         lZero: fixed(lZero), totalLpShares: fixed(1), reserveYes: fixed(depth * .1978), reserveNo: fixed(depth * .6978), resolved: false };
       await f.history.capture(f.now(), [{ group: f.group, markets: [market, market, market] as unknown as import("@pm-amm/sdk").MarketAccount[] }]);
     };
-    // Every preset is sized once a minute, so the paired samples are taken in the first 15 seconds of a minute.
-    const toNextMinute = () => { do f.advance(); while ((Math.floor(f.now() / 15) * 15) % 60 !== 0); };
+    // Every preset is sized with each reading, and readings are a minute apart, so one step is the next reading.
+    const toNextMinute = () => { f.advance(); };
     toNextMinute();
     await f.refresh();
     await captureBoth();

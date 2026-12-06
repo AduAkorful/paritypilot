@@ -106,7 +106,7 @@ export { walletNotificationMessage, NOTIFICATION_AUTH_PREFIX } from "./wallet-no
 export { valueSimulatedExit } from "./exit-valuation.js";
 export type { ExitSimulation } from "./exit-valuation.js";
 
-export { validateHistoryPoint, priceDirection, summarizeMarketHistory, sampleHistory, parseCollateralFilter, filterMarkets, EMPTY_MARKET_FILTERS } from "./market-intelligence.js";
+export { RECORDED_SPACING_SECONDS, validateHistoryPoint, priceDirection, summarizeMarketHistory, sampleHistory, parseCollateralFilter, filterMarkets, EMPTY_MARKET_FILTERS } from "./market-intelligence.js";
 export type { MarketHistoryPoint, MarketFilters } from "./market-intelligence.js";
 
 export { ACTIVITY_CATEGORIES, summarizeVerifiedActivity } from "./activity-metrics.js";
