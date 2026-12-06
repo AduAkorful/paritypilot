@@ -1,1 +1,0 @@
-ALTER TABLE "CatalogGroup" ADD COLUMN "decisionVersion" INTEGER NOT NULL DEFAULT 0;

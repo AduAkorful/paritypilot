@@ -3,10 +3,10 @@ import { SCANNER_MAX_AGE_SECONDS, type OperatorReadinessReport } from "@paritypi
 import type { PrismaClient } from "@prisma/client";
 import { openReadClient, assertDevnetSendAllowed, type NetworkConfig } from "@paritypilot/protocol";
 import type { CatalogService } from "../catalog/service.js";
-const REQUIRED_MIGRATION = "0036_outcome_count";
+const REQUIRED_MIGRATION = "0037_sqlite_baseline";
 
 export async function catalogReadiness(db: PrismaClient | null, catalog: CatalogService, nowUnix: number) {
-  if (!db) return { ready: false, reason: "postgres_required" } as const;
+  if (!db) return { ready: false, reason: "database_required" } as const;
   try {
     const [row] = await db.$queryRaw<Array<{ ready: boolean }>>`
       SELECT EXISTS (SELECT 1 FROM "_prisma_migrations"

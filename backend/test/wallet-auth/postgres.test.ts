@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrivateKey, sign } from "node:crypto";
@@ -22,7 +23,7 @@ function signature(key: Keypair, c: WalletReadChallenge, message = walletReadMes
  return sign(null, Buffer.from(message), k).toString("base64");
 }
 test("wallet reads bind owner, body and purpose, consume once, and survive verifier restart", { skip: !url }, async () => {
- const db = new PrismaClient({ datasources: { db: { url: url! } } });
+ const db = openDatabase(url!);
  const a = Keypair.generate(), b = Keypair.generate(), wallet = a.publicKey.toBase58();
  let now = new Date(); const clock = () => now;
  const auth = new WalletReadAuth(db, "https://portfolio.example", clock);
@@ -41,7 +42,7 @@ test("wallet reads bind owner, body and purpose, consume once, and survive verif
 });
 
 test("HTTP portfolio endpoint never trusts wallet headers or a client body wallet", { skip: !url }, async () => {
- const db = new PrismaClient({datasources:{db:{url:url!}}});
+ const db = openDatabase(url!);
  const key = Keypair.generate(), wallet = key.publicKey.toBase58(), other = Keypair.generate().publicKey.toBase58();
  const auth = new WalletReadAuth(db,"https://portfolio.example");
  const catalog = new CatalogService(new MemoryCatalogStore(),{programId:"program",collateralMint:"mint"},"memory");
@@ -59,7 +60,7 @@ test("HTTP portfolio endpoint never trusts wallet headers or a client body walle
 });
 
 test("wallet session spans read purposes and refuses mutations, another wallet or audience, and expired or revoked tokens", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const key = Keypair.generate(), wallet = key.publicKey.toBase58(), other = Keypair.generate().publicKey.toBase58();
   const audience = "https://portfolio.example";
   let time = new Date();

@@ -1,3 +1,4 @@
+import { openDatabase } from "./db.js";
 import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { OutcomeBoardView } from "@paritypilot/domain";
 import { PublicKey } from "@solana/web3.js";
@@ -49,9 +50,9 @@ import { WindowLimiter } from "./rate-limit.js";
 
 const network = loadNetworkConfig();
 const port = Number(process.env.PORT ?? 4000);
-const usePostgres = process.env.CATALOG_STORE === "postgres";
-const db = usePostgres ? new PrismaClient() : null;
-const service = new CatalogService(db ? new PrismaCatalogStore(db) : new MemoryCatalogStore(), { programId: network.programId, collateralMint: network.collateralMint }, usePostgres ? "postgres" : "memory");
+const useDatabase = process.env.CATALOG_STORE === "database";
+const db = useDatabase ? openDatabase() : null;
+const service = new CatalogService(db ? new PrismaCatalogStore(db) : new MemoryCatalogStore(), { programId: network.programId, collateralMint: network.collateralMint }, useDatabase ? "database" : "memory");
 const audience = process.env.OPERATOR_AUTH_AUDIENCE ?? "";
 const auth = db && process.env.DATABASE_URL && validAudience(audience) && operatorAllowlist().size > 0 && network.cluster === "devnet" && network.programId === PREDICT_PROGRAM_ID && network.collateralMint === DEVNET_MUSDC_MINT
   ? new OperatorAuth(new PrismaChallengeStore(db), audience, (key) => isOperator(key))
@@ -241,13 +242,12 @@ const allowsHostedOrigin = (value: string | undefined): value is string => {
 };
 if (publicPreview && (hostedExecution || localExecution || !db || process.env.CATALOG_REFRESH !== "1" ||
     !frontendOrigin || !frontendOrigin.startsWith("https://") || !validAudience(frontendOrigin))) {
-  throw new Error("Public preview requires HTTPS frontend origin, Postgres, catalog refresh, and disabled senders.");
+  throw new Error("Public preview requires HTTPS frontend origin, the database, catalog refresh, and disabled senders.");
 }
 if (localExecution) {
-  const database = new URL(process.env.DATABASE_URL ?? "");
-  if (!db || (localGap !== undefined && (!/^\d{1,8}$/.test(localGap) || BigInt(localGap) > 10_000_000n)) || database.protocol !== "postgresql:" ||
-      !["localhost", "127.0.0.1", "[::1]"].includes(database.hostname) || database.searchParams.has("host")) {
-    throw new Error("Local execution requires loopback Postgres and a valid manual gap bound if configured.");
+  // The local sender only ever runs against a database file on this machine.
+  if (!db || (localGap !== undefined && (!/^\d{1,8}$/.test(localGap) || BigInt(localGap) > 10_000_000n)) || !(process.env.DATABASE_URL ?? "").startsWith("file:")) {
+    throw new Error("Local execution requires a local database file and a valid manual gap bound if configured.");
   }
 }
 const controlledGroup = process.env.HOSTED_DEVNET_GROUP || undefined;
@@ -262,7 +262,7 @@ if (hostedExecution) {
   const group = controlledGroup;
   if (!db || localExecution || process.env.CATALOG_REFRESH !== "1" ||
       !allowsHostedOrigin(frontendOrigin) || !allowsHostedOrigin(walletAudience)) {
-    throw new Error("Hosted Devnet execution requires HTTPS origins (or trusted HTTP loopback), Postgres and catalog refresh.");
+    throw new Error("Hosted Devnet execution requires HTTPS origins (or trusted HTTP loopback), the database and catalog refresh.");
   }
   assertDevnetSendAllowed({ ...network, genesisHash: await openReadClient(network, 5_000).connection.getGenesisHash() });
   // HOSTED_DEVNET_GROUP is optional: set, it limits buying to that one market; unset, every listed market can be bought.

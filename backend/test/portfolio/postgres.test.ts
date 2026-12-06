@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -5,9 +6,9 @@ import { PrismaClient } from "@prisma/client";
 import type { WalletReceipt } from "@paritypilot/domain";
 import { PortfolioLedger } from "../../src/portfolio/service.js";
 const url = process.env.PARITY_TEST_DATABASE_URL;
-test("receipts persist once across concurrent workers and replay after restart", { skip: !url && "isolated migrated Postgres required" }, async () => {
+test("receipts persist once across concurrent workers and replay after restart", { skip: !url && "isolated migrated database required" }, async () => {
   const wallet = randomUUID();
-  const a = new PrismaClient({ datasources: { db: { url: url! } } }), b = new PrismaClient({ datasources: { db: { url: url! } } });
+  const a = openDatabase(url!), b = openDatabase(url!);
   const first = new PortfolioLedger(a, "c"), second = new PortfolioLedger(b, "c");
   const receipt: WalletReceipt = { cluster: "devnet", programId: "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y", collateralMint: "c", market: "market", wallet, signature: "buy", slot: "20", transactionIndex: 1, finality: "finalized", outcome: "success", walletFeeLamports: "7", balances: [{ account: "cash", mint: "c", decimals: 6, preMicro: "10", postMicro: "5" }, { account: "tokens", mint: "n", decimals: 6, preMicro: "0", postMicro: "8" }], trade: { kind: "buy", mint: "n", quantityMicro: "8", collateralMicro: "5" } };
   try {

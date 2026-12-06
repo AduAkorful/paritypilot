@@ -32,7 +32,7 @@ export type CatalogHealth = {
   reason: string | null;
   lastSuccessUnix: number | null;
   lastAttemptUnix: number | null;
-  store: "memory" | "postgres";
+  store: "memory" | "database";
 };
 
 /** How old the last market snapshot may be before new baskets are refused. */

@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import { reviewQuoteFixture } from "../catalog/quote-fixture.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -39,7 +40,7 @@ async function cleanup(db: PrismaClient, wallets: string[]) {
   await db.walletNotification.deleteMany({ where }); await db.manualExecutionReservation.deleteMany({ where }); await db.atomicExecutionAttempt.deleteMany({ where }); await db.trackedExecutionAttempt.deleteMany({ where }); await db.trackedBasketPlan.deleteMany({ where }); await db.manualBasket.deleteMany({ where }); await db.walletReceipt.deleteMany({ where }); await db.walletBasketChallenge.deleteMany({ where }); await db.walletReadChallenge.deleteMany({ where }); await db.$disconnect();
 }
 test("basket attempts persist, bind exact receipts, reserve once and attribute FIFO lots after restart", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } }), { catalog, group } = await fixture();
+  const db = openDatabase(url!), { catalog, group } = await fixture();
   const key = Keypair.generate(), wallet = key.publicKey.toBase58(), other = Keypair.generate().publicKey.toBase58();
   const { client } = openReadClient(network), market = group.legs[0]!.address;
   const commitment = signed(key, market), mint = client.noMint(new PublicKey(market)).toBase58();
@@ -98,7 +99,7 @@ test("basket attempts persist, bind exact receipts, reserve once and attribute F
 });
 
 test("one atomic signature reconciles three FIFO effects and releases every market reservation", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } }), { catalog, group } = await fixture();
+  const db = openDatabase(url!), { catalog, group } = await fixture();
   const key = Keypair.generate(), wallet = key.publicKey.toBase58(), markets = group.legs.map(leg => leg.address) as [string, string, string];
   const { client } = openReadClient(network), signature = `atomic-${randomUUID()}`;
   const inputs = ["10", "11", "12"], quantities = ["20", "21", "22"];
@@ -135,7 +136,7 @@ test("one atomic signature reconciles three FIFO effects and releases every mark
   } finally { await db.catalogGroup.deleteMany({ where: { groupAddress: group.groupAddress } }); await cleanup(db, [wallet]); }
 });
 test("finalized failure releases the reservation and conflicting evidence rolls back reconciliation", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } }), { catalog, group } = await fixture();
+  const db = openDatabase(url!), { catalog, group } = await fixture();
   const key = Keypair.generate(), wallet = key.publicKey.toBase58(), market = group.legs[0]!.address, commitment = signed(key, market);
   const failed: WalletReceipt = { cluster: "devnet", programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT, wallet, market, signature: commitment.signature, slot: "20", transactionIndex: 0, finality: "finalized", outcome: "failed", walletFeeLamports: "7", balances: [], trade: null };
   const chain = { open: openReadClient, commitment: verifyManualBuyCommitment, receipt: async () => failed, balances: async () => [] };
@@ -168,7 +169,7 @@ test("finalized failure releases the reservation and conflicting evidence rolls 
   } finally { await cleanup(db, [wallet]); }
 });
 test("signed HTTP tracking rejects cross-purpose replay, owner spoofing and public preparation", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } }), { catalog } = await fixture();
+  const db = openDatabase(url!), { catalog } = await fixture();
   const key = Keypair.generate(), wallet = key.publicKey.toBase58(), other = Keypair.generate().publicKey.toBase58();
   const basketAuth = new WalletReadAuth(db, "https://tracking.example", undefined, "baskets"), readAuth = new WalletReadAuth(db, "https://tracking.example");
   const service = new BasketTrackingService(db, catalog, network);
@@ -198,7 +199,7 @@ test("signed HTTP tracking rejects cross-purpose replay, owner spoofing and publ
 
 
 test("inspection refuses balances when basket state changes during the chain read", { skip: !url }, async () => {
- const db = new PrismaClient({ datasources: { db: { url: url! } } }), { catalog, group } = await fixture();
+ const db = openDatabase(url!), { catalog, group } = await fixture();
  const wallet = Keypair.generate().publicKey.toBase58(); let release!: () => void, started!: () => void;
  const gate = new Promise<void>(resolve => { release = resolve; }), reading = new Promise<void>(resolve => { started = resolve; });
  const chain = { open: openReadClient, commitment: verifyManualBuyCommitment, receipt: async () => null, balances: async () => { started(); await gate; return []; } };
@@ -211,7 +212,7 @@ test("inspection refuses balances when basket state changes during the chain rea
 });
 
 test("a pre-broadcast crash releases only the original reservation and preserves replacement history", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const { catalog, group } = await fixture();
   const key = Keypair.generate(), wallet = key.publicKey.toBase58(), market = group.legs[0]!.address;
   const chain = { open: openReadClient, commitment: verifyManualBuyCommitment, receipt: async () => null, balances: async () => [] };
@@ -244,7 +245,7 @@ test("a pre-broadcast crash releases only the original reservation and preserves
 });
 
 test("a reduction journals beside its reconciled purchase and closes the basket after finalization", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const { catalog, group } = await fixture();
   const key = Keypair.generate();
   const wallet = key.publicKey.toBase58();
@@ -294,7 +295,7 @@ test("a reduction journals beside its reconciled purchase and closes the basket 
 });
 
 test("YES creation requires the current reviewed cancellation acknowledgement and fixes the strategy", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const { catalog, group } = await fixture(true);
   const wallet = Keypair.generate().publicKey.toBase58();
   const service = new BasketTrackingService(db, catalog, network);

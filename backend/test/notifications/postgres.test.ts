@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrivateKey, randomUUID, sign } from "node:crypto";
@@ -15,7 +16,7 @@ import { CatalogService } from "../../src/catalog/service.js";
 import { MemoryCatalogStore } from "../../src/catalog/store.js";
 const url=process.env.PARITY_TEST_DATABASE_URL;
 test("notification facts deduplicate concurrently, paginate ties, and mark read only for their owner",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),wallet=randomUUID(),other=randomUUID();
+ const db=openDatabase(url!),wallet=randomUUID(),other=randomUUID();
  const event={wallet,eventKey:"same-event",kind:"execution_unknown" as const,severity:"critical" as const,title:"Unknown",message:"Reconcile",href:"/baskets#fixture"};
  try{
   await Promise.all([publishNotification(db,event),publishNotification(db,event)]);
@@ -35,7 +36,7 @@ test("notification facts deduplicate concurrently, paginate ties, and mark read 
  }finally{await db.walletNotification.deleteMany({where:{wallet:{in:[wallet,other]}}});await db.$disconnect();}
 });
 test("notification HTTP proofs bind owner, purpose, body and nonce; public reads and event injection are refused",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),key=Keypair.generate(),wallet=key.publicKey.toBase58();
+ const db=openDatabase(url!),key=Keypair.generate(),wallet=key.publicKey.toBase58();
  let now=new Date(); const audience="https://notifications.example";
  const auth=new WalletReadAuth(db,audience,()=>now,"notifications"),portfolio=new WalletReadAuth(db,audience,()=>now);
  const service=new WalletNotifications(db),catalog=new CatalogService(new MemoryCatalogStore(),{programId:"program",collateralMint:"mint"},"memory");

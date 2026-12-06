@@ -21,7 +21,7 @@ export default defineConfig({
       env: {
         DATABASE_URL: database,
         PORT: "42171",
-        CATALOG_STORE: "postgres",
+        CATALOG_STORE: "database",
         CATALOG_REFRESH: "0",
         PUBLIC_READ_ONLY_PREVIEW: "0",
         SOLANA_CLUSTER: "devnet",

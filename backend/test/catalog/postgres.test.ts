@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import { reviewQuoteFixture } from "./quote-fixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -9,9 +10,9 @@ import { CatalogService } from "../../src/catalog/service.js";
 import { routeCatalog } from "../../src/catalog/http.js";
 import type { ObservedGroup } from "@paritypilot/domain";
 const url = process.env.PARITY_TEST_DATABASE_URL;
-test("review evidence survives restart, audits roll back atomically, and refresh preserves approval", { skip: !url && "isolated migrated Postgres required" }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
-  const store = new PrismaCatalogStore(db), service = new CatalogService(store, { programId: "program", collateralMint: "mint" }, "postgres");
+test("review evidence survives restart, audits roll back atomically, and refresh preserves approval", { skip: !url && "isolated migrated database required" }, async () => {
+  const db = openDatabase(url!);
+  const store = new PrismaCatalogStore(db), service = new CatalogService(store, { programId: "program", collateralMint: "mint" }, "database");
   const now = Math.floor(Date.now() / 1000), address = Keypair.generate().publicKey.toBase58();
   const group: ObservedGroup = { groupAddress: address, programId: "program", authority: "authority", groupId: "1", name: "INTEGRATION TEST ONLY", startUnix: now - 20, endUnix: now + 3600, resolved: false, winningLeg: 255, slot: "123", observedAtUnix: now, legs: ["a", "b", "c"].map(address => ({ address, groupAddress: "", collateralMint: "mint", endUnix: now + 3600, resolved: false, label: address })) };
   group.legs.forEach(l => l.groupAddress = address);
@@ -23,7 +24,7 @@ test("review evidence survives restart, audits roll back atomically, and refresh
     const stale = (await service.get(address))!;
     await service.decide({ groupAddress: address, status: "approved", rulesNote: "Test review", reviewEvidence: evidence, riskNote: "Fixture only", actor: "test-operator", nowUnix: now });
     await store.save(stale);
-    const restarted = new CatalogService(new PrismaCatalogStore(db), { programId: "program", collateralMint: "mint" }, "postgres");
+    const restarted = new CatalogService(new PrismaCatalogStore(db), { programId: "program", collateralMint: "mint" }, "database");
     assert.equal((await restarted.get(address))?.approvalStatus, "approved");
     const response = await call(restarted);
     assert.equal(response.status, 200);
@@ -50,10 +51,10 @@ test("review evidence survives restart, audits roll back atomically, and refresh
 });
 
 test("concurrent signed decision versions allow one winner and one audit row", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const address = Keypair.generate().publicKey.toBase58();
-  const first = new CatalogService(new PrismaCatalogStore(db), { programId: "program", collateralMint: "mint" }, "postgres");
-  const second = new CatalogService(new PrismaCatalogStore(db), { programId: "program", collateralMint: "mint" }, "postgres");
+  const first = new CatalogService(new PrismaCatalogStore(db), { programId: "program", collateralMint: "mint" }, "database");
+  const second = new CatalogService(new PrismaCatalogStore(db), { programId: "program", collateralMint: "mint" }, "database");
   const now = Math.floor(Date.now() / 1000);
   try {
     await first.register({ groupAddress: address, actor: "fixture", source: "controlled_demo", nowUnix: now });

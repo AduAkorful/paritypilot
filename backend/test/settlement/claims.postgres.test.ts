@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -5,11 +6,12 @@ import { PrismaClient } from "@prisma/client";
 import { DEVNET_MUSDC_MINT, PREDICT_PROGRAM_ID } from "@paritypilot/protocol";
 import type { WalletReceipt } from "@paritypilot/domain";
 import { PortfolioLedger } from "../../src/portfolio/service.js";
+import { createSkippingDuplicates } from "../../src/db.js";
 
 const url = process.env.PARITY_TEST_DATABASE_URL;
 
 test("one active claim per wallet market survives restart and cannot erase its receipt allocation", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const wallet = randomUUID(), market = randomUUID();
   const attempt = () => ({
     id: randomUUID(), wallet, market, group: "fixture-group", legIndex: 1, signature: randomUUID(),
@@ -18,13 +20,13 @@ test("one active claim per wallet market survives restart and cannot erase its r
   });
   try {
     const proposals = [attempt(), attempt()];
-    const rows = await Promise.all(proposals.map(data => db.trackedClaimAttempt.createMany({ data, skipDuplicates: true })));
+    const rows = await Promise.all(proposals.map(data => createSkippingDuplicates(row => db.trackedClaimAttempt.create(row), [data])));
     assert.equal(rows.reduce((sum, row) => sum + row.count, 0), 1);
-    const reopened = new PrismaClient({ datasources: { db: { url: url! } } });
+    const reopened = openDatabase(url!);
     try {
       const recorded = await reopened.trackedClaimAttempt.findFirstOrThrow({ where: { wallet, market } });
       await reopened.trackedClaimAttempt.update({ where: { id: recorded.id }, data: { state: "mismatch" } });
-      assert.equal((await reopened.trackedClaimAttempt.createMany({ data: attempt(), skipDuplicates: true })).count, 0);
+      assert.equal((await createSkippingDuplicates(row => reopened.trackedClaimAttempt.create(row), [attempt()])).count, 0);
 
       const receipt: WalletReceipt = {
         cluster: "devnet", programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT,
@@ -50,7 +52,7 @@ test("one active claim per wallet market survives restart and cannot erase its r
       assert.equal(projection.walletFeeLamports, 5n);
 
       await reopened.trackedClaimAttempt.update({ where: { id: recorded.id }, data: { state: "reconciled", finalizedSlot: "42" } });
-      assert.equal((await reopened.trackedClaimAttempt.createMany({ data: attempt(), skipDuplicates: true })).count, 1);
+      assert.equal((await createSkippingDuplicates(row => reopened.trackedClaimAttempt.create(row), [attempt()])).count, 1);
     } finally { await reopened.$disconnect(); }
   } finally {
     await db.trackedClaimAttempt.deleteMany({ where: { wallet } });

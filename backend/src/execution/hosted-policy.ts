@@ -137,7 +137,7 @@ export class HostedPolicy {
     if (action === "buy" && this.group !== null && groupAddress !== this.group) return false;
     const [row] = await tx.$queryRaw<Array<{ source: string; approvalStatus: string; decisionVersion: number }>>`
       SELECT "source", "approvalStatus", "decisionVersion" FROM "CatalogGroup"
-      WHERE "groupAddress" = ${groupAddress} FOR UPDATE`;
+      WHERE "groupAddress" = ${groupAddress}`;
     const preparation = await tx.hostedPreparation.findUnique({ where: { id } });
     return !!row && !!preparation && preparation.action === action && preparation.groupAddress === groupAddress &&
       preparation.wallet === terms.wallet && preparation.market === terms.market && preparation.messageHash === terms.messageHash &&
@@ -151,7 +151,7 @@ export class HostedPolicy {
     if (!selling && this.group !== null && groupAddress !== this.group) return false;
     const [row] = await tx.$queryRaw<Array<{ source: string; approvalStatus: string; decisionVersion: number; approvedFingerprint: string | null }>>`
       SELECT "source", "approvalStatus", "decisionVersion", "approvedFingerprint" FROM "CatalogGroup"
-      WHERE "groupAddress" = ${groupAddress} FOR UPDATE`;
+      WHERE "groupAddress" = ${groupAddress}`;
     if (!row || row.decisionVersion !== decisionVersion) return false;
     // A sale only needs the decision it was prepared under; a buy also needs that decision to be a current approval.
     return selling || (row.approvalStatus === "approved" && row.approvedFingerprint === fingerprint);

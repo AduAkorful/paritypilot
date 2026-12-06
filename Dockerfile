@@ -18,17 +18,17 @@ COPY packages ./packages
 
 FROM workspace AS migrations
 ENV NODE_ENV=production
-CMD ["pnpm", "--filter", "@paritypilot/backend", "exec", "prisma", "migrate", "deploy"]
+CMD ["pnpm", "--filter", "@paritypilot/backend", "migrate"]
 
 FROM manifests AS backend-production
 RUN pnpm install --frozen-lockfile --prod --filter '@paritypilot/backend...'
 COPY backend/src ./backend/src
-COPY backend/prisma/schema.prisma ./backend/prisma/schema.prisma
+COPY backend/prisma ./backend/prisma
 COPY packages ./packages
 
 FROM workspace AS backend-generated
 COPY --from=backend-production /app /runtime
-RUN DATABASE_URL=postgresql://parity:parity@localhost:5432/paritypilot \
+RUN DATABASE_URL=file:./dev.db \
     node /app/backend/node_modules/prisma/build/index.js generate --schema /runtime/backend/prisma/schema.prisma
 
 FROM base AS backend-runtime

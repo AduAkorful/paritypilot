@@ -1,6 +1,7 @@
 import { CatalogRequestError } from "./service.js";
 import type { PrismaClient } from "@prisma/client";
 import type { ApprovalEvent, CatalogRecord, CatalogStore } from "./store.js";
+import { createSkippingDuplicates } from "../db.js";
 
 export class PrismaCatalogStore implements CatalogStore {
   constructor(private readonly db: PrismaClient) {}
@@ -32,7 +33,7 @@ export class PrismaCatalogStore implements CatalogStore {
     await this.db.$transaction(async tx => {
       const decisionVersion = record.decisionVersion + 1;
       const changed = event.previousStatus === "absent"
-        ? await tx.catalogGroup.createMany({ data: [{ groupAddress: record.groupAddress, ...data, decisionVersion }], skipDuplicates: true })
+        ? await createSkippingDuplicates(row => tx.catalogGroup.create(row), [{ groupAddress: record.groupAddress, ...data, decisionVersion }])
         : await tx.catalogGroup.updateMany({
           where: { groupAddress: record.groupAddress, decisionVersion: record.decisionVersion, observation: data.observation },
           data: { source: record.source, approvalStatus: record.approvalStatus, approvedFingerprint: record.approvedFingerprint, decisionVersion },
@@ -41,7 +42,7 @@ export class PrismaCatalogStore implements CatalogStore {
       await tx.approvalEvent.create({ data: encodeEvent(event) });
       if (event.newStatus === "suspended" && event.previousStatus !== "suspended") await tx.$executeRaw`
         INSERT INTO "WalletNotification" ("id", "wallet", "eventKey", "kind", "severity", "title", "message", "href", "createdAt")
-        SELECT gen_random_uuid()::text, p."wallet", ${`suspension:${event.id}`}, 'market_suspended', 'critical', 'Watched market suspended', 'A group in your tracked baskets was suspended. Review its status before any action.', ${`/market/${record.groupAddress}`}, ${new Date(event.atUnix * 1000)}
+        SELECT lower(hex(randomblob(16))), p."wallet", ${`suspension:${event.id}`}, 'market_suspended', 'critical', 'Watched market suspended', 'A group in your tracked baskets was suspended. Review its status before any action.', ${`/market/${record.groupAddress}`}, ${new Date(event.atUnix * 1000)}
         FROM "TrackedBasketPlan" p WHERE p."groupAddress" = ${record.groupAddress} GROUP BY p."wallet"
         ON CONFLICT ("wallet", "eventKey") DO NOTHING`;
     });

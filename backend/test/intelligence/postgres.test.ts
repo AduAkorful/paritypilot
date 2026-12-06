@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createPrivateKey, randomUUID, sign } from "node:crypto";
@@ -21,7 +22,7 @@ const url=process.env.PARITY_TEST_DATABASE_URL;
 const network={cluster:"devnet",rpcUrl:"http://127.0.0.1:8899",programId:PREDICT_PROGRAM_ID,collateralMint:DEVNET_MUSDC_MINT};
 const key=()=>Keypair.generate().publicKey.toBase58();
 async function fixture(){
- const db=new PrismaClient({datasources:{db:{url:url!}}}),catalog=new CatalogService(new PrismaCatalogStore(db),network,"postgres"),address=key();let now=200000;
+ const db=openDatabase(url!),catalog=new CatalogService(new PrismaCatalogStore(db),network,"database"),address=key();let now=200000;
  const group:ObservedGroup={groupAddress:address,programId:PREDICT_PROGRAM_ID,authority:key(),groupId:"1",name:"Synthetic intelligence fixture only",startUnix:now-60,endUnix:now+3600,resolved:false,winningLeg:255,slot:"1",observedAtUnix:now,legs:[0,1,2].map(i=>({address:key(),groupAddress:address,collateralMint:DEVNET_MUSDC_MINT,endUnix:now+3600,resolved:false,label:`Outcome ${i}`}))};
  const quote:GroupQuote={liquidityVerified:true,budgetMicro:"10000000",quotedAtUnix:now,eligible:false,reason:null,protectedSurplusMicro:"2",optimisticSurplusMicro:"5",yesPrices:[0.4,0.4,0.4],yesPriceSum:1.2,drift:0.2,solFeeLamports:"0",solFeeNote:"not measured",simulated:false};
  async function refresh(){group.observedAtUnix=now;group.slot=String(now);quote.quotedAtUnix=now;await catalog.applyRead([group],now,false);await catalog.attachQuotes([{groupAddress:address,quote}]);}

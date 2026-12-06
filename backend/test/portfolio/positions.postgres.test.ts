@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -14,8 +15,8 @@ import { WalletPositionOverview } from "../../src/portfolio/positions.js";
 const url = process.env.PARITY_TEST_DATABASE_URL;
 const address = () => Keypair.generate().publicKey.toBase58();
 
-test("Positions adds bounded market name and creation date enrichment to basket rows", { skip: !url && "isolated migrated Postgres required" }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+test("Positions adds bounded market name and creation date enrichment to basket rows", { skip: !url && "isolated migrated database required" }, async () => {
+  const db = openDatabase(url!);
   const wallet = address(), groupAddress = address(), markets = [address(), address(), address()] as [string, string, string];
   const id = randomUUID(), scopedId = randomUUID(), scope = "a".repeat(64), createdAt = new Date("2026-12-01T10:20:30.000Z");
   const now = Math.floor(Date.now() / 1000);

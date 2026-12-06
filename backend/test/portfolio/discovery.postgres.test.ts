@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -14,7 +15,7 @@ const url=process.env.PARITY_TEST_DATABASE_URL;
 const network={cluster:"devnet",rpcUrl:"http://127.0.0.1:8899",programId:PREDICT_PROGRAM_ID,collateralMint:DEVNET_MUSDC_MINT};
 const key=()=>Keypair.generate().publicKey.toBase58();
 test("market directory joins only signer-owned records with current catalog holdings and reports outage limits",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),wallet=key(),other=key(),groupAddress=key(),now=Math.floor(Date.now()/1000);
+ const db=openDatabase(url!),wallet=key(),other=key(),groupAddress=key(),now=Math.floor(Date.now()/1000);
  const catalog=new CatalogService(new MemoryCatalogStore(),network,"memory");
  const group:ObservedGroup={programId:PREDICT_PROGRAM_ID,groupAddress,authority:key(),groupId:"1",name:"Discovery fixture",startUnix:now-10,endUnix:now+3600,resolved:false,winningLeg:255,slot:"1",observedAtUnix:now,legs:[0,1,2].map(i=>({address:key(),groupAddress,collateralMint:DEVNET_MUSDC_MINT,endUnix:now+3600,resolved:false,label:`Leg ${i}`}))};
  await catalog.applyRead([group],now,false);
@@ -36,8 +37,8 @@ test("market directory joins only signer-owned records with current catalog hold
  }finally{await db.walletReceipt.deleteMany({where:{wallet:{in:[wallet,other]}}});await db.trackedBasketPlan.deleteMany({where:{wallet}});await db.$disconnect();}
 });
 test("exit service preserves unknown cost, checks whole-balance deltas and reservation without financial writes",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),wallet=key(),market=key(),mint=key();
- const simulation={mint,quantityMicro:"20",quotedOutputMicro:"12",minimumOutputMicro:"10",beforeCollateralMicro:"85",afterCollateralMicro:"96",afterInputMicro:"0",beforeOtherMicro:"3",afterOtherMicro:"3",sourceSlot:"50",simulationSlot:"50",quotedAtUnix:Math.floor(Date.now()/1000),networkFeeLamports:"5000",unitsConsumed:123};let calls=0;
+ const db=openDatabase(url!),wallet=key(),market=key(),mint=key();
+ const simulation={route:"sale" as const,saleOutputMicro:"12",mint,quantityMicro:"20",quotedOutputMicro:"12",minimumOutputMicro:"10",beforeCollateralMicro:"85",afterCollateralMicro:"96",afterInputMicro:"0",beforeOtherMicro:"3",afterOtherMicro:"3",sourceSlot:"50",simulationSlot:"50",quotedAtUnix:Math.floor(Date.now()/1000),networkFeeLamports:"5000",unitsConsumed:123};let calls=0;
  const service=new WalletExitEstimates(db,network,{open:openReadClient,quote:async()=>{calls++;return simulation;}});
  try{
   const unknown=await service.read(wallet,market,mint);assert.equal(unknown.status,"simulated");if(unknown.status!=="simulated")throw Error("Expected simulation");assert.equal(unknown.remainingCost,null);assert.equal(unknown.executionEnabled,false);

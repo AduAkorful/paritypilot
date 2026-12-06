@@ -2,6 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
 import { emptyHistoryProgress, openReadClient, readWalletHistoryPage, readWalletReceipt, type HistoryProgress, type NetworkConfig } from "@paritypilot/protocol";
 import { PortfolioLedger } from "./service.js";
+import { createSkippingDuplicates } from "../db.js";
 
 export class WalletPortfolioService {
   constructor(private readonly db: PrismaClient, private readonly network: NetworkConfig, private readonly reads = { open: openReadClient, page: readWalletHistoryPage, receipt: readWalletReceipt }) {}
@@ -13,7 +14,7 @@ export class WalletPortfolioService {
     const stored = await this.db.walletHistoryProgress.findUnique({ where: { wallet_market: identity } });
     const state = stored ? JSON.parse(stored.state) as HistoryProgress : emptyHistoryProgress();
     const page = await this.reads.page({ client, network: this.network, wallet, market, mode, state });
-    if (!stored) await this.db.walletHistoryProgress.createMany({ data: [{ ...identity, state: JSON.stringify(emptyHistoryProgress()) }], skipDuplicates: true });
+    if (!stored) await createSkippingDuplicates(row => this.db.walletHistoryProgress.create(row), [{ ...identity, state: JSON.stringify(emptyHistoryProgress()) }]);
     const ledger = new PortfolioLedger(this.db, this.network.collateralMint);
     const unresolved: string[] = [];
     for (const signature of page.signatures) {

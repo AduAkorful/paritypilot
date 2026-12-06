@@ -1,12 +1,13 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { ManualBasket } from "@paritypilot/domain";
 import type { ManualBasketStore, VersionedBasket } from "./store.js";
+import { createSkippingDuplicates } from "../db.js";
 
 const staleWrite = new Error("stale execution basket write");
 export class PrismaManualBasketStore implements ManualBasketStore {
   constructor(private readonly db: PrismaClient) {}
   async create(basket: ManualBasket): Promise<boolean> {
-    const result = await this.db.manualBasket.createMany({ data: [{ id: basket.id, wallet: basket.wallet, version: 0, state: JSON.stringify(basket) }], skipDuplicates: true });
+    const result = await createSkippingDuplicates(row => this.db.manualBasket.create(row), [{ id: basket.id, wallet: basket.wallet, version: 0, state: JSON.stringify(basket) }]);
     return result.count === 1;
   }
   async get(id: string): Promise<VersionedBasket | null> {
@@ -33,7 +34,7 @@ export async function compareAndSetBasket(tx: Prisma.TransactionClient, expected
   const waiting = basket.legs.find((leg) => leg.status === "awaiting_signature");
   if (waiting) {
     if (!waiting.attemptId) throw new Error("Missing attempt identity");
-    const reservation = await tx.manualExecutionReservation.createMany({ data: [{ wallet: basket.wallet, market: waiting.address, basketId: basket.id, attemptId: waiting.attemptId }], skipDuplicates: true });
+    const reservation = await createSkippingDuplicates(row => tx.manualExecutionReservation.create(row), [{ wallet: basket.wallet, market: waiting.address, basketId: basket.id, attemptId: waiting.attemptId }]);
     if (reservation.count !== 1) {
       const existing = await tx.manualExecutionReservation.findUnique({ where: { wallet_market: { wallet: basket.wallet, market: waiting.address } } });
       if (!existing || existing.basketId !== basket.id || existing.attemptId !== waiting.attemptId) return false;

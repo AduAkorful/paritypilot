@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPrivateKey, randomUUID, sign } from "node:crypto";
@@ -18,7 +19,7 @@ import { publishNotification } from "../../src/notifications/service.js";
 const url=process.env.PARITY_TEST_DATABASE_URL;
 const key=()=>Keypair.generate().publicKey.toBase58();
 test("tracked cutoff and quality alerts honor preferences, deduplicate concurrently and preserve mandatory alerts",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),wallet=key(),other=key(),groupAddress=key(),now=100000;
+ const db=openDatabase(url!),wallet=key(),other=key(),groupAddress=key(),now=100000;
  const catalog=new CatalogService(new MemoryCatalogStore(),{programId:"program",collateralMint:"mint"},"memory");
  const group:ObservedGroup={groupAddress,programId:"program",authority:key(),groupId:"1",name:"Test only",startUnix:now-100,endUnix:now+2000,resolved:false,winningLeg:255,slot:"10",observedAtUnix:now,legs:[0,1,2].map(i=>({address:key(),groupAddress,collateralMint:"mint",endUnix:now+2000,resolved:false,label:`Leg ${i}`}))};
  const settings=new AlertPreferences(db),runner=new TrackedMarketAlerts(db,catalog);
@@ -40,7 +41,7 @@ test("tracked cutoff and quality alerts honor preferences, deduplicate concurren
  }finally{await db.walletNotification.deleteMany({where:{wallet:{in:[wallet,other]}}});await db.walletAlertPreference.deleteMany({where:{wallet:{in:[wallet,other]}}});await db.trackedBasketPlan.deleteMany({where:{wallet:{in:[wallet,other]}}});await db.$disconnect();}
 });
 test("settings require their own one-use signed action and are scoped to signer",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),signer=Keypair.generate(),wallet=signer.publicKey.toBase58(),other=key(),audience="https://alerts.example";
+ const db=openDatabase(url!),signer=Keypair.generate(),wallet=signer.publicKey.toBase58(),other=key(),audience="https://alerts.example";
  const auth=new WalletReadAuth(db,audience,undefined,"alert-settings"),notificationAuth=new WalletReadAuth(db,audience,undefined,"notifications");
  const service=new AlertPreferences(db),catalog=new CatalogService(new MemoryCatalogStore(),{programId:"program",collateralMint:"mint"},"memory");
  const server=createServer(createCatalogHandler({service:catalog,cluster:"devnet",auth:null,isOperator:()=>false,refresh:async()=>{},walletRoute:alertPreferenceRoutes(auth,service)}));
@@ -78,7 +79,7 @@ test("settings require their own one-use signed action and are scoped to signer"
 });
 
 test("opportunity alerts price and link the exact custom budget", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const wallet = key(), groupAddress = key(), now = 100000;
   const budget = 75_375_001n;
   const catalog = new CatalogService(new MemoryCatalogStore(), { programId: "program", collateralMint: "mint" }, "memory");

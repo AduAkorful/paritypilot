@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { InboxAcknowledgement, WalletInbox } from "@paritypilot/domain";
 import type { PrismaClient } from "@prisma/client";
 import { CatalogRequestError } from "../catalog/service.js";
+import { createSkippingDuplicates } from "../db.js";
 export type Notice = { wallet: string; eventKey: string; kind: "execution_failed" | "execution_unknown" | "basket_incomplete" | "market_suspended" | "trade_confirmed" | "settlement_candidate" | "claim_confirmed"; severity: "info" | "warning" | "critical"; title: string; message: string; href: string };
 export async function publishNotification(db: Pick<PrismaClient, "walletNotification">, event: Notice) {
   // Internal typed facts only; no client notification creation route exists.
   if (!event.eventKey || !/^\/(progress|settle|market|basket|baskets|settlement|catalog)([/?#]|$)/.test(event.href)) throw new Error("Invalid notification target");
-  await db.walletNotification.createMany({ data: [{ id: randomUUID(), ...event }], skipDuplicates: true });
+  await createSkippingDuplicates(row => db.walletNotification.create(row), [{ id: randomUUID(), ...event }]);
 }
 export class WalletNotifications {
   constructor(private readonly db: PrismaClient) {}

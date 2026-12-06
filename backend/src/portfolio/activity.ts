@@ -47,14 +47,14 @@ export async function readWalletActivity(db: PrismaClient, collateralMint: strin
   const cursor = readCursor(encoded, wallet);
   return db.$transaction(async tx => {
     const keys = await tx.$queryRaw<TransactionKey[]>`
-      SELECT signature, slot::text AS slot, "transactionIndex" FROM (
-        SELECT signature, MIN(slot::bigint) AS slot, MIN("transactionIndex") AS "transactionIndex"
+      SELECT signature, CAST(slot AS TEXT) AS slot, "transactionIndex" FROM (
+        SELECT signature, MIN(CAST(slot AS INTEGER)) AS slot, MIN("transactionIndex") AS "transactionIndex"
         FROM "WalletReceipt" WHERE wallet = ${wallet} GROUP BY signature
       ) receipts
-      WHERE ${cursor === null} OR (slot, "transactionIndex", signature COLLATE "C") <
-        (${cursor ? BigInt(cursor.slot) : 0n}::bigint, ${cursor?.transactionIndex ?? 0}::integer, ${cursor?.signature ?? ""}::text COLLATE "C")
-      ORDER BY slot::bigint DESC, "transactionIndex" DESC, signature COLLATE "C" DESC LIMIT ${PAGE_SIZE + 1}`;
-    const page = keys.slice(0, PAGE_SIZE);
+      WHERE ${cursor === null} OR (receipts.slot, "transactionIndex", signature) <
+        (CAST(${cursor?.slot ?? "0"} AS INTEGER), CAST(${cursor?.transactionIndex ?? 0} AS INTEGER), ${cursor?.signature ?? ""})
+      ORDER BY receipts.slot DESC, "transactionIndex" DESC, signature DESC LIMIT ${PAGE_SIZE + 1}`;
+    const page = keys.slice(0, PAGE_SIZE).map(key => ({ ...key, transactionIndex: Number(key.transactionIndex) }));
     const stored = await tx.walletReceipt.findMany({ where: { wallet, signature: { in: page.map(key => key.signature) } } });
     const grouped = new Map<string, WalletReceipt[]>();
     for (const row of stored) {
@@ -78,5 +78,5 @@ export async function readWalletActivity(db: PrismaClient, collateralMint: strin
       unresolvedTruncated: trades.length > PAGE_SIZE || claims.length > PAGE_SIZE,
       coverage: "provided_receipts_only", historyIncomplete: true, walletTotals: null,
     };
-  }, { isolationLevel: "RepeatableRead" });
+  });
 }

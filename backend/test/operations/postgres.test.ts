@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createPrivateKey, sign } from "node:crypto";
@@ -14,11 +15,11 @@ import { bodyDigest, challengeMessage, OperatorAuth, PrismaChallengeStore } from
 import { createCatalogHandler } from "../../src/server.js";
 const url=process.env.PARITY_TEST_DATABASE_URL;
 // The newest migration in the repository, so adding one does not break this suite.
-const latestMigration=readdirSync(new URL("../../prisma/migrations",import.meta.url),{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name).sort().at(-1);
+const latestMigration=readdirSync(new URL("../../prisma/sqlite",import.meta.url)).filter(name=>name.endsWith(".sql")).map(name=>name.slice(0,-4)).sort().at(-1);
 const network={cluster:"devnet",rpcUrl:"http://127.0.0.1:8899",programId:PREDICT_PROGRAM_ID,collateralMint:DEVNET_MUSDC_MINT};
 const catalog=()=>new CatalogService(new MemoryCatalogStore(),network,"memory");
 test("readiness reports honest disabled send gates and refuses stale catalog or wrong genesis",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),service=catalog(),now=Math.floor(Date.now()/1000);
+ const db=openDatabase(url!),service=catalog(),now=Math.floor(Date.now()/1000);
  const open:typeof openReadClient=(config)=>{const c=openReadClient(config);c.connection.getGenesisHash=async()=>DEVNET_GENESIS_HASH;return c;};
  try{
   service.noteAttempt(now,false,null);
@@ -32,7 +33,7 @@ test("readiness reports honest disabled send gates and refuses stale catalog or 
  }finally{await db.$disconnect();}
 });
 test("maintenance deletes expired nonces while preserving unexpired proofs and durable notifications",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),wallet=randomUUID();
+ const db=openDatabase(url!),wallet=randomUUID();
  const expired={id:randomUUID(),wallet,bodyHash:"h",audience:"https://example.com",expiresAt:new Date("1969-12-31")};
  const live={...expired,id:randomUUID(),expiresAt:new Date("2100-01-01")};
  try{
@@ -45,7 +46,7 @@ test("maintenance deletes expired nonces while preserving unexpired proofs and d
  }finally{await Promise.all([db.walletReadChallenge.deleteMany({where:{wallet}}),db.walletBasketChallenge.deleteMany({where:{wallet}}),db.walletSettlementChallenge.deleteMany({where:{wallet}}),db.walletNotificationChallenge.deleteMany({where:{wallet}}),db.walletAlertPreferenceChallenge.deleteMany({where:{wallet}})]);await db.walletNotification.deleteMany({where:{wallet}});await db.$disconnect();}
 });
 test("operator maintenance routes reject spoofing, wrong action and replay",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}}),key=Keypair.generate(),operator=key.publicKey.toBase58(),body=Buffer.from("{}");
+ const db=openDatabase(url!),key=Keypair.generate(),operator=key.publicKey.toBase58(),body=Buffer.from("{}");
  const auth=new OperatorAuth(new PrismaChallengeStore(db),"https://ops.example",v=>v===operator);let inspections=0,prunes=0;
  const server=createServer(createCatalogHandler({service:catalog(),cluster:"devnet",auth,isOperator:v=>v===operator,refresh:async()=>{},operations:{inspect:async()=>({checks:++inspections}),pruneExpired:async()=>({checks:++prunes})}}));
  server.listen(0,"127.0.0.1");await once(server,"listening");const address=server.address();if(!address||typeof address==='string')throw Error();const origin=`http://127.0.0.1:${address.port}`;

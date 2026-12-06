@@ -6,14 +6,17 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 test/operators.test.ts test/catalog/*.test.ts test/execution/*.test.ts test/operator-auth/*.test.ts test/portfolio/*.test.ts test/wallet-auth/*.test.ts test/settlement/*.test.ts test/notifications/*.test.ts test/operations/*.test.ts test/intelligence/*.test.ts test/partner/*.test.ts test/server/*.test.ts",
-    "build": "DATABASE_URL=${DATABASE_URL:-postgresql://parity:parity@localhost:5432/paritypilot} prisma generate && tsc --noEmit",
+    "build": "DATABASE_URL=${DATABASE_URL:-file:./dev.db} prisma generate && tsc --noEmit",
     "prisma:generate": "prisma generate",
     "replay:quotes": "tsx src/intelligence/replay.ts",
-    "start": "tsx src/index.ts"
+    "start": "tsx src/index.ts",
+    "migrate": "tsx src/migrate.ts"
   },
   "dependencies": {
+    "@libsql/client": "0.8.1",
     "@paritypilot/domain": "workspace:*",
     "@paritypilot/protocol": "workspace:*",
+    "@prisma/adapter-libsql": "6.19.3",
     "@prisma/client": "^6.19.0",
     "@solana/web3.js": "1.98.4",
     "tsx": "^4.20.6",

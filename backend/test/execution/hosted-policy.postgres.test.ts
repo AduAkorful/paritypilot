@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -10,8 +11,8 @@ import { HostedPolicy } from "../../src/execution/hosted-policy.js";
 const url = process.env.PARITY_TEST_DATABASE_URL;
 
 test("hosted broadcast refuses switched or suspended policy, expired preparations, and changed message identity", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
-  const catalog = new CatalogService(new PrismaCatalogStore(db), { programId: "p", collateralMint: "m" }, "postgres");
+  const db = openDatabase(url!);
+  const catalog = new CatalogService(new PrismaCatalogStore(db), { programId: "p", collateralMint: "m" }, "database");
   const group = randomUUID(), id = randomUUID();
   const terms = { wallet: "fixture", market: "leg", messageHash: "message", basketId: "basket" };
   const policy = new HostedPolicy(db, catalog, group);
@@ -31,14 +32,19 @@ test("hosted broadcast refuses switched or suspended policy, expired preparation
     await db.catalogGroup.update({ where: { groupAddress: group }, data: { decisionVersion: 7 } });
     assert.equal(await lock(), true);
     assert.equal(await lock({ ...terms, messageHash: "changed" }), false);
+    let suspended = false, suspension: Promise<void> | undefined;
     await db.$transaction(async broadcasting => {
       assert.equal(await policy.lock(broadcasting, id, "buy", group, terms), true);
-      await assert.rejects(db.$transaction(async operator => {
-        await operator.$executeRaw`SET LOCAL lock_timeout = '250ms'`;
+      // A suspension is a transaction too, so it cannot start until this one has finished.
+      suspension = db.$transaction(async operator => {
         await operator.$executeRaw`UPDATE "CatalogGroup" SET "approvalStatus" = 'suspended' WHERE "groupAddress" = ${group}`;
-      }), (error: unknown) => !!error && typeof error === "object" && "meta" in error &&
-        (error.meta as { code?: string } | undefined)?.code === "55P03");
+        suspended = true;
+      });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      assert.equal(suspended, false);
     });
+    await suspension;
+    assert.equal(suspended, true);
     await db.catalogGroup.update({ where: { groupAddress: group }, data: { approvalStatus: "suspended", decisionVersion: 8 } });
     assert.equal(await lock(), false);
     // A suspension stops buys but leaves holders a sale under the suspended decision.
@@ -56,8 +62,8 @@ test("hosted broadcast refuses switched or suspended policy, expired preparation
 });
 
 test("rotation keeps settlement for reviewed earlier groups when their legs finalize", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
-  const catalog = new CatalogService(new PrismaCatalogStore(db), { programId: "p", collateralMint: "m" }, "postgres");
+  const db = openDatabase(url!);
+  const catalog = new CatalogService(new PrismaCatalogStore(db), { programId: "p", collateralMint: "m" }, "database");
   const group = randomUUID();
   const now = Math.floor(Date.now() / 1000);
   const observation: ObservedGroup = {
@@ -98,8 +104,8 @@ test("rotation keeps settlement for reviewed earlier groups when their legs fina
 });
 
 test("suspension blocks buys but keeps recovery sales open, and atomic stays off until a wallet is measured", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
-  const catalog = new CatalogService(new PrismaCatalogStore(db), { programId: "p", collateralMint: "m" }, "postgres");
+  const db = openDatabase(url!);
+  const catalog = new CatalogService(new PrismaCatalogStore(db), { programId: "p", collateralMint: "m" }, "database");
   const group = randomUUID();
   const now = Math.floor(Date.now() / 1000);
   const observation: ObservedGroup = {

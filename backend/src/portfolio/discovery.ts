@@ -17,16 +17,15 @@ export class WalletMarketDirectory {
       if (!observed || observed.programId !== this.network.programId || observed.groupAddress !== record.groupAddress || !supportedOutcomeCount(observed.legs.length) || observed.legs.some(l => l.collateralMint !== this.network.collateralMint || l.groupAddress !== record.groupAddress)) continue;
       observed.legs.forEach((leg, legIndex) => { const market = new PublicKey(leg.address); index.set(leg.address, { market: leg.address, group: record.groupAddress, legIndex, label: leg.label, groupName: record.name, approvalStatus: record.approvalStatus, yesMint: client.yesMint(market).toBase58(), noMint: client.noMint(market).toBase58() }); });
     }
-    const tracked = await this.db.$queryRaw<Array<{ market: string; sources: string[] }>>`
-      SELECT market, array_agg(DISTINCT source) AS sources FROM (
+    const tracked = await this.db.$queryRaw<Array<{ market: string; sources: string }>>`
+      SELECT market, group_concat(DISTINCT source) AS sources FROM (
         SELECT "market" AS market, 'recorded_activity' AS source FROM "WalletReceipt" WHERE "wallet" = ${wallet}
         UNION ALL
         SELECT "market", 'tracked_claim' AS source FROM "TrackedClaimAttempt" WHERE "wallet" = ${wallet} AND (${browserScope === undefined} OR "browserScope" = ${browserScope ?? null})
         UNION ALL
-        SELECT leg->>'market' AS market, 'tracked_basket' AS source FROM "TrackedBasketPlan" p
-        CROSS JOIN LATERAL jsonb_array_elements(p."legs"::jsonb) leg WHERE p."wallet" = ${wallet} AND (${browserScope === undefined} OR p."browserScope" = ${browserScope ?? null})
-      ) owned WHERE market COLLATE "C" > ${cursor} COLLATE "C" GROUP BY market ORDER BY market COLLATE "C" LIMIT ${pageSize + 1}`;
-    const markets = new Map(tracked.map(row => [row.market, { market: row.market, sources: [...row.sources] }]));
+        SELECT json_extract(leg.value, '$.market') AS market, 'tracked_basket' AS source FROM "TrackedBasketPlan" p, json_each(p."legs") leg WHERE p."wallet" = ${wallet} AND (${browserScope === undefined} OR p."browserScope" = ${browserScope ?? null})
+      ) owned WHERE market > ${cursor} GROUP BY market ORDER BY market LIMIT ${pageSize + 1}`;
+    const markets = new Map(tracked.map(row => [row.market, { market: row.market, sources: row.sources.split(",") }]));
     let inventory: Awaited<ReturnType<typeof readWalletTokenInventory>> | null = null;
     try { inventory = await this.reads.inventory(client, this.network, new PublicKey(wallet)); } catch { /* Stored signer-scoped records remain usable with an explicit outage flag. */ }
     const known = new Set<string>();
@@ -38,7 +37,7 @@ export class WalletMarketDirectory {
       }
     }
     const ordered = [...markets.values()];
-    // Match Postgres C-collation ordering using code-point order, independent of the host locale.
+    // Match the database's binary text ordering using code-point order, independent of the host locale.
     ordered.sort((a, b) => a.market < b.market ? -1 : a.market > b.market ? 1 : 0);
     const page = ordered.slice(0, pageSize);
     return {

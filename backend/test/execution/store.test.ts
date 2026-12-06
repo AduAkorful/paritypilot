@@ -37,7 +37,7 @@ test("Prisma adapter scopes version updates by basket and wallet", async () => {
   const basket = createManualBasket("basket", "wallet", ["a", "b", "c"]);
   let query: unknown;
   const db = { manualBasket: {
-    createMany: async () => ({ count: 1 }),
+    create: async () => ({}),
     findUnique: async () => ({ id: basket.id, wallet: basket.wallet, version: 2, state: JSON.stringify(basket) }),
     updateMany: async (args: unknown) => { query = args; return { count: 1 }; },
   } } as unknown as PrismaClient;

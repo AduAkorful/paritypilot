@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createPrivateKey, randomUUID, sign } from "node:crypto";
@@ -19,7 +20,7 @@ const url = process.env.PARITY_TEST_DATABASE_URL;
 const network = { cluster: "devnet", rpcUrl: "http://127.0.0.1:8899", programId: PREDICT_PROGRAM_ID, collateralMint: DEVNET_MUSDC_MINT };
 const amount = (amount: bigint, symbol = "OUTCOME") => ({ amount, decimals: 6, symbol });
 test("settlement previews use trusted basket lots, all balances and no financial writes", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } }), key = Keypair.generate();
+  const db = openDatabase(url!), key = Keypair.generate();
   const wallet = key.publicKey.toBase58(), market = Keypair.generate().publicKey.toBase58(), group = Keypair.generate().publicKey.toBase58();
   const yes = Keypair.generate().publicKey.toBase58(), no = Keypair.generate().publicKey.toBase58();
   const basketIds = [randomUUID(), randomUUID()];
@@ -85,7 +86,7 @@ test("settlement previews use trusted basket lots, all balances and no financial
   }
 });
 test("settlement HTTP requires exact, one-use read proofs and never accepts claim or caller financial state", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const key = Keypair.generate(), wallet = key.publicKey.toBase58(), other = Keypair.generate().publicKey.toBase58();
   const audience = "https://settlement.example", auth = new WalletReadAuth(db, audience, undefined, "settlement");
   const portfolio = new WalletReadAuth(db, audience), basket = new WalletReadAuth(db, audience, undefined, "baskets");

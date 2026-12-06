@@ -12,6 +12,7 @@ import { publishNotification } from "../notifications/service.js";
 import type { HostedPolicy } from "../execution/hosted-policy.js";
 import { OPEN_ATTEMPT_STATES, RELEASED_ATTEMPT_STATES } from "../execution/send-state.js";
 import { PortfolioLedger } from "../portfolio/service.js";
+import { createSkippingDuplicates } from "../db.js";
 
 type Target = { group: string; market: string; legIndex: number };
 type Prepared = Awaited<ReturnType<typeof prepareClaim>>;
@@ -121,11 +122,9 @@ export class LocalClaims {
       lastValidBlockHeight: prepared.lastValidBlockHeight, state: "prepared_unsent", finalizedSlot: null,
     };
     const fresh = await this.db.$transaction(async db => {
-      const reservation = await db.manualExecutionReservation.createMany({
-        data: [{ wallet, market: preview.market, attemptId }], skipDuplicates: true,
-      });
+      const reservation = await createSkippingDuplicates(row => db.manualExecutionReservation.create(row), [{ wallet, market: preview.market, attemptId }]);
       if (!reservation.count) return false;
-      const recorded = await db.trackedClaimAttempt.createMany({ data: [row], skipDuplicates: true });
+      const recorded = await createSkippingDuplicates(row => db.trackedClaimAttempt.create(row), [row]);
       if (!recorded.count) {
         await db.manualExecutionReservation.deleteMany({ where: { attemptId } });
         return false;

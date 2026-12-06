@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WalletReceipt } from "@paritypilot/domain";
@@ -13,7 +14,7 @@ const address = () => Keypair.generate().publicKey.toBase58();
 const signature = () => encodeTransactionSignature(randomBytes(64));
 
 test("wallet activity orders numeric slots, deduplicates fees and scopes pages and recovery to the signer", { skip: !url }, async () => {
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
+  const db = openDatabase(url!);
   const wallet = address(), other = address(), market = address(), otherMarket = address();
   const receipt = (owner: string, slot: number): WalletReceipt => ({
     wallet: owner, market, slot: slot.toString(), transactionIndex: 0, signature: signature(), cluster: "devnet",

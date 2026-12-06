@@ -3,6 +3,7 @@ import type { PrismaClient } from "@prisma/client";
 import { REGULAR_CUTOFF_SECONDS } from "@paritypilot/domain";
 import type { CatalogService } from "../catalog/service.js";
 import type { GroupQuote } from "@paritypilot/domain";
+import { createSkippingDuplicates } from "../db.js";
 type OpportunityQuote = (record: Awaited<ReturnType<CatalogService["get"]>> & {}, budget: bigint, nowUnix: number, strategy?: "yes" | "no") => GroupQuote | null;
 const QUALITY_REASONS = new Set(["wrong_program","wrong_collateral","leg_count","duplicate_leg","missing_leg","leg_group_mismatch","expiry_inconsistent","resolution_inconsistent","structure_changed","account_missing"]);
 /** Runs after a successful catalog refresh; persistent event keys deduplicate across workers/restarts. */
@@ -69,15 +70,15 @@ export class TrackedMarketAlerts {
       const quote = match.quote!;
       const href = `/market/${record.groupAddress}?budget=${budget}&strategy=${match.side}`;
       const result=await this.db.$transaction(async tx=>{
-        await tx.$executeRaw`INSERT INTO "OpportunityAlertState" ("wallet","groupAddress","budgetMicro","armed","updatedAt") VALUES (${pref.wallet},${record.groupAddress},${budget.toString()},TRUE,CURRENT_TIMESTAMP) ON CONFLICT ("wallet","groupAddress","budgetMicro") DO NOTHING`;
-        const state=await tx.$queryRaw<Array<{armed:boolean}>>`SELECT "armed" FROM "OpportunityAlertState" WHERE "wallet"=${pref.wallet} AND "groupAddress"=${record.groupAddress} AND "budgetMicro"=${budget.toString()} FOR UPDATE`;
+        await tx.$executeRaw`INSERT INTO "OpportunityAlertState" ("wallet","groupAddress","budgetMicro","armed","updatedAt") VALUES (${pref.wallet},${record.groupAddress},${budget.toString()},TRUE,${new Date()}) ON CONFLICT ("wallet","groupAddress","budgetMicro") DO NOTHING`;
+        const state=await tx.$queryRaw<Array<{armed:boolean}>>`SELECT "armed" FROM "OpportunityAlertState" WHERE "wallet"=${pref.wallet} AND "groupAddress"=${record.groupAddress} AND "budgetMicro"=${budget.toString()}`;
         if(!state[0]?.armed) return 0;
         const eventKey=`opportunity:${record.groupAddress}:${budget}:${Math.floor(nowUnix/3600)}`;
-        const inserted=await tx.$executeRaw`INSERT INTO "WalletNotification" ("id","wallet","eventKey","kind","severity","title","message","href","createdAt") VALUES (${randomUUID()},${pref.wallet},${eventKey},'opportunity_quote','info','A basket meets your saved threshold',${`A fresh quote for a $${Number(budget)/1_000_000} basket meets your minimum profit setting.`},${href},CURRENT_TIMESTAMP) ON CONFLICT ("wallet","eventKey") DO NOTHING`;
+        const inserted=await tx.$executeRaw`INSERT INTO "WalletNotification" ("id","wallet","eventKey","kind","severity","title","message","href","createdAt") VALUES (${randomUUID()},${pref.wallet},${eventKey},'opportunity_quote','info','A basket meets your saved threshold',${`A fresh quote for a $${Number(budget)/1_000_000} basket meets your minimum profit setting.`},${href},${new Date()}) ON CONFLICT ("wallet","eventKey") DO NOTHING`;
         if(inserted>0){
           const subscriptions=await tx.walletPushSubscription.findMany({where:{wallet:pref.wallet},select:{id:true}});
           const expiresAt=new Date((quote.quotedAtUnix+5)*1000);
-          await tx.pushDelivery.createMany({data:subscriptions.map(subscription=>({id:randomUUID(),subscriptionId:subscription.id,eventKey,payload:JSON.stringify({title:"A market opportunity is available",body:"A saved market condition is currently met. Open ParityPilot to review the latest quote.",href}),expiresAt})) ,skipDuplicates:true});
+          await createSkippingDuplicates(row => tx.pushDelivery.create(row), subscriptions.map(subscription=>({id:randomUUID(),subscriptionId:subscription.id,eventKey,payload:JSON.stringify({title:"A market opportunity is available",body:"A saved market condition is currently met. Open ParityPilot to review the latest quote.",href}),expiresAt})));
         }
         await tx.opportunityAlertState.update({where:{wallet_groupAddress_budgetMicro:{wallet:pref.wallet,groupAddress:record.groupAddress,budgetMicro:budget.toString()}},data:{armed:false}});
         return inserted;
@@ -91,11 +92,11 @@ export class TrackedMarketAlerts {
     // Check preferences in the same statement as insertion; mandatory alerts use a different path.
     return preference==="cutoffAlerts" ? this.db.$executeRaw`
       INSERT INTO "WalletNotification" ("id","wallet","eventKey","kind","severity","title","message","href","createdAt")
-      SELECT ${id},${wallet},${eventKey},${kind},'warning',${title},${message},${href},CURRENT_TIMESTAMP
+      SELECT ${id},${wallet},${eventKey},${kind},'warning',${title},${message},${href},${new Date()}
       WHERE COALESCE((SELECT "cutoffAlerts" FROM "WalletAlertPreference" WHERE "wallet"=${wallet}),true)
       ON CONFLICT ("wallet","eventKey") DO NOTHING` : this.db.$executeRaw`
       INSERT INTO "WalletNotification" ("id","wallet","eventKey","kind","severity","title","message","href","createdAt")
-      SELECT ${id},${wallet},${eventKey},${kind},'warning',${title},${message},${href},CURRENT_TIMESTAMP
+      SELECT ${id},${wallet},${eventKey},${kind},'warning',${title},${message},${href},${new Date()}
       WHERE COALESCE((SELECT "qualityAlerts" FROM "WalletAlertPreference" WHERE "wallet"=${wallet}),true)
       ON CONFLICT ("wallet","eventKey") DO NOTHING`;
   }

@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PrismaClient } from "@prisma/client";
@@ -6,7 +7,7 @@ import { WalletPortfolioService } from "../../src/portfolio/backfill.js";
 import { openReadClient, DEVNET_MUSDC_MINT, PREDICT_PROGRAM_ID, type HistoryProgress } from "@paritypilot/protocol";
 const url=process.env.PARITY_TEST_DATABASE_URL;
 test("backfill resumes persisted cursors after restart and retains an unresolved batch",{skip:!url},async()=>{
- const db=new PrismaClient({datasources:{db:{url:url!}}});
+ const db=openDatabase(url!);
  const wallet=Keypair.generate().publicKey.toBase58(), market=Keypair.generate().publicKey.toBase58();
  const network={cluster:"devnet",rpcUrl:"https://api.devnet.solana.com",programId:PREDICT_PROGRAM_ID,collateralMint:DEVNET_MUSDC_MINT};
  const observed={mint:"mint",slot:"100",accounts:[],quantity:{amount:0n,decimals:6,symbol:"OUTCOME"}};

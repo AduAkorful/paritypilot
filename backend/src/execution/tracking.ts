@@ -12,6 +12,7 @@ import { publishNotification } from "../notifications/service.js";
 import type { HostedPolicy } from "./hosted-policy.js";
 import { OPEN_ATTEMPT_STATES, RELEASED_ATTEMPT_STATES } from "./send-state.js";
 import { compareAndSetBasket } from "./prisma-store.js";
+import { createSkippingDuplicates } from "../db.js";
 
 type Strategy = "yes" | "no";
 type Leg = { market: string; mint: string };
@@ -80,7 +81,7 @@ export class BasketTrackingService {
     const basket = transitionManualBasket(createManualBasket(id, wallet, legs.map(l => l.market), active), { type: "acknowledge" });
     // Stable request identity survives lost responses and duplicate browser clicks.
     const actualId = await this.db.$transaction(async tx => {
-      const made = await tx.trackedBasketPlan.createMany({ data: [{ id, wallet, browserScope, requestId: input.requestId, groupAddress: group.groupAddress, fingerprint: group.approvedFingerprint!, budgetMicro: input.budgetMicro, strategy, yesRiskReviewVersion: strategy === "yes" ? group.decisionVersion : null, legs: JSON.stringify(legs), targetLeg: input.targetLeg ?? null, minWinPayoutMicro: input.minWinPayoutMicro ?? null }], skipDuplicates: true });
+      const made = await createSkippingDuplicates(row => tx.trackedBasketPlan.create(row), [{ id, wallet, browserScope, requestId: input.requestId, groupAddress: group.groupAddress, fingerprint: group.approvedFingerprint!, budgetMicro: input.budgetMicro, strategy, yesRiskReviewVersion: strategy === "yes" ? group.decisionVersion : null, legs: JSON.stringify(legs), targetLeg: input.targetLeg ?? null, minWinPayoutMicro: input.minWinPayoutMicro ?? null }]);
       if (!made.count) {
         const old = await tx.trackedBasketPlan.findUniqueOrThrow({ where: { wallet_requestId: { wallet, requestId: input.requestId } } });
         if (old.browserScope !== (browserScope ?? null)) return bad("Basket not found.", 404);
@@ -356,10 +357,10 @@ export class BasketTrackingService {
     if (commitment.mint !== target.leg.mint || target.quantity !== BigInt(input.inputMicro)) return bad("Recovery quantity changed.");
     await this.db.$transaction(async tx => {
       const [row] = await tx.$queryRaw<Array<{ version: number }>>`
-        SELECT "version" FROM "ManualBasket" WHERE "id" = ${input.basketId} FOR UPDATE`;
+        SELECT "version" FROM "ManualBasket" WHERE "id" = ${input.basketId}`;
       if (row?.version !== input.version) return bad("Basket changed. Prepare recovery again.");
-      const held = await tx.manualExecutionReservation.createMany({ data: [{ wallet: input.wallet, market: target.leg.market,
-        basketId: input.basketId, attemptId: input.id }], skipDuplicates: true });
+      const held = await createSkippingDuplicates(row => tx.manualExecutionReservation.create(row), [{ wallet: input.wallet, market: target.leg.market,
+        basketId: input.basketId, attemptId: input.id }]);
       if (!held.count) return bad("Another transaction is already awaiting reconciliation.");
       await tx.trackedExecutionAttempt.create({ data: { id: input.id, basketId: input.basketId, wallet: input.wallet,
         leg: input.leg, market: target.leg.market, kind: "reduce", quoteId: input.quoteId, ...commitment,
@@ -380,7 +381,7 @@ export class BasketTrackingService {
       const attempt = await tx.trackedExecutionAttempt.findUnique({ where: { id }, select: { basketId: true, kind: true, wallet: true, market: true, messageHash: true, plan: { select: { groupAddress: true } } } });
       if (!attempt || (hosted && !await hosted.lock(tx, id, attempt.kind === "reduce" ? "reduce" : "buy", attempt.plan.groupAddress, attempt))) return false;
       const [row] = await tx.$queryRaw<Array<{ state: string }>>`
-        SELECT "state" FROM "ManualBasket" WHERE "id" = ${attempt.basketId} FOR UPDATE`;
+        SELECT "state" FROM "ManualBasket" WHERE "id" = ${attempt.basketId}`;
       const basket = row ? JSON.parse(row.state) as ManualBasket : null;
       if (!basket || (attempt.kind === "buy" && (basket.stopped || !basket.legs.some(leg => leg.attemptId === id)))) return false;
       return (await tx.trackedExecutionAttempt.updateMany({
@@ -424,10 +425,9 @@ export class BasketTrackingService {
     const totals=input.effects.reduce((sum,effect)=>sum+BigInt(effect.inputMicro),0n);
     if((!selling && totals>BigInt(current.plan.budgetMicro))||input.effects.some(effect=>!/^\d+$/.test(effect.inputMicro)||!/^\d+$/.test(effect.minimumMicro)||BigInt(effect.inputMicro)<=0n||BigInt(effect.minimumMicro)<=0n))return bad("Atomic leg limits exceed the basket budget or are invalid.");
     await this.db.$transaction(async tx=>{
-      await tx.$queryRaw<Array<{ locked: string }>>`SELECT pg_advisory_xact_lock(hashtext(${input.signature}))::text AS locked`;
-      const [locked]=await tx.$queryRaw<Array<{version:number;state:string}>>`SELECT "version","state" FROM "ManualBasket" WHERE "id"=${input.basketId} FOR UPDATE`;
+      const [locked]=await tx.$queryRaw<Array<{version:number;state:string}>>`SELECT "version","state" FROM "ManualBasket" WHERE "id"=${input.basketId}`;
       if(locked?.version!==input.version||JSON.parse(locked.state).stopped)return bad("Basket changed before atomic reservation.");
-      const [review]=await tx.$queryRaw<Array<{source:string;approvalStatus:string;decisionVersion:number;approvedFingerprint:string|null}>>`SELECT "source","approvalStatus","decisionVersion","approvedFingerprint" FROM "CatalogGroup" WHERE "groupAddress"=${current.plan.groupAddress} FOR UPDATE`;
+      const [review]=await tx.$queryRaw<Array<{source:string;approvalStatus:string;decisionVersion:number;approvedFingerprint:string|null}>>`SELECT "source","approvalStatus","decisionVersion","approvedFingerprint" FROM "CatalogGroup" WHERE "groupAddress"=${current.plan.groupAddress}`;
       if(!review||review.approvalStatus!=="approved"||review.decisionVersion!==input.decisionVersion||review.approvedFingerprint!==current.plan.fingerprint)return bad("Atomic market approval changed before reservation.");
       if(await tx.atomicExecutionAttempt.findUnique({where:{id:input.id}}))return bad("Atomic attempt identity already exists.");
       if(await tx.trackedExecutionAttempt.count({where:{signature:input.signature}})||await tx.atomicExecutionAttempt.findUnique({where:{signature:input.signature}}))return bad("Transaction signature is already bound to another attempt.");
@@ -440,7 +440,7 @@ export class BasketTrackingService {
       const markets=current.legs.map(leg=>leg.market);
       const claims=await tx.trackedClaimAttempt.count({where:{wallet:input.wallet,market:{in:markets},state:{in:OPEN_ATTEMPT_STATES}}});
       if(claims)return bad("A claim is awaiting reconciliation for this wallet and market.");
-      const held=await tx.manualExecutionReservation.createMany({data:markets.map(market=>({wallet:input.wallet,market,basketId:input.basketId,attemptId:input.id})),skipDuplicates:true});
+      const held=await createSkippingDuplicates(row => tx.manualExecutionReservation.create(row), markets.map(market=>({wallet:input.wallet,market,basketId:input.basketId,attemptId:input.id})));
       if(held.count!==3){await tx.manualExecutionReservation.deleteMany({where:{wallet:input.wallet,attemptId:input.id}});return bad("One or more wallet markets are reserved by another action.");}
       if (selling) {
         const targets = await this.exitQuantities(tx, input.wallet, input.basketId, current.legs);
@@ -458,7 +458,7 @@ export class BasketTrackingService {
     if(!attempt||attempt.state!=="prepared_unsent")return false;
     const plan=await tx.trackedBasketPlan.findUnique({where:{id:attempt.basketId}});
     const reviewOk=!!plan&&(!hosted||await hosted.lockAtomic(tx,plan.groupAddress,attempt.decisionVersion,plan.fingerprint));
-    const [basket]=await tx.$queryRaw<Array<{state:string}>>`SELECT "state" FROM "ManualBasket" WHERE "id"=${attempt.basketId} FOR UPDATE`;
+    const [basket]=await tx.$queryRaw<Array<{state:string}>>`SELECT "state" FROM "ManualBasket" WHERE "id"=${attempt.basketId}`;
     const held=await tx.manualExecutionReservation.count({where:{wallet:attempt.wallet,attemptId:id}});
     if(!reviewOk||!basket||JSON.parse(basket.state).stopped||attempt.effects.length!==3||held!==3){
       await tx.atomicExecutionAttempt.updateMany({where:{id,state:"prepared_unsent"},data:{state:"rejected_unsent"}});
@@ -488,9 +488,8 @@ export class BasketTrackingService {
     let next = transitionManualBasket(current.basket, { type: "prepare", leg: input.leg, wallet: input.wallet, attemptId: input.id, quoteId: input.quoteId });
     next = transitionManualBasket(next, { type: "unknown", leg: input.leg, attemptId: input.id, signature: input.signature });
     await this.db.$transaction(async tx => {
-      await tx.$queryRaw<Array<{ locked: string }>>`SELECT pg_advisory_xact_lock(hashtext(${input.signature}))::text AS locked`;
       const [locked] = await tx.$queryRaw<Array<{ version: number }>>`
-        SELECT "version" FROM "ManualBasket" WHERE "id" = ${input.basketId} FOR UPDATE`;
+        SELECT "version" FROM "ManualBasket" WHERE "id" = ${input.basketId}`;
       if (locked?.version !== input.version) return bad("Basket version changed.");
       if (await tx.trackedExecutionAttempt.count({ where: { signature: input.signature } }) || await tx.atomicExecutionAttempt.findUnique({ where: { signature: input.signature } })) return bad("Transaction signature is already bound to another attempt.");
       const attempts = await tx.trackedExecutionAttempt.findMany({ where: { basketId: input.basketId, kind: "buy", state: { notIn: RELEASED_ATTEMPT_STATES } } });
@@ -546,7 +545,7 @@ export class BasketTrackingService {
     await this.db.$transaction(async tx => {
       // Lock the basket first, matching the broadcaster's transaction order.
       const [locked] = await tx.$queryRaw<Array<{ version: number }>>`
-        SELECT "version" FROM "ManualBasket" WHERE "id" = ${id} FOR UPDATE`;
+        SELECT "version" FROM "ManualBasket" WHERE "id" = ${id}`;
       if (locked?.version !== current.version) return bad("Basket changed during reconciliation; reload.");
       const changed = await tx.trackedExecutionAttempt.updateMany({
         where: { id: attempt.id, state: attempt.state },
@@ -625,7 +624,7 @@ export class BasketTrackingService {
     if (!receipts) return this.inspect(attempt.wallet, attempt.basketId);
     const { createHash } = await import("node:crypto");
     await this.db.$transaction(async tx => {
-      const [locked] = await tx.$queryRaw<Array<{ version: number; state: string }>>`SELECT "version","state" FROM "ManualBasket" WHERE "id"=${attempt.basketId} FOR UPDATE`;
+      const [locked] = await tx.$queryRaw<Array<{ version: number; state: string }>>`SELECT "version","state" FROM "ManualBasket" WHERE "id"=${attempt.basketId}`;
       if (locked?.version !== current.version || attempt.state === "reconciled") return;
       const stillOpen = await tx.atomicExecutionAttempt.findUnique({ where: { id: attempt.id }, include: { effects: true } });
       if (!stillOpen || !["broadcasting", "submitted", "unknown"].includes(stillOpen.state)) return;
@@ -651,7 +650,7 @@ export class BasketTrackingService {
         const receiptHash = createHash("sha256").update(walletReceiptPayload(receipt)).digest("hex");
         await ledger.ingestVerified(receipt);
         const id = `${attempt.id}:${index}`;
-        await tx.trackedExecutionAttempt.createMany({ data: [{ id, wallet: attempt.wallet, basketId: attempt.basketId, leg: index, market: effect.market, mint: effect.mint, signature: attempt.signature, messageHash: attempt.messageHash, quoteId: stillOpen.quoteId, kind: attempt.selling ? "reduce" : "buy", inputMicro: effect.inputMicro, minimumMicro: effect.minimumMicro, state: "reconciled", receiptHash }], skipDuplicates: true });
+        await createSkippingDuplicates(row => tx.trackedExecutionAttempt.create(row), [{ id, wallet: attempt.wallet, basketId: attempt.basketId, leg: index, market: effect.market, mint: effect.mint, signature: attempt.signature, messageHash: attempt.messageHash, quoteId: stillOpen.quoteId, kind: attempt.selling ? "reduce" : "buy", inputMicro: effect.inputMicro, minimumMicro: effect.minimumMicro, state: "reconciled", receiptHash }]);
         await tx.atomicExecutionEffect.update({ where: { attemptId_leg: { attemptId: attempt.id, leg: index } }, data: { receiptHash } });
         acquired[index] = receipt.trade!.quantityMicro;
       }

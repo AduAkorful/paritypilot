@@ -69,7 +69,7 @@ export class PublicMetrics {
           SELECT "groupAddress", "observedAtUnix", "slot", "fingerprint", "payload", "payloadHash"
           FROM "MarketObservation"
           WHERE "groupAddress" = ${group} AND "observedAtUnix" > ${now - WEEK} AND "observedAtUnix" <= ${now}
-            AND MOD("bucketUnix", ${WEEK_SAMPLE_SECONDS}) = 0
+            AND "bucketUnix" % ${WEEK_SAMPLE_SECONDS} = 0
           ORDER BY "observedAtUnix" DESC
           LIMIT ${ROW_LIMIT + 1}`,
       ]);

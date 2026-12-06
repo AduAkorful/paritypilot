@@ -7,6 +7,7 @@ import { quoteGroupMarkets } from "@paritypilot/protocol/quotes";
 import { analyzeMarketSizes } from "@paritypilot/protocol";
 import type { CatalogReadRow, NetworkConfig } from "@paritypilot/protocol";
 import { CatalogRequestError, type CatalogService } from "../catalog/service.js";
+import { createSkippingDuplicates } from "../db.js";
 export const HISTORY_WINDOWS = { "24h": 86400, "7d": 604800, "30d": 2592000 } as const;
 export function historyWindow(value: unknown): keyof typeof HISTORY_WINDOWS {
   if (value === undefined) return "24h";
@@ -48,7 +49,7 @@ export class MarketIntelligence {
       validateHistoryPoint(point); const payload=JSON.stringify(point);
       const quoteSnapshot = coherent?.quoteSnapshot && groupFingerprint(coherent.group) === groupFingerprint(g) ? JSON.stringify(coherent.quoteSnapshot) : null;
       const quoteSnapshotHash = quoteSnapshot ? createHash("sha256").update(quoteSnapshot).digest("hex") : null;
-      const result=await this.db.marketObservation.createMany({data:[{id:randomUUID(),groupAddress:g.groupAddress,observedAtUnix,bucketUnix,slot:g.slot,fingerprint:point.fingerprint,payload,quoteSnapshot,quoteSnapshotHash,payloadHash:createHash("sha256").update(payload).digest("hex")}],skipDuplicates:true});
+      const result=await createSkippingDuplicates(row => this.db.marketObservation.create(row), [{id:randomUUID(),groupAddress:g.groupAddress,observedAtUnix,bucketUnix,slot:g.slot,fingerprint:point.fingerprint,payload,quoteSnapshot,quoteSnapshotHash,payloadHash:createHash("sha256").update(payload).digest("hex")}]);
       captured+=result.count;
     }
     return {captured,groupsTruncated:records.length>1000};

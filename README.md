@@ -70,7 +70,7 @@ At a 10 test USDC budget, the scanner showed a protected surplus of 0.544176. Th
 
 ```
 frontend/          Next.js app: markets, sizing, review, execution, positions, alerts
-backend/           Node HTTP API, Prisma/Postgres, market collector, execution journal, settlement
+backend/           Node HTTP API, Prisma on SQLite (Turso), market collector, execution journal, settlement
 packages/domain/   Money math and shared types (bigint micro-units, sizing, FIFO, exposure)
 packages/protocol/ Devnet guard, pm-AMM quote helpers, chain reads, transaction building and verification
 scripts/           Devnet proof runner and operator CLI
@@ -80,12 +80,13 @@ The collector re-prices reviewed markets every five seconds and runs full progra
 
 ## Run locally
 
-Requirements: Node 20.9+, pnpm 10, PostgreSQL 16+.
+Requirements: Node 20.9+ and pnpm 10. The database is SQLite: a local file for development, Turso when hosted.
 
 ```bash
 pnpm install
-cp .env.example .env.local   # fill in DATABASE_URL, SOLANA_RPC_URL and origins
-pnpm --filter @paritypilot/backend exec prisma migrate deploy
+cp .env.example .env.local   # fill in DATABASE_URL (e.g. file:/absolute/path/paritypilot.db), SOLANA_RPC_URL and origins
+pnpm --filter @paritypilot/backend build
+pnpm --filter @paritypilot/backend migrate
 pnpm --filter @paritypilot/backend start
 NEXT_PUBLIC_BACKEND_URL=http://localhost:4000 pnpm --filter frontend dev
 ```
@@ -108,7 +109,7 @@ Deployment, operator review and rollback are covered in [backend/RELEASE.md](bac
 
 ```bash
 pnpm typecheck
-pnpm test                    # set PARITY_TEST_DATABASE_URL to a disposable database for the Postgres suites
+pnpm test                    # set PARITY_TEST_DATABASE_URL to a migrated throwaway file: database for the database suites
 pnpm test:browser
 ```
 

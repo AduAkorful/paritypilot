@@ -2,6 +2,7 @@ import { PREDICT_PROGRAM_ID } from "@paritypilot/protocol/network";
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { calculateBasketExposure, reconcileHoldings, projectWalletLedger, type ObservedHolding, type WalletReceipt } from "@paritypilot/domain";
+import { createSkippingDuplicates } from "../db.js";
 
 type StoredReceipt = { wallet: string; market: string; signature: string; slot: string; transactionIndex: number; payload: string; payloadHash: string };
 export function walletReceiptPayload(receipt: WalletReceipt) {
@@ -30,7 +31,7 @@ export class PortfolioLedger {
     const protocolFeeMicro = receipt.trade && receipt.protocolFeeMicro !== undefined && /^\d+$/.test(receipt.protocolFeeMicro)
       ? receipt.protocolFeeMicro : null;
     const payloadHash = createHash("sha256").update(payload).digest("hex");
-    const result = await this.db.walletReceipt.createMany({ data: [{ wallet: receipt.wallet, market: receipt.market, signature: receipt.signature, slot: receipt.slot, transactionIndex: receipt.transactionIndex, payload, payloadHash, protocolFeeMicro }], skipDuplicates: true });
+    const result = await createSkippingDuplicates(row => this.db.walletReceipt.create(row), [{ wallet: receipt.wallet, market: receipt.market, signature: receipt.signature, slot: receipt.slot, transactionIndex: receipt.transactionIndex, payload, payloadHash, protocolFeeMicro }]);
     if (result.count === 1) return "inserted";
     const existing = await this.db.walletReceipt.findUnique({ where: { wallet_market_signature: { wallet: receipt.wallet, market: receipt.market, signature: receipt.signature } } });
     if (!existing) throw new Error("Conflicting receipt evidence; accounting requires investigation");

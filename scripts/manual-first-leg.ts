@@ -1,3 +1,4 @@
+import { openDatabase } from "../backend/src/db.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -23,16 +24,15 @@ async function main() {
     throw new Error("Usage: manual-first-leg.ts preview|preview-next|reconcile BASKET_ID WALLET, or execute BASKET_ID WALLET KEYPAIR MAX_INPUT_MICRO MIN_OUTPUT_MICRO MAX_QUOTE_GAP_PPB");
   }
   const wallet = new PublicKey(walletAddress);
-  const database = new URL(process.env.DATABASE_URL ?? "");
-  if (database.protocol !== "postgresql:" || !["127.0.0.1", "localhost", "[::1]"].includes(database.hostname) || database.searchParams.has("host")) {
-    throw new Error("Local proof requires a loopback PostgreSQL database.");
+  if (!(process.env.DATABASE_URL ?? "").startsWith("file:")) {
+    throw new Error("Local proof requires a local database file.");
   }
   const network = loadNetworkConfig();
   const { connection } = openReadClient(network);
   assertDevnetSendAllowed({ ...network, genesisHash: await connection.getGenesisHash() });
-  const db = new PrismaClient();
+  const db = openDatabase();
   try {
-    const catalog = new CatalogService(new PrismaCatalogStore(db), network, "postgres");
+    const catalog = new CatalogService(new PrismaCatalogStore(db), network, "database");
     const service = new BasketTrackingService(db, catalog, network);
     const state = await service.get(walletAddress, basketId);
     if (mode === "reconcile") {
@@ -99,6 +99,6 @@ async function main() {
 }
 
 main().catch(error => {
-  console.error(error instanceof Error ? error.message.replace(/(?:https?|postgresql):\/\/[^\s]+/g, "[redacted endpoint]") : "Local proof failed.");
+  console.error(error instanceof Error ? error.message.replace(/(?:https?|libsql):\/\/[^\s]+/g, "[redacted endpoint]") : "Local proof failed.");
   process.exitCode = 1;
 });

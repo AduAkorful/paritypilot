@@ -1,3 +1,4 @@
+import { openDatabase } from "../db.js";
 import { createHash } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { classifyGroup, DEFAULT_SLIPPAGE_BPS, groupFingerprint, PRESET_BUDGETS_MICRO } from "@paritypilot/domain";
@@ -15,7 +16,7 @@ async function main() {
       from < 0 || through < from || through > 2_147_483_647 || through - from > 86_400) {
     throw new Error("Usage: replay:quotes <group address> <start unix seconds> <end unix seconds>, up to 24 hours");
   }
-  const db = new PrismaClient();
+  const db = openDatabase();
   try {
     const { client } = openReadClient(network);
     const limit = 5761;

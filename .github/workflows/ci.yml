@@ -7,10 +7,7 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
+    env:
           POSTGRES_USER: parity
           POSTGRES_PASSWORD: parity
           POSTGRES_DB: paritypilot
@@ -22,8 +19,8 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      PARITY_TEST_DATABASE_URL: postgresql://parity:parity@localhost:5432/paritypilot
-      DATABASE_URL: postgresql://parity:parity@localhost:5432/paritypilot
+      PARITY_TEST_DATABASE_URL: file:/tmp/paritypilot-ci.db
+      DATABASE_URL: file:/tmp/paritypilot-ci.db
       SOLANA_CLUSTER: devnet
       SOLANA_RPC_URL: https://api.devnet.solana.com
       SOLANA_GENESIS_HASH: EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG
@@ -48,7 +45,7 @@ jobs:
       - run: pnpm --filter @paritypilot/backend exec prisma migrate deploy
       - run: bash scripts/check-migration-upgrade.sh
         env:
-          PARITY_UPGRADE_DATABASE_URL: postgresql://parity:parity@localhost:5432/paritypilot?schema=upgrade_check
+          PARITY_UPGRADE_DATABASE_URL: file:/tmp/paritypilot-ci.db?schema=upgrade_check
       - run: pnpm check:web3
       - run: pnpm --filter frontend lint
       - run: pnpm typecheck

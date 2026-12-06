@@ -1,3 +1,4 @@
+import { openDatabase } from "../../src/db.js";
 import assert from "node:assert/strict";
 import { createPrivateKey, sign } from "node:crypto";
 import { once } from "node:events";
@@ -7,12 +8,13 @@ import { Keypair } from "@solana/web3.js";
 import { bodyDigest, challengeMessage, OperatorAuth, PrismaChallengeStore } from "../../src/operator-auth/auth.js";
 
 const url = process.env.PARITY_TEST_DATABASE_URL;
-test("Postgres consumes an operator challenge once across independent clients", { skip: !url && "set PARITY_TEST_DATABASE_URL to an isolated migrated test database" }, async () => {
-  const a = new PrismaClient({ datasources: { db: { url: url! } } });
-  const b = new PrismaClient({ datasources: { db: { url: url! } } });
+test("an operator challenge is consumed once by concurrent requests, and stays consumed for a new connection", { skip: !url && "set PARITY_TEST_DATABASE_URL to an isolated migrated test database" }, async () => {
+  const a = openDatabase(url!);
+  const b = openDatabase(url!);
   const key = Keypair.generate(), operator = key.publicKey.toBase58(), body = Buffer.from("{}");
   const authA = new OperatorAuth(new PrismaChallengeStore(a), "https://admin.example", (v) => v === operator);
-  const authB = new OperatorAuth(new PrismaChallengeStore(b), "https://admin.example", (v) => v === operator);
+  // One process holds one connection, so the race is between two requests on it; the second connection stands in for a restart.
+  const authB = new OperatorAuth(new PrismaChallengeStore(a), "https://admin.example", (v) => v === operator);
   let id: string | undefined;
   try {
     const c = await authA.issue({ operator, method: "POST", path: "/catalog/refresh", bodyHash: bodyDigest(body) }); id = c.id;
@@ -29,7 +31,7 @@ test("Postgres consumes an operator challenge once across independent clients", 
   }
 });
 
-test("production server uses Postgres authorization and rejects public-key spoofing", { skip: !url && "set PARITY_TEST_DATABASE_URL to an isolated migrated test database" }, async () => {
+test("production server uses database-backed authorization and rejects public-key spoofing", { skip: !url && "set PARITY_TEST_DATABASE_URL to an isolated migrated test database" }, async () => {
   const { spawn } = await import("node:child_process");
   const { createServer } = await import("node:net");
   const temporary = createServer(); temporary.listen(0, "127.0.0.1"); await once(temporary, "listening");
@@ -37,8 +39,8 @@ test("production server uses Postgres authorization and rejects public-key spoof
   const port = bound.port; temporary.close(); await once(temporary, "close");
   const origin = `http://127.0.0.1:${port}`;
   const key = Keypair.generate(), operator = key.publicKey.toBase58(), group = Keypair.generate().publicKey.toBase58();
-  const db = new PrismaClient({ datasources: { db: { url: url! } } });
-  const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], { cwd: process.cwd(), env: { ...process.env, PORT: String(port), DATABASE_URL: url!, CATALOG_STORE: "postgres", CATALOG_REFRESH: "0", OPERATOR_PUBKEYS: operator, OPERATOR_AUTH_AUDIENCE: origin, SOLANA_CLUSTER: "devnet", PREDICT_PROGRAM_ID: "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y", PREDICT_COLLATERAL_MINT: "3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ" }, stdio: ["ignore", "pipe", "pipe"] });
+  const db = openDatabase(url!);
+  const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], { cwd: process.cwd(), env: { ...process.env, PORT: String(port), DATABASE_URL: url!, CATALOG_STORE: "database", CATALOG_REFRESH: "0", OPERATOR_PUBKEYS: operator, OPERATOR_AUTH_AUDIENCE: origin, SOLANA_CLUSTER: "devnet", PREDICT_PROGRAM_ID: "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y", PREDICT_COLLATERAL_MINT: "3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ" }, stdio: ["ignore", "pipe", "pipe"] });
   try {
     await new Promise<void>((resolve, reject) => {
       let output = "";
