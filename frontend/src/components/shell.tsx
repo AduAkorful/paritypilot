@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useSyncExternalStore } from "react";
 import { BrandMark } from "@/components/brand-mark";
+import { autopilotStore } from "@/lib/autopilot";
 import { NotificationsButton, SettingsButton } from "@/components/panel-dialog";
 import { useAppWallet } from "@/components/providers";
 import { SessionChip } from "@/components/session-chip";
@@ -12,6 +14,7 @@ const navigation = [
   { label: "Markets", href: "/scanner", pages: ["Scanner", "Market"], icon: <path d="M4 7h16M4 12h11M4 17h14" /> },
   { label: "Monitor", href: "/parity", pages: ["Parity"], icon: <path d="M3 12h4l3-7 4 14 3-7h4" /> },
   { label: "Portfolio", href: "/positions", pages: ["Positions", "Basket"], icon: <><rect x="3" y="6" width="18" height="14" rx="3" /><path d="M8 6V4h8v2" /></> },
+  { label: "Auto-pilot", href: "/autopilot", pages: ["Autopilot"], icon: <><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></> },
 ];
 
 export type ShellConnection = "current" | "stale" | "unavailable" | "closed";
@@ -34,6 +37,7 @@ export function Shell({
 }) {
   const { networkRefusal, session } = useAppWallet();
   const wrongNetwork = session?.connectionState === "wrong_network";
+  const autopilot = useSyncExternalStore(autopilotStore.subscribe, autopilotStore.snapshot, autopilotStore.serverSnapshot);
 
   return (
     <div className="min-h-screen">
@@ -51,6 +55,7 @@ export function Shell({
               ))}
             </nav>
             <div className="top-right">
+              {autopilot.on ? <Link href="/autopilot" className="ap-pill"><i aria-hidden="true" />Auto-pilot {autopilot.running ? "buying" : "on"}</Link> : null}
               <span className="net" data-state={connection}>Devnet · {connectionNote[connection]}</span>
               <ThemeToggle />
               <NotificationsButton />

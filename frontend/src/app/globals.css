@@ -6,6 +6,7 @@
 @import "./styles/basket.css";
 @import "./styles/account.css";
 @import "./styles/monitor.css";
+@import "./styles/autopilot.css";
 
 @source "./**/*.{ts,tsx}";
 @source "../components/**/*.{ts,tsx}";
