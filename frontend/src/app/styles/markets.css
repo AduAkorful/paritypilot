@@ -139,3 +139,6 @@
 .ha-sort select { padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--slip); color: var(--ink); font: inherit; font-size: 13px; }
 .ha-rate { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
 .ha-rate-fig { color: var(--ink); font-weight: 600; }
+/* A market with no basket to buy still offers something: the row names it in ink, not as a dead end. */
+.ha-list .edge.ha-back b { color: var(--ink); }
+.ha-list .meta .ha-creator { flex-basis: 100%; color: var(--faint); }

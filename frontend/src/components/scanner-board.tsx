@@ -3,12 +3,12 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { PRESET_BUDGETS_MICRO, type HistoricalClosePrices, type ScannerCatalog, type ScannerRow } from "@paritypilot/domain";
+import { PRESET_BUDGETS_MICRO, type HistoricalClosePrices, type OutcomeChoiceView, type ScannerCatalog, type ScannerRow } from "@paritypilot/domain";
 import { useClockMs, useQuoteClock } from "@/lib/quote-clock";
 import { driftOf, gapWords, marketOrigin, outcomesOf } from "@/components/markets-shared";
 import { ParityBar, ParityLegend } from "@/components/parity-bar";
 import { Shell } from "@/components/shell";
-import { creatorHasSettled } from "@/lib/creator";
+import { creatorHasSettled, creatorLine, waitLabel } from "@/lib/creator";
 import { backendUrl } from "@/lib/backend";
 import { budgetInputText, budgetMessage, readBudget, reasonLine, routeBudget, showPrices } from "@/lib/rows";
 import { signedUsdMicro, usdMicro } from "@/lib/money";
@@ -19,9 +19,10 @@ import { formatUtcDateTime, formatUtcShortDateTime, formatUtcTime, isoFromUnix }
 import { glossary } from "@/lib/glossary";
 import { TermHint } from "@/components/term-hint";
 import { OutcomeBoard } from "@/components/outcome-board";
-import { readLastRecordedPricesBatch, readScannerCatalog } from "@/scanner/client";
+import { readLastRecordedPricesBatch, readOutcomeBoard, readScannerCatalog } from "@/scanner/client";
 import { listenForMarketChanges } from "@/lib/live-events";
-import type { SeededLoad } from "@/lib/load";
+import { usePollingLoad, type SeededLoad } from "@/lib/load";
+import { BACKING_AT_RISK_MICRO, backingSummary, centsLabel } from "@/lib/outcome";
 
 const BUDGET_DEBOUNCE_MS = 400;
 
@@ -108,6 +109,14 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
   }, [pastKey, catalog.phase]);
   const shownCount = { all: active.filter(matchesSearch).length + past.filter(matchesSearch).length, open: active.filter(matchesSearch).length, archive: past.filter(matchesSearch).length };
   const lastUpdate = catalog.phase === "ready" ? catalog.data.lastSuccessfulRefreshUnix : null;
+  // What backing one outcome costs, for the markets where no basket pays. Supplementary: rows stand without it.
+  const configuredBackend = backendUrl();
+  const outcomePrices = usePollingLoad(view === "baskets" && configuredBackend.ok ? "board-outcome-prices" : null, signal => {
+    if (!configuredBackend.ok) return Promise.reject(new Error(configuredBackend.reason));
+    return readOutcomeBoard({ backend: configuredBackend.origin, amountMicro: BACKING_AT_RISK_MICRO, signal });
+  }, refresh, 15_000);
+  const backing = new Map((outcomePrices.data?.markets ?? []).map(market => [market.groupAddress, market.outcomes]));
+  const paying = active.filter(row => qualifying.has(row.groupAddress)).length;
   const amount = usdMicro(budget) ?? "this amount";
   const filtered = search.trim() !== "" || marketFilter !== "all" || settledCreators;
   return (
@@ -117,7 +126,7 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
           <div className="mk-lede">
             <h1 id="markets-title" className="title">Markets</h1>
             <p className="sub">
-              <span>{catalog.phase !== "ready" ? "Ranked by minimum profit" : active.length === 0 ? "No markets are open right now" : `${active.length} open, ranked by minimum profit${sort === "perDay" ? " per day" : ""} on ${amount}`}</span>
+              <span>{catalog.phase !== "ready" ? "Ranked by minimum profit" : active.length === 0 ? "No markets are open right now" : `${active.length} open · ${paying === 0 ? "no basket pays" : paying === 1 ? "1 basket pays" : `${paying} baskets pay`} on ${amount} right now`}</span>
               {connection === "current"
                 ? <span className="pulse-dot">{lastUpdate !== null ? <>Prices updated <time dateTime={isoFromUnix(lastUpdate)}>{formatUtcTime(lastUpdate)}</time></> : "Prices current"}</span>
                 : connection === "stale" ? <span className="chip warn">Prices delayed</span>
@@ -194,9 +203,9 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
       ) : (
         <section className="mcols" aria-label="Markets">
           {visibleActive.length + visiblePast.length > 0 ? <>
-            <div className="mhead" aria-hidden="true"><span>Market</span><span>Prices against 100%</span><span>Minimum profit on {amount}</span><span /></div>
+            <div className="mhead" aria-hidden="true"><span>Market</span><span>Prices against 100%</span><span>A basket on {amount}, or one outcome</span><span /></div>
             <ul className="mlist ha-list">
-              {visibleActive.map(row => <QuoteRow key={row.groupAddress} row={row} budget={budget} boardStrategy={strategy} current={connection === "current"} qualifying={qualifying.has(row.groupAddress)} nowUnix={nowUnix} />)}
+              {visibleActive.map(row => <QuoteRow key={row.groupAddress} row={row} budget={budget} boardStrategy={strategy} current={connection === "current"} qualifying={qualifying.has(row.groupAddress)} nowUnix={nowUnix} backing={backing.get(row.groupAddress)} />)}
               {visiblePast.map(row => <QuoteRow key={row.groupAddress} row={row} budget={budget} boardStrategy={strategy} current={connection === "current"} historical={pastPrices.get(row.groupAddress)} historicalFailed={pastPricesFailed} />)}
             </ul>
           </> : (
@@ -220,7 +229,7 @@ export function ScannerBoard({ initial }: { initial: SeededLoad<ScannerCatalog |
   );
 }
 
-function QuoteRow({ row, budget, boardStrategy, current, qualifying = false, historical, historicalFailed = false, nowUnix = 0 }: { row: ScannerRow; budget: bigint; boardStrategy: "yes" | "no" | "both"; current: boolean; qualifying?: boolean; nowUnix?: number; historical?: HistoricalClosePrices; historicalFailed?: boolean }) {
+function QuoteRow({ row, budget, boardStrategy, current, qualifying = false, historical, historicalFailed = false, nowUnix = 0, backing }: { row: ScannerRow; backing?: readonly OutcomeChoiceView[]; budget: bigint; boardStrategy: "yes" | "no" | "both"; current: boolean; qualifying?: boolean; nowUnix?: number; historical?: HistoricalClosePrices; historicalFailed?: boolean }) {
   const expired = useQuoteClock(row.quoteValidUntilUnix);
   const active = row.lifecycle === "active" || row.lifecycle === "pending_start";
   // The last quote stays on screen until a newer one replaces it; an older one is labelled with its time.
@@ -242,6 +251,9 @@ function QuoteRow({ row, budget, boardStrategy, current, qualifying = false, his
   const drift = driftOf(prices);
 
   const rate = figures && qualifying && nowUnix > 0 ? rowProfitRate(row, nowUnix) : null;
+  const single = !qualifying && backing ? backingSummary(backing) : null;
+  const creator = active ? creatorLine(row.creator) : null;
+  const closesIn = row.lifecycle === "active" && nowUnix > 0 && row.endUnix > nowUnix ? waitLabel(row.endUnix - nowUnix) : null;
   let edge: React.ReactNode;
   if (figures && qualifying) {
     edge = <div className="edge">
@@ -249,6 +261,13 @@ function QuoteRow({ row, budget, boardStrategy, current, qualifying = false, his
       <div className="under">{sideChip}{optimisticValue ? <span className="num">up to {optimisticValue}</span> : null}</div>
       {rate ? <p className="ha-rate"><span className="ha-rate-fig num">{perDayLabel(rate)}</span> over {daysLabel(rate)} until trading closes · {yearLabel(rate)}</p> : null}
       <p className="ha-sub">Pay {usdMicro(row.spendMicro) ?? "—"}, get back at least {usdMicro(row.protectedPayoutMicro) ?? "—"}. {quoteTime}</p>
+    </div>;
+  } else if (single && row.lifecycle === "active") {
+    // No basket pays here, but every outcome can still be backed; say what that costs.
+    edge = <div className="edge none ha-back">
+      <b>Back one outcome</b>
+      <div className="under"><span>Each $1.00 of payout costs <span className="num">{single.lowPpm === single.highPpm ? centsLabel(single.lowPpm) : `${centsLabel(single.lowPpm)} to ${centsLabel(single.highPpm)}`}</span> after fees, at {usdMicro(BACKING_AT_RISK_MICRO)}</span></div>
+      <p className="ha-sub">{single.viaOthers > 0 ? `Buying NO on the others is the cheaper way for ${single.viaOthers} of ${row.outcomeLabels.length} outcomes. ` : ""}No basket beats the fees at this amount{figures && protectedValue ? <> (<span className="num">{protectedValue}</span> minimum)</> : null}.</p>
     </div>;
   } else if (figures) {
     edge = <div className="edge none">
@@ -277,7 +296,8 @@ function QuoteRow({ row, budget, boardStrategy, current, qualifying = false, his
           <h3>{row.name}</h3>
           <div className="meta">
             <span>{marketOrigin(row)}</span><span aria-hidden="true">·</span>
-            <span>{active ? "Closes" : row.lifecycle === "unavailable" ? "End time" : "Closed"} <time dateTime={isoFromUnix(row.endUnix)}>{formatUtcShortDateTime(row.endUnix)}</time></span>
+            <span>{active ? "Closes" : row.lifecycle === "unavailable" ? "End time" : "Closed"} <time dateTime={isoFromUnix(row.endUnix)}>{formatUtcShortDateTime(row.endUnix)}</time>{closesIn ? `, in ${closesIn}` : ""}</span>
+            {creator ? <span className="ha-creator">{creator}</span> : null}
           </div>
         </div>
         <div>
