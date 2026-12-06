@@ -3,7 +3,7 @@ import { SCANNER_MAX_AGE_SECONDS, type OperatorReadinessReport } from "@paritypi
 import type { PrismaClient } from "@prisma/client";
 import { openReadClient, assertDevnetSendAllowed, type NetworkConfig } from "@paritypilot/protocol";
 import type { CatalogService } from "../catalog/service.js";
-const REQUIRED_MIGRATION = "0035_outcome_positions";
+const REQUIRED_MIGRATION = "0036_outcome_count";
 
 export async function catalogReadiness(db: PrismaClient | null, catalog: CatalogService, nowUnix: number) {
   if (!db) return { ready: false, reason: "postgres_required" } as const;

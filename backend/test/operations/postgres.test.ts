@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createPrivateKey, sign } from "node:crypto";
 import { once } from "node:events";
+import { readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { PrismaClient } from "@prisma/client";
 import { Keypair } from "@solana/web3.js";
@@ -12,6 +13,8 @@ import { OperatorReadiness } from "../../src/operations/service.js";
 import { bodyDigest, challengeMessage, OperatorAuth, PrismaChallengeStore } from "../../src/operator-auth/auth.js";
 import { createCatalogHandler } from "../../src/server.js";
 const url=process.env.PARITY_TEST_DATABASE_URL;
+// The newest migration in the repository, so adding one does not break this suite.
+const latestMigration=readdirSync(new URL("../../prisma/migrations",import.meta.url),{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name).sort().at(-1);
 const network={cluster:"devnet",rpcUrl:"http://127.0.0.1:8899",programId:PREDICT_PROGRAM_ID,collateralMint:DEVNET_MUSDC_MINT};
 const catalog=()=>new CatalogService(new MemoryCatalogStore(),network,"memory");
 test("readiness reports honest disabled send gates and refuses stale catalog or wrong genesis",{skip:!url},async()=>{
@@ -20,7 +23,7 @@ test("readiness reports honest disabled send gates and refuses stale catalog or 
  try{
   service.noteAttempt(now,false,null);
   const ops=new OperatorReadiness(db,service,network,{operator:true,wallet:true},open);
-  const ready=await ops.inspect();assert.equal(ready.readOnlyReady,true);assert.equal(ready.tradingReady,false);assert.equal(ready.claimsReady,false);assert.equal(ready.storage.migration,"0033_custom_alert_budgets");
+  const ready=await ops.inspect();assert.equal(ready.readOnlyReady,true);assert.equal(ready.tradingReady,false);assert.equal(ready.claimsReady,false);assert.equal(ready.storage.migration,latestMigration);
   service.noteAttempt(now-31,false,null);assert.equal((await ops.inspect()).readOnlyReady,false);
   service.noteAttempt(now,false,null);
   const wrong:typeof openReadClient=(config)=>{const c=openReadClient(config);c.connection.getGenesisHash=async()=>"mainnet";return c;};

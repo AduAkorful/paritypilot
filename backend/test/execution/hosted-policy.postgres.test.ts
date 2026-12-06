@@ -80,7 +80,7 @@ test("rotation keeps settlement for reviewed earlier groups when their legs fina
       id: randomUUID(), groupAddress: group, actor: "operator", atUnix: now - 100, previousStatus: "candidate",
       newStatus: "approved", rulesNote: "fixture", riskNote: "fixture", fingerprint, reviewEvidence: "{}",
     } });
-    await assert.rejects(policy.check("buy", group), /current controlled market/);
+    await assert.rejects(policy.check("buy", group), /limited to one market/);
     await assert.rejects(policy.check("claim", group), /legs finalize/);
     observation.resolved = true;
     observation.winningLeg = 0;
@@ -114,7 +114,8 @@ test("suspension blocks buys but keeps recovery sales open, and atomic stays off
     groupAddress: group, programId: observation.programId, authority: observation.authority, groupId: observation.groupId,
     name: observation.name, startUnix: observation.startUnix, endUnix: observation.endUnix, source: "controlled_demo",
     approvalStatus: "suspended", approvedFingerprint: fingerprint, decisionVersion: 3, updatedAtUnix: now,
-    outcomeLabels: "[]", legAddresses: "[]", observation: JSON.stringify(observation),
+    // One-transaction baskets are offered on three-outcome markets only, so the stored record carries its outcomes.
+    outcomeLabels: JSON.stringify(observation.legs.map(leg => leg.label)), legAddresses: JSON.stringify(observation.legs.map(leg => leg.address)), observation: JSON.stringify(observation),
   } });
   try {
     await db.approvalEvent.create({ data: {

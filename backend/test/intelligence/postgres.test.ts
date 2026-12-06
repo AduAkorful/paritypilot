@@ -131,11 +131,13 @@ test("collector archives paired estimates and reports pre-review samples separat
         lZero: fixed(lZero), totalLpShares: fixed(1), reserveYes: fixed(depth * .1978), reserveNo: fixed(depth * .6978), resolved: false };
       await f.history.capture(f.now(), [{ group: f.group, markets: [market, market, market] as unknown as import("@pm-amm/sdk").MarketAccount[] }]);
     };
-    f.advance();
+    // Every preset is sized once a minute, so the paired samples are taken in the first 15 seconds of a minute.
+    const toNextMinute = () => { do f.advance(); while ((Math.floor(f.now() / 15) * 15) % 60 !== 0); };
+    toNextMinute();
     await f.refresh();
     await captureBoth();
     await f.approve();
-    f.advance();
+    toNextMinute();
     await f.refresh();
     await captureBoth();
     const report = await f.analytics.report({ window: "24h", group: f.address });

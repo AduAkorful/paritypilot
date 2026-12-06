@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { PrismaClient } from "@prisma/client";
 import { Keypair } from "@solana/web3.js";
-import { walletSettlementMessage, walletClaimMessage, walletReadMessage, walletBasketMessage, type WalletReceipt } from "@paritypilot/domain";
+import { MAX_OUTCOMES, walletSettlementMessage, walletClaimMessage, walletReadMessage, walletBasketMessage, type WalletReceipt } from "@paritypilot/domain";
 import { DEVNET_MUSDC_MINT, PREDICT_PROGRAM_ID, openReadClient, readSettlementMonitoringSnapshot } from "@paritypilot/protocol";
 import { PortfolioLedger } from "../../src/portfolio/service.js";
 import { WalletSettlementService } from "../../src/settlement/service.js";
@@ -113,7 +113,7 @@ test("settlement HTTP requires exact, one-use read proofs and never accepts clai
     assert.deepEqual(onceOnly.map(r => r.status).sort(), [200, 403]); assert.equal(readOwner, wallet); assert.equal(reads, 1);
     const r = await post(await proof(body)); const result = await r.json(); assert.equal(result.wallet, wallet); assert.equal(result.status, "data_unavailable"); assert.equal(result.claimEnabled, false);
     assert.equal((await post(await proof({ ...body, action: "claim" }))).status, 409);
-    assert.equal((await post(await proof({ ...body, legIndex: 3 }))).status, 400);
+    assert.equal((await post(await proof({ ...body, legIndex: MAX_OUTCOMES }))).status, 400);
     const bytes = Buffer.from(JSON.stringify(body)), c = await auth.issue(wallet, bodyDigest(bytes));
     const signed = sign(null, Buffer.from(walletSettlementMessage(c)), privateKey).toString("base64");
     assert.equal(await portfolio.authorize({ wallet, id: c.id, signature: signed, body: bytes }), null);
