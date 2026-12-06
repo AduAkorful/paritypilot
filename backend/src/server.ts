@@ -1,3 +1,4 @@
+import { MAX_OUTCOMES } from "@paritypilot/domain";
 import { isIP } from "node:net";
 import { PublicKey } from "@solana/web3.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -324,7 +325,7 @@ export function createCatalogHandler(options: {
         if ([...url.searchParams.keys()].some(key => key !== "budget" && !(key === "strategy" && (url.pathname === "/catalog" || url.pathname.startsWith("/catalog/") && side !== "both"))) ||
             strategies.length > 1 || (side !== undefined && side !== "yes" && side !== "no" && (url.pathname === "/catalog" ? side !== "both" : true)) ||
             budgets.length !== 1 || !/^[1-9][0-9]{0,8}$/.test(budgets[0]!) ||
-            BigInt(budgets[0]!) < 3n || BigInt(budgets[0]!) > MAX_BUDGET_MICRO) {
+            BigInt(budgets[0]!) < BigInt(MAX_OUTCOMES) || BigInt(budgets[0]!) > MAX_BUDGET_MICRO) {
           send(400, { error: "Choose one valid basket budget and strategy." });
           return;
         }

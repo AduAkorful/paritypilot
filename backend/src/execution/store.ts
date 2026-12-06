@@ -10,7 +10,7 @@ export interface ManualBasketStore {
 /** Internal service only: authentication and chain verification are not provided here. */
 export class ManualBasketService {
   constructor(private readonly store: ManualBasketStore) {}
-  async create(id: string, wallet: string, addresses: [string, string, string]): Promise<VersionedBasket> {
+  async create(id: string, wallet: string, addresses: readonly string[]): Promise<VersionedBasket> {
     const basket = createManualBasket(id, wallet, addresses);
     if (!await this.store.create(basket)) throw new Error("Basket already exists");
     return { basket, version: 0 };

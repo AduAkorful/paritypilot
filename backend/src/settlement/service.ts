@@ -9,7 +9,7 @@ import { PortfolioLedger } from "../portfolio/service.js";
 const chain = { open: openReadClient, read: readSettlementMonitoringSnapshot };
 export class WalletSettlementService {
   constructor(private readonly db: PrismaClient, private readonly network: NetworkConfig, private readonly reads = chain, private readonly now: () => number = () => Math.floor(Date.now() / 1000), private readonly localClaims = false) { assertDevnetSendAllowed(network); }
-  async read(wallet: string, group: string, market: string, legIndex: 0 | 1 | 2, browserScope?: string): Promise<WalletSettlement<bigint>> {
+  async read(wallet: string, group: string, market: string, legIndex: number, browserScope?: string): Promise<WalletSettlement<bigint>> {
     const requestedAtUnix = this.now();
     let observed;
     try {

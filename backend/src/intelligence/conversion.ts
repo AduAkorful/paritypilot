@@ -103,7 +103,7 @@ export function conversionReport(input: {
         recordFee(row, disposition.receipt, disposition.receipt.allocations.some(allocation => allocation.basketId !== basketId));
       }
     }
-    if (settledLegs === 3) {
+    if (buys.length > 0 && settledLegs === buys.length) {
       row.realizedBaskets++;
       row.realizedCollateralMicro = (row.realizedCollateralMicro ?? 0n) + realized;
     }

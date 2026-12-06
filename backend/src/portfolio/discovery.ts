@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { ApprovalStatus, WalletMarketDiscovery } from "@paritypilot/domain";
 import type { PrismaClient } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
@@ -13,7 +14,7 @@ export class WalletMarketDirectory {
     const index = new Map<string, { market: string; group: string; legIndex: number; label: string; groupName: string; approvalStatus: ApprovalStatus; yesMint: string; noMint: string }>();
     for (const record of records.slice(0, 1000)) {
       const observed = record.observation;
-      if (!observed || observed.programId !== this.network.programId || observed.groupAddress !== record.groupAddress || observed.legs.length !== 3 || observed.legs.some(l => l.collateralMint !== this.network.collateralMint || l.groupAddress !== record.groupAddress)) continue;
+      if (!observed || observed.programId !== this.network.programId || observed.groupAddress !== record.groupAddress || !supportedOutcomeCount(observed.legs.length) || observed.legs.some(l => l.collateralMint !== this.network.collateralMint || l.groupAddress !== record.groupAddress)) continue;
       observed.legs.forEach((leg, legIndex) => { const market = new PublicKey(leg.address); index.set(leg.address, { market: leg.address, group: record.groupAddress, legIndex, label: leg.label, groupName: record.name, approvalStatus: record.approvalStatus, yesMint: client.yesMint(market).toBase58(), noMint: client.noMint(market).toBase58() }); });
     }
     const tracked = await this.db.$queryRaw<Array<{ market: string; sources: string[] }>>`

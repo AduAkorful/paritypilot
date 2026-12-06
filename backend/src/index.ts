@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { OutcomeBoardView } from "@paritypilot/domain";
 import { PublicKey } from "@solana/web3.js";
 import { TrackedMarketAlerts } from "./notifications/alerts.js";
@@ -171,7 +172,7 @@ async function performRefresh(): Promise<boolean> {
     }
     const listed = await service.list();
     const approved = approvedRefreshTargets(listed, started);
-    const knownLegs = new Map(listed.filter(record => record.legAddresses.length === 3).map(record => [record.groupAddress, record.legAddresses]));
+    const knownLegs = new Map(listed.filter(record => supportedOutcomeCount(record.legAddresses.length)).map(record => [record.groupAddress, record.legAddresses]));
     if (approved.length === 0) {
       // Nothing is listed yet, so the discovery read is the only source of chain health.
       await discoveryInFlight;

@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
@@ -21,7 +22,7 @@ export class MarketIntelligence {
     let captured = 0;
     for (const record of records.slice(0,1000)) {
       const g = record.observation;
-      if (!g || !times.has(g.observedAtUnix) || record.programId !== this.network.programId || g.legs.length !== 3 || g.legs.some(l=>l.collateralMint!==this.network.collateralMint)) continue;
+      if (!g || !times.has(g.observedAtUnix) || record.programId !== this.network.programId || !supportedOutcomeCount(g.legs.length) || g.legs.some(l=>l.collateralMint!==this.network.collateralMint)) continue;
       const observedAtUnix = g.observedAtUnix;
       const bucketUnix = Math.floor(observedAtUnix / 15) * 15;
       if (await this.db.marketObservation.findUnique({ where: { groupAddress_bucketUnix: { groupAddress: g.groupAddress, bucketUnix } }, select: { id: true } })) continue;
@@ -78,7 +79,7 @@ export class MarketIntelligence {
           point.legAddresses.some((address,index) => address !== record.legAddresses[index])) continue;
       return { groupAddress: group, cutoffUnix, price: {
         observedAtUnix: point.observedAtUnix, slot: point.slot,
-        outcomeLabels: point.outcomeLabels as [string,string,string], yesPrices: point.yesPrices,
+        outcomeLabels: point.outcomeLabels, yesPrices: point.yesPrices,
       } };
     }
     return { groupAddress: group, cutoffUnix, price: null };

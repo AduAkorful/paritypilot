@@ -1,3 +1,4 @@
+import { MAX_OUTCOMES, validLegIndex } from "@paritypilot/domain";
 import { browserWallet } from "../wallet-auth/browser.js";
 import { PublicKey } from "@solana/web3.js";
 import { uuid } from "../execution/tracking.js";
@@ -28,7 +29,7 @@ export function claimRoutes(auth: WalletReadAuth, service: LocalClaims) {
       ? browser.wallet : await auth.authorize({ wallet: header("x-wallet-public-key"), id: header("x-wallet-challenge"), signature: header("x-wallet-signature"), body: bytes });
     if (!wallet) return { status: 403, body: { error: "Claim wallet verification required." } };
     if (input.action === "prepare" && canonical(input.group) && canonical(input.market) &&
-        (input.legIndex === 0 || input.legIndex === 1 || input.legIndex === 2)) {
+        validLegIndex(input.legIndex, MAX_OUTCOMES)) {
       return { status: 200, body: await service.prepare(wallet, { group: input.group, market: input.market, legIndex: input.legIndex }, browser?.scope) };
     }
     if (input.action === "submit" && uuid(input.attemptId) && typeof input.signedTransaction === "string" &&

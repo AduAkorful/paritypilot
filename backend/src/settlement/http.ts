@@ -1,3 +1,4 @@
+import { MAX_OUTCOMES, validLegIndex } from "@paritypilot/domain";
 import { browserWallet } from "../wallet-auth/browser.js";
 import { isWalletSessionRead } from "@paritypilot/domain/wallet-read";
 import { PublicKey } from "@solana/web3.js";
@@ -20,8 +21,8 @@ export function settlementRoutes(auth: WalletReadAuth, service: Pick<WalletSettl
     if (!wallet) return { status: 403, body: { error: "Settlement read ownership verification required." } };
     if (input.action !== "read") return { status: 409, body: { error: "Only settlement reads are available. Claim preparation and sending remain disabled." } };
     try {
-      if (typeof input.group !== "string" || typeof input.market !== "string" || ![0, 1, 2].includes(input.legIndex as number) || new PublicKey(input.group).toBase58() !== input.group || new PublicKey(input.market).toBase58() !== input.market) throw new Error();
-    } catch { return { status: 400, body: { error: "A canonical group, market and leg index (0–2) are required." } }; }
-    return { status: 200, body: await service.read(wallet, input.group as string, input.market as string, input.legIndex as 0 | 1 | 2, browser?.scope) };
+      if (typeof input.group !== "string" || typeof input.market !== "string" || !validLegIndex(input.legIndex, MAX_OUTCOMES) || new PublicKey(input.group).toBase58() !== input.group || new PublicKey(input.market).toBase58() !== input.market) throw new Error();
+    } catch { return { status: 400, body: { error: "A canonical group, market and leg index are required." } }; }
+    return { status: 200, body: await service.read(wallet, input.group as string, input.market as string, input.legIndex as number, browser?.scope) };
   };
 }

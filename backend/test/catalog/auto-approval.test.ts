@@ -158,11 +158,28 @@ test("test_run_brokenStructure_isSkipped", async () => {
   const catalog = service();
   const wrongCollateral = observation("WrongMint");
   wrongCollateral.legs[1]!.collateralMint = "other-mint";
-  const fourLegs = observation("FourLegs", {}, ["A", "B", "C", "D"]);
+  // Nine outcomes is one more than the screens and the buy flow support; one outcome is not a market.
+  const fourLegs = observation("NineLegs", {}, ["A", "B", "C", "D", "E", "F", "G", "H", "I"]);
+  const oneLeg = observation("OneLeg", {}, ["A"]);
   const resolved = observation("Resolved", { resolved: true, winningLeg: 1 });
-  await observe(catalog, [wrongCollateral, fourLegs, resolved]);
+  await observe(catalog, [wrongCollateral, fourLegs, oneLeg, resolved]);
 
   assert.deepEqual(await new AutomaticApproval(catalog).run(now), []);
+});
+
+test("markets with two to eight outcomes are listed, with rules written for their own outcome count", async () => {
+  const catalog = service();
+  const two = observation("TwoLegs", {}, ["Yes", "No"]);
+  const four = observation("FourLegs", {}, ["A", "B", "C", "D"]);
+  const eight = observation("EightLegs", {}, ["A", "B", "C", "D", "E", "F", "G", "H"]);
+  await observe(catalog, [two, four, eight]);
+
+  assert.deepEqual((await new AutomaticApproval(catalog).run(now)).sort(), ["EightLegs", "FourLegs", "TwoLegs"]);
+  assert.match(automaticReview(two).normalResolution, /one of the two outcomes .* the other NO/);
+  assert.match(automaticReview(two).cancellationRules, /settles both outcomes NO/);
+  assert.match(automaticReview(four).normalResolution, /one of the four outcomes .* the other three NO/);
+  assert.match(automaticReview(eight).cancellationRules, /settles all eight outcomes NO/);
+  assert.equal(automaticReview(eight).outcomes.length, 8);
 });
 
 test("test_run_liveLimit_listsTheSoonestToCloseFirst", async () => {

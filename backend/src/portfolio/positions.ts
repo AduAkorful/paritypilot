@@ -1,3 +1,5 @@
+import { MAX_OUTCOMES, validLegIndex } from "@paritypilot/domain";
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import { OPEN_ATTEMPT_STATES } from "../execution/send-state.js";
 import { basketSaleQuote, type SaleSnapshot } from "../execution/sale-quote.js";
 import type { PrismaClient } from "@prisma/client";
@@ -101,7 +103,7 @@ export class WalletPositionOverview {
       if (record) {
         try {
           const basket = JSON.parse(record.state) as ManualBasket;
-          if (basket.id === plan.id && basket.wallet === wallet && basket.legs.length === 3) {
+          if (basket.id === plan.id && basket.wallet === wallet && supportedOutcomeCount(basket.legs.length)) {
             return { id: plan.id, groupAddress: plan.groupAddress, budgetMicro: plan.budgetMicro, ...(plan.strategy === "yes" ? { strategy: "yes" as const } : {}),
               groupName: groupNames.get(plan.groupAddress) ?? null, createdAtUnix: Math.floor(plan.createdAt.getTime() / 1000),
               version: record.version, basket, status: manualBasketStatus(basket), sale: await this.sale(wallet, plan, basket, nowUnix, browserScope) };
@@ -144,7 +146,7 @@ export class WalletPositionOverview {
     if (!liveReads) blockers = ["observation_unavailable"];
     else try {
       const started = Math.floor(Date.now() / 1000);
-      if (row.group && (row.legIndex === 0 || row.legIndex === 1 || row.legIndex === 2)) {
+      if (row.group && validLegIndex(row.legIndex, MAX_OUTCOMES)) {
         const state = await readSettlementMonitoringSnapshot({
           client, network: this.network, wallet: owner, market, group: new PublicKey(row.group), legIndex: row.legIndex,
         });

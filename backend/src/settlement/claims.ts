@@ -1,3 +1,4 @@
+import { MAX_OUTCOMES, validLegIndex } from "@paritypilot/domain";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient, TrackedClaimAttempt } from "@prisma/client";
 import { PublicKey, VersionedTransaction } from "@solana/web3.js";
@@ -12,7 +13,7 @@ import type { HostedPolicy } from "../execution/hosted-policy.js";
 import { OPEN_ATTEMPT_STATES, RELEASED_ATTEMPT_STATES } from "../execution/send-state.js";
 import { PortfolioLedger } from "../portfolio/service.js";
 
-type Target = { group: string; market: string; legIndex: 0 | 1 | 2 };
+type Target = { group: string; market: string; legIndex: number };
 type Prepared = Awaited<ReturnType<typeof prepareClaim>>;
 type ClaimTerms = NonNullable<WalletReceipt["claim"]>;
 const blocked = (message: string, status = 409): never => { throw new CatalogRequestError(message, status); };
@@ -169,7 +170,7 @@ export class LocalClaims {
     const attempt = await this.db.trackedClaimAttempt.findFirst({ where: { id: attemptId, wallet, browserScope } });
     if (!attempt) return blocked("Claim attempt not found.", 404);
     if (!OPEN_ATTEMPT_STATES.includes(attempt.state)) return detail(attempt);
-    if ((attempt.legIndex !== 0 && attempt.legIndex !== 1 && attempt.legIndex !== 2) ||
+    if (!validLegIndex(attempt.legIndex, MAX_OUTCOMES) ||
         (attempt.winningSide !== "yes" && attempt.winningSide !== "no")) return blocked("Claim journal identity is inconsistent.");
     const context = this.context(wallet, { group: attempt.group, market: attempt.market, legIndex: attempt.legIndex });
     const receipt = attempt.state === "prepared_unsent" ? null : await readCommittedManualReceipt({ ...context, signature: attempt.signature, messageHash: attempt.messageHash })

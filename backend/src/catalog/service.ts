@@ -259,7 +259,7 @@ export class CatalogService {
       if (!quote || quote.budgetMicro !== DEFAULT_BUDGET_MICRO.toString() ||
           quote.quotedAtUnix !== record.observation!.observedAtUnix || quote.observationSlot !== record.observation!.slot || age < 0 || age > QUOTE_MAX_AGE_SECONDS ||
           !quote.liquidityVerified || quote.yesPrices === null) {
-        throw new CatalogRequestError("A fresh three-leg quote at the default budget is required for approval.", 409);
+        throw new CatalogRequestError("A fresh quote on every outcome at the default budget is required for approval.", 409);
       }
       try { reviewEvidence = validateReview(input.reviewEvidence, record.observation!); }
       catch (error) { throw new CatalogRequestError(error instanceof Error ? error.message : "Invalid review", 400); }

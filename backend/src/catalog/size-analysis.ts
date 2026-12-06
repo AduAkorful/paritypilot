@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import { PublicKey } from "@solana/web3.js";
 import { AUTOMATIC_BASKET_LIMIT_MICRO, MAX_BUDGET_MICRO, outcomeRouteView, type OutcomeQuoteView, bestTestedScenario, classifyGroup, QUOTE_MAX_AGE_SECONDS, REGULAR_CUTOFF_SECONDS, SCANNER_MAX_AGE_SECONDS, type ObservedGroup, type ScannerSizing, type Strategy } from "@paritypilot/domain";
 import { analyzeMarketSizes, compareOutcomeMarkets, assertDevnetSendAllowed, openReadClient, readQuoteGroup, type NetworkConfig } from "@paritypilot/protocol";
@@ -29,7 +30,7 @@ export class SizeAnalysisService {
       ? [...audit].reverse().find(event => event.newStatus === "approved" && event.fingerprint === approved.approvedFingerprint && event.reviewEvidence) : undefined;
     if (!approved || !approval) throw new CatalogRequestError("A listed market is required.", 404);
     const row = snapshot, now = this.now();
-    if (!row || row.group.groupAddress !== address || row.markets.length !== 3 || row.markets.some(market => !market)) throw new CatalogRequestError("This market has no current prices.", 409);
+    if (!row || row.group.groupAddress !== address || !supportedOutcomeCount(row.markets.length) || row.markets.some(market => !market)) throw new CatalogRequestError("This market has no current prices.", 409);
     if (row.group.resolved || row.group.endUnix <= now || row.group.startUnix > now || now < row.group.observedAtUnix) throw new CatalogRequestError("This market is not trading.", 409);
     const ceiling = reviewedBy(approval) === "automatic" ? AUTOMATIC_BASKET_LIMIT_MICRO : MAX_BUDGET_MICRO;
     if (amountMicro > ceiling) throw new CatalogRequestError("The amount is above this market's limit.", 400);

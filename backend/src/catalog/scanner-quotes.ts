@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import { DEFAULT_BUDGET_MICRO, DEFAULT_SLIPPAGE_BPS, groupFingerprint, QUOTE_MAX_AGE_SECONDS, type GroupQuote } from "@paritypilot/domain";
 import { analyzeMarketSizes, type CatalogReadRow } from "@paritypilot/protocol";
 import { quoteGroupMarkets } from "@paritypilot/protocol/quotes";
@@ -61,7 +62,7 @@ export class ScannerQuotes {
     const no = quoteGroupMarkets(row.markets, row.group.observedAtUnix, budget);
     let quote: GroupQuote = { ...no, strategy, observationSlot: row.group.slot };
     if (strategy === "yes") {
-      if (row.markets.length !== 3 || row.markets.some(market => !market)) return null;
+      if (!supportedOutcomeCount(row.markets.length) || row.markets.some(market => !market)) return null;
       const [yes] = analyzeMarketSizes(row.markets, [budget], DEFAULT_SLIPPAGE_BPS, "yes", row.group.observedAtUnix, Math.min(nowUnix, row.group.observedAtUnix + QUOTE_MAX_AGE_SECONDS));
       if (!yes) return null;
       const eligible = yes.status === "estimate" && BigInt(yes.protectedSurplusMicro ?? "0") > 0n;

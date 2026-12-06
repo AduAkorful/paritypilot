@@ -1,3 +1,4 @@
+import { validLegIndex } from "@paritypilot/domain";
 import { reviewedBy } from "./auto-approval.js";
 import type { ApprovalStatus, SourceClassification, GroupQuote, ScannerCatalog, ScannerMarket, ScannerRow, ScannerSizing, Strategy } from "@paritypilot/domain";
 import { DEFAULT_BUDGET_MICRO, REGULAR_CUTOFF_SECONDS, SCANNER_MAX_AGE_SECONDS, UNRESOLVED_WINNING_LEG, rankFreshQuotes } from "@paritypilot/domain";
@@ -245,7 +246,7 @@ function present(record: CatalogRecord, nowUnix: number, service: CatalogService
     lifecycle,
     legsFinalized: observation?.legs.map(leg => leg.resolved) ?? null,
     ...(observation ? { legsWinningSides: observation.legs.map(leg => leg.winningSide ?? null) } : {}),
-    winningLeg: lifecycle === "resolved" && (observation?.winningLeg === 0 || observation?.winningLeg === 1 || observation?.winningLeg === 2)
+    winningLeg: lifecycle === "resolved" && observation !== null && observation !== undefined && validLegIndex(observation.winningLeg, observation.legs.length)
       ? observation.winningLeg : null,
     figuresAreLive: priceAge >= 0 && priceAge <= SCANNER_MAX_AGE_SECONDS && decision?.integrityOk === true && lifecycle === "active" && yesPrices !== null,
     simulated: false,

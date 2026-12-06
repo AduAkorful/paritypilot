@@ -1,3 +1,4 @@
+import { MAX_OUTCOMES, validLegIndex } from "@paritypilot/domain";
 import { browserWallet } from "../wallet-auth/browser.js";
 import { isWalletSessionRead } from "@paritypilot/domain/wallet-read";
 import { PublicKey } from "@solana/web3.js";
@@ -45,7 +46,7 @@ export function basketRoutes(auth: WalletReadAuth, service: BasketTrackingServic
     if (input.action === "create" && typeof input.groupAddress === "string" && typeof input.budgetMicro === "string" && uuid(input.requestId)) {
       if (input.strategy !== undefined && input.strategy !== "yes" && input.strategy !== "no") return { status: 400, body: { error: "Unsupported basket side." } };
       if (input.strategy === "yes" && (typeof input.yesRiskReviewVersion !== "number" || !Number.isSafeInteger(input.yesRiskReviewVersion))) return { status: 400, body: { error: "Acknowledge the current YES cancellation risk." } };
-      if (input.targetLeg !== undefined && input.targetLeg !== 0 && input.targetLeg !== 1 && input.targetLeg !== 2) return { status: 400, body: { error: "Unsupported outcome." } };
+      if (input.targetLeg !== undefined && !validLegIndex(input.targetLeg, MAX_OUTCOMES)) return { status: 400, body: { error: "Unsupported outcome." } };
       if (input.minWinPayoutMicro !== undefined && typeof input.minWinPayoutMicro !== "string") return { status: 400, body: { error: "Unsupported outcome payout." } };
       if (/^\d{1,12}$/.test(input.budgetMicro)) await localSend?.checkEntry(wallet, input.groupAddress, BigInt(input.budgetMicro));
       return { status: 200, body: await service.create(wallet, { requestId: input.requestId, groupAddress: input.groupAddress, budgetMicro: input.budgetMicro, strategy: input.strategy, targetLeg: input.targetLeg, minWinPayoutMicro: input.minWinPayoutMicro, yesRiskReviewVersion: input.strategy === "yes" ? Number(input.yesRiskReviewVersion) : undefined, acknowledgeManualRisk: input.acknowledgeManualRisk === true }, browser?.scope) };
@@ -57,14 +58,14 @@ export function basketRoutes(auth: WalletReadAuth, service: BasketTrackingServic
     }
     if (input.action === "prepare_reduction" && localSend?.usesTransactionProof &&
         typeof input.version === "number" && Number.isSafeInteger(input.version) && input.version >= 0 &&
-        (input.leg === 0 || input.leg === 1 || input.leg === 2)) {
+        validLegIndex(input.leg, MAX_OUTCOMES)) {
       return { status: 200, body: await localSend.prepareReduction(wallet, input.id, input.version, input.leg) };
     }
     if((input.action==="prepare_atomic_basket"||input.action==="prepare_atomic_exit")&&localSend?.usesTransactionProof&&typeof input.version==="number"&&Number.isSafeInteger(input.version)&&input.version>=0)return {status:200,body:await localSend.prepareAtomic(wallet,input.id,input.version,input.action==="prepare_atomic_exit")};
     if (input.action === "prepare_devnet_leg" || input.action === "submit_devnet_leg") {
       if (!localSend) return { status: 409, body: { error: "Local devnet sending is disabled." } };
       if (input.action === "prepare_devnet_leg" && typeof input.version === "number" && Number.isSafeInteger(input.version) &&
-          input.version >= 0 && (input.leg === 0 || input.leg === 1 || input.leg === 2)) {
+          input.version >= 0 && validLegIndex(input.leg, MAX_OUTCOMES)) {
         const prepared = await localSend.prepare(wallet, input.id, input.version, input.leg, input.acceptLockedLoss === true);
         return { status: 200, body: { ...prepared, transactionProof: !!browser || prepared.transactionProof } };
       }

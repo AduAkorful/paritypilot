@@ -119,7 +119,7 @@ export class LocalManualSend {
     if (forAction >= 32) throw new CatalogRequestError("Too many transactions are being prepared. Retry after the current quotes expire.", 429);
   }
 
-  async prepare(wallet: string, basketId: string, version: number, leg: 0 | 1 | 2, acceptLockedLoss = false) {
+  async prepare(wallet: string, basketId: string, version: number, leg: number, acceptLockedLoss = false) {
     const basket = this.hosted ? await this.service.get(wallet, basketId) : null;
     if (basket) {
       await this.hosted!.check("buy", basket.groupAddress);
@@ -146,7 +146,7 @@ export class LocalManualSend {
     };
   }
 
-  async prepareReduction(wallet: string, basketId: string, version: number, leg: 0 | 1 | 2) {
+  async prepareReduction(wallet: string, basketId: string, version: number, leg: number) {
     if (!this.hosted) throw new CatalogRequestError("Recovery sending is disabled.", 409);
     const basket = await this.service.get(wallet, basketId);
     const decisionVersion = await this.hosted.check("reduce", basket.groupAddress);

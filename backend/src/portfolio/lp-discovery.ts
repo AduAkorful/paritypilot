@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { WalletLpDirectoryPage, WalletLpMarket } from "@paritypilot/domain";
 import { PublicKey } from "@solana/web3.js";
 import { openReadClient, readLpPositions, type NetworkConfig } from "@paritypilot/protocol";
@@ -13,7 +14,7 @@ export class WalletLpDirectory {
     const ambiguous = new Set<string>(); let invalidCatalogEntries = 0;
     for (const record of ordered.slice(0,1000)) {
       const group = record.observation;
-      if (!group || group.programId !== this.network.programId || group.groupAddress !== record.groupAddress || group.legs.length !== 3 || group.legs.some(l => l.collateralMint !== this.network.collateralMint || l.groupAddress !== record.groupAddress)) { invalidCatalogEntries++; continue; }
+      if (!group || group.programId !== this.network.programId || group.groupAddress !== record.groupAddress || !supportedOutcomeCount(group.legs.length) || group.legs.some(l => l.collateralMint !== this.network.collateralMint || l.groupAddress !== record.groupAddress)) { invalidCatalogEntries++; continue; }
       for (const [legIndex, leg] of group.legs.entries()) {
         try { if (new PublicKey(leg.address).toBase58() !== leg.address) throw Error(); } catch { invalidCatalogEntries++; continue; }
         if (index.has(leg.address)) { index.delete(leg.address); ambiguous.add(leg.address); }

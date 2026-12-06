@@ -1,3 +1,4 @@
+import { MAX_OUTCOMES, legIndexes, supportedOutcomeCount, validLegIndex } from "@paritypilot/domain";
 import { createHash, randomUUID } from "node:crypto";
 import { basketSaleQuote, type SaleSnapshot } from "./sale-quote.js";
 import type { PrismaClient, TrackedBasketPlan } from "@prisma/client";
@@ -26,10 +27,10 @@ export class BasketTrackingService {
     const row = plan && await this.db.manualBasket.findFirst({ where: { id, wallet } });
     if (!plan || !row) return bad("Basket not found.", 404);
     const basket = JSON.parse(row.state) as ManualBasket;
-    const legs = JSON.parse(plan.legs) as [Leg, Leg, Leg];
-    if (basket.wallet !== wallet || basket.id !== id || legs.length !== 3 || legs.some((l, i) => l.market !== basket.legs[i]?.address)) throw new Error("Stored basket identity mismatch");
+    const legs = JSON.parse(plan.legs) as Leg[];
+    if (basket.wallet !== wallet || basket.id !== id || !supportedOutcomeCount(legs.length) || legs.length !== basket.legs.length || legs.some((l, i) => l.market !== basket.legs[i]?.address)) throw new Error("Stored basket identity mismatch");
     if (plan.strategy !== "yes" && plan.strategy !== "no") throw new Error("Invalid stored basket strategy");
-    const targetLeg: 0 | 1 | 2 | null = plan.targetLeg === 0 || plan.targetLeg === 1 || plan.targetLeg === 2 ? plan.targetLeg : null;
+    const targetLeg: number | null = validLegIndex(plan.targetLeg, legs.length) ? plan.targetLeg : null;
     if ((plan.targetLeg !== null) !== (targetLeg !== null)) throw new Error("Invalid stored outcome");
     return { plan, strategy: plan.strategy as Strategy, basket, legs, version: row.version, targetLeg };
   }
@@ -55,7 +56,7 @@ export class BasketTrackingService {
     }
     return group;
   }
-  async create(wallet: string, input: { requestId: string; groupAddress: string; budgetMicro: string; acknowledgeManualRisk: boolean; strategy?: Strategy; yesRiskReviewVersion?: number; targetLeg?: 0 | 1 | 2; minWinPayoutMicro?: string }, browserScope?: string): Promise<TrackedBasket> {
+  async create(wallet: string, input: { requestId: string; groupAddress: string; budgetMicro: string; acknowledgeManualRisk: boolean; strategy?: Strategy; yesRiskReviewVersion?: number; targetLeg?: number; minWinPayoutMicro?: string }, browserScope?: string): Promise<TrackedBasket> {
     // Backing one outcome names the outcome, the side that sets the route, and the win payout that was shown.
     if (input.targetLeg !== undefined && (!input.strategy || !input.minWinPayoutMicro || !/^[1-9]\d{0,14}$/.test(input.minWinPayoutMicro))) return bad("Backing one outcome needs the route and the payout that was shown.", 400);
     if (input.targetLeg === undefined && input.minWinPayoutMicro !== undefined) return bad("Unsupported basket request.", 400);
@@ -73,10 +74,10 @@ export class BasketTrackingService {
     }
     const { client } = this.chain.open(this.network);
     const legs = group.observation!.legs.map(({ address: market }) => ({ market, mint: (strategy === "yes" ? client.yesMint(new PublicKey(market)) : client.noMint(new PublicKey(market))).toBase58() }));
-    if (legs.length !== 3) return bad("Expected three reviewed legs.");
+    if (!supportedOutcomeCount(legs.length)) return bad("This market has an unsupported number of outcomes.");
     const id = randomUUID();
-    const active = input.targetLeg === undefined ? [0, 1, 2] : outcomeRouteLegs(outcomeRouteOf(strategy), input.targetLeg, legs.length);
-    const basket = transitionManualBasket(createManualBasket(id, wallet, legs.map(l => l.market) as [string, string, string], active), { type: "acknowledge" });
+    const active = input.targetLeg === undefined ? legIndexes(legs.length) : outcomeRouteLegs(outcomeRouteOf(strategy), input.targetLeg, legs.length);
+    const basket = transitionManualBasket(createManualBasket(id, wallet, legs.map(l => l.market), active), { type: "acknowledge" });
     // Stable request identity survives lost responses and duplicate browser clicks.
     const actualId = await this.db.$transaction(async tx => {
       const made = await tx.trackedBasketPlan.createMany({ data: [{ id, wallet, browserScope, requestId: input.requestId, groupAddress: group.groupAddress, fingerprint: group.approvedFingerprint!, budgetMicro: input.budgetMicro, strategy, yesRiskReviewVersion: strategy === "yes" ? group.decisionVersion : null, legs: JSON.stringify(legs), targetLeg: input.targetLeg ?? null, minWinPayoutMicro: input.minWinPayoutMicro ?? null }], skipDuplicates: true });
@@ -141,10 +142,10 @@ export class BasketTrackingService {
   async previewSecondLeg(wallet: string, id: string, version: number) {
     return (await this.prepareLeg(wallet, id, version, 1)).preview;
   }
-  async prepareLeg(wallet: string, id: string, version: number, legIndex: 0 | 1 | 2, acceptLockedLoss = false) {
+  async prepareLeg(wallet: string, id: string, version: number, legIndex: number, acceptLockedLoss = false) {
     const current = await this.owned(wallet, id);
     if (current.version !== version || current.basket.stopped || !current.basket.acknowledged ||
-      current.basket.legs.some((leg, i) => leg.status !== "skipped" && leg.status !== (i < legIndex ? "reconciled" : "ready")) || current.basket.legs[legIndex].status === "skipped") {
+      current.basket.legs.some((leg, i) => leg.status !== "skipped" && leg.status !== (i < legIndex ? "reconciled" : "ready")) || !validLegIndex(legIndex, current.basket.legs.length) || current.basket.legs[legIndex]!.status === "skipped") {
       return bad("Preview requires an unchanged acknowledged basket with reconciled prior legs and no pending attempt.");
     }
     const group = await this.eligible(current.plan.groupAddress);
@@ -157,10 +158,7 @@ export class BasketTrackingService {
     };
     await assertUnreserved();
     const outcomePlan = current.targetLeg !== null;
-    const [reconciledFirstLeg, reconciledSecondLeg] = outcomePlan ? [undefined, undefined] : await Promise.all([
-      legIndex > 0 ? this.reconciledLeg(wallet, id, 0) : undefined,
-      legIndex > 1 ? this.reconciledLeg(wallet, id, 1) : undefined,
-    ]);
+    const reconciledLegs = outcomePlan ? [] : await Promise.all(legIndexes(legIndex).map(leg => this.reconciledLeg(wallet, id, leg)));
     const outcome = current.targetLeg === null ? undefined : {
       target: current.targetLeg,
       held: await Promise.all(manualBasketLegs(current.basket).filter(leg => leg < legIndex).map(async leg => ({ leg, ...await this.reconciledLeg(wallet, id, leg) }))),
@@ -169,8 +167,8 @@ export class BasketTrackingService {
     const { client } = this.chain.open(this.network);
     const { preview: result, transaction, lastValidBlockHeight, blockhashContextSlot } = await prepareManualBuy({
       client, network: this.network, wallet: new PublicKey(wallet), groupAddress: new PublicKey(current.plan.groupAddress),
-      markets: current.legs.map(leg => new PublicKey(leg.market)) as [PublicKey, PublicKey, PublicKey],
-      fingerprint: current.plan.fingerprint, source: group.source, strategy: current.strategy, budgetMicro: BigInt(current.plan.budgetMicro), reconciledFirstLeg, reconciledSecondLeg, outcome,
+      markets: current.legs.map(leg => new PublicKey(leg.market)),
+      fingerprint: current.plan.fingerprint, source: group.source, strategy: current.strategy, budgetMicro: BigInt(current.plan.budgetMicro), reconciledLegs, outcome,
       acceptLockedLoss: !outcomePlan && legIndex > 0 && acceptLockedLoss,
     }).catch(error => {
       if (error instanceof CompletionAtLoss) {
@@ -184,7 +182,7 @@ export class BasketTrackingService {
       result.outputMint !== current.legs[legIndex].mint || Date.now() >= result.expiresAtMs) return bad("Basket state, approval or quote changed during simulation.");
     return { preview: { id, version, executionEnabled: false, ...result }, transaction, lastValidBlockHeight, blockhashContextSlot, source: group.source, decisionVersion: group.decisionVersion };
   }
-  private async reconciledLeg(wallet: string, basketId: string, leg: 0 | 1 | 2) {
+  private async reconciledLeg(wallet: string, basketId: string, leg: number) {
     const attempt = await this.db.trackedExecutionAttempt.findFirst({ where: { wallet, basketId, leg, state: "reconciled", kind: "buy" } });
     if (!attempt?.receiptHash) return bad("A reconciled prior-leg receipt is required.");
     const stored = await this.db.walletReceipt.findUnique({
@@ -210,7 +208,7 @@ export class BasketTrackingService {
     });
     return this.get(wallet, id);
   }
-  private async reductionTarget(wallet: string, basketId: string, version: number, index: 0 | 1 | 2) {
+  private async reductionTarget(wallet: string, basketId: string, version: number, index: number) {
     const current = await this.owned(wallet, basketId);
     // Any confirmed holding can be sold back on its own; selling part of a complete basket ends its protection.
     if (current.version !== version || current.basket.legs[index].status !== "reconciled") return bad("Selling needs a current basket with a confirmed buy on this outcome.");
@@ -289,7 +287,7 @@ export class BasketTrackingService {
       const lots = projection.lots.filter(lot => lot.mint === leg.mint);
       const owned = lots.filter(lot => lot.basketId === id);
       if (!owned.length || lots.slice(0, owned.length).some(lot => lot.basketId !== id)) {
-        return bad("All three legs must be sellable from this basket without consuming another basket's lots.");
+        return bad("Every outcome must be sellable from this basket without consuming another basket's lots.");
       }
       return {
         sell: owned.reduce((sum, lot) => sum + lot.quantity.amount, 0n),
@@ -298,7 +296,7 @@ export class BasketTrackingService {
     }));
   }
 
-  async prepareReduction(wallet: string, id: string, version: number, leg: 0 | 1 | 2) {
+  async prepareReduction(wallet: string, id: string, version: number, leg: number) {
     const target = await this.reductionTarget(wallet, id, version, leg);
     const { client } = this.chain.open(this.network, 3_000);
     const prepared = await prepareOutcomeExit(client, this.network, new PublicKey(wallet), new PublicKey(target.leg.market),
@@ -312,7 +310,7 @@ export class BasketTrackingService {
     } };
   }
 
-  async recordSignedReduction(input: { wallet: string; basketId: string; version: number; id: string; leg: 0 | 1 | 2;
+  async recordSignedReduction(input: { wallet: string; basketId: string; version: number; id: string; leg: number;
     quoteId: string; message: Uint8Array; signature: string; inputMicro: string; minimumMicro: string;
     validity: { blockhash: string; blockhashContextSlot: number; lastValidBlockHeight: number } }) {
     const target = await this.reductionTarget(input.wallet, input.basketId, input.version, input.leg);
@@ -436,8 +434,8 @@ export class BasketTrackingService {
   async noteAtomicSubmitted(id:string){await this.db.atomicExecutionAttempt.updateMany({where:{id,state:"broadcasting"},data:{state:"submitted"}});}
 
   /** Internal commitment and reservation boundary. Call before broadcasting exact, verified bytes. */
-  async recordSignedAttempt(input: { wallet: string; basketId: string; version: number; id: string; leg: 0 | 1 | 2; quoteId: string; message: Uint8Array; signature: string; inputMicro: string; minimumMicro: string; validity?: { blockhash: string; blockhashContextSlot: number; lastValidBlockHeight: number } }) {
-    if (!uuid(input.id) || !input.quoteId || ![0, 1, 2].includes(input.leg)) return bad("Invalid attempt identity.", 400);
+  async recordSignedAttempt(input: { wallet: string; basketId: string; version: number; id: string; leg: number; quoteId: string; message: Uint8Array; signature: string; inputMicro: string; minimumMicro: string; validity?: { blockhash: string; blockhashContextSlot: number; lastValidBlockHeight: number } }) {
+    if (!uuid(input.id) || !input.quoteId || !validLegIndex(input.leg, MAX_OUTCOMES)) return bad("Invalid attempt identity.", 400);
     const current = await this.owned(input.wallet, input.basketId);
     const { client } = this.chain.open(this.network);
     // Commitment validation does not enable signing or substitute for fresh quote/simulation checks.
@@ -530,14 +528,14 @@ export class BasketTrackingService {
         }
       } else if (RELEASED_ATTEMPT_STATES.includes(state)) {
         if (attempt.state !== "failed") {
-          basket = transitionManualBasket(basket, { type: "retry_ready", leg: attempt.leg as 0 | 1 | 2, attemptId: attempt.id, signature: attempt.signature });
+          basket = transitionManualBasket(basket, { type: "retry_ready", leg: attempt.leg as number, attemptId: attempt.id, signature: attempt.signature });
         }
         await tx.manualExecutionReservation.deleteMany({ where: { wallet, market: attempt.market, attemptId: attempt.id } });
       }
       else if (state === "reconciled" && receipt?.trade) {
-        basket = transitionManualBasket(basket, { type: "confirmed", leg: attempt.leg as 0 | 1 | 2, attemptId: attempt.id, signature: attempt.signature });
-        basket = transitionManualBasket(basket, { type: "reconciled", leg: attempt.leg as 0 | 1 | 2, attemptId: attempt.id, signature: attempt.signature, acquiredMicro: receipt.trade.quantityMicro });
-      } else if (basket.legs[attempt.leg]?.status === "submitted") basket = transitionManualBasket(basket, { type: "unknown", leg: attempt.leg as 0 | 1 | 2, attemptId: attempt.id, signature: attempt.signature });
+        basket = transitionManualBasket(basket, { type: "confirmed", leg: attempt.leg as number, attemptId: attempt.id, signature: attempt.signature });
+        basket = transitionManualBasket(basket, { type: "reconciled", leg: attempt.leg as number, attemptId: attempt.id, signature: attempt.signature, acquiredMicro: receipt.trade.quantityMicro });
+      } else if (basket.legs[attempt.leg]?.status === "submitted") basket = transitionManualBasket(basket, { type: "unknown", leg: attempt.leg as number, attemptId: attempt.id, signature: attempt.signature });
       if (!await compareAndSetBasket(tx, current.version, basket)) return bad("Basket changed during reconciliation; reload.");
       const released = RELEASED_ATTEMPT_STATES.includes(state);
       await publishNotification(tx, {
@@ -682,7 +680,7 @@ export class BasketTrackingService {
       if (finalized?.group.resolved &&
           groupFingerprint({ ...finalized.group, resolved: false, winningLeg: UNRESOLVED_WINNING_LEG }) === current.plan.fingerprint) {
         const winner = finalized.group.winningLeg;
-        if (winner === UNRESOLVED_WINNING_LEG || winner === 0 || winner === 1 || winner === 2) {
+        if (winner === UNRESOLVED_WINNING_LEG || validLegIndex(winner, finalized.group.legs.length)) {
           const consistent = finalized.group.legs.every((leg, i) => !leg.resolved ||
             leg.winningSide === (winner === i ? "yes" : "no"));
           if (consistent) for (const [i, leg] of finalized.group.legs.entries()) {

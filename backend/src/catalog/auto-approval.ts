@@ -1,3 +1,4 @@
+import { outcomeCountWord, supportedOutcomeCount } from "@paritypilot/domain";
 import { creatorBlocksListing, groupFingerprint, REGULAR_CUTOFF_SECONDS, type CreatorRecord, type MarketReview, type ObservedGroup } from "@paritypilot/domain";
 import { CatalogRequestError, type CatalogService } from "./service.js";
 import type { ApprovalEvent, CatalogRecord } from "./store.js";
@@ -32,14 +33,16 @@ export function reviewedBy(event: Pick<ApprovalEvent, "actor">): "operator" | "a
  * settles every leg NO. Nothing here says the creator's choice will be right or will happen at all.
  */
 export function automaticReview(group: ObservedGroup): MarketReview {
+  const count = group.legs.length, all = count === 2 ? "both" : `all ${outcomeCountWord(count)}`;
+  const losers = count === 2 ? "the other" : `the other ${outcomeCountWord(count - 1)}`;
   return {
     resolutionModel: "exactly_one_yes_all_no_on_cancellation",
     authority: group.authority,
     deadlineUnix: group.endUnix,
     outcomes: group.legs.map(leg => ({ legAddress: leg.address, definition: leg.label.trim() })) as MarketReview["outcomes"],
-    normalResolution: "After trading ends, the market's creator names one of the three outcomes as the winner onchain. PREDICT's program then settles that outcome YES and the other two NO. Nobody at ParityPilot has checked how the creator decides the winner.",
+    normalResolution: `After trading ends, the market's creator names one of the ${outcomeCountWord(count)} outcomes as the winner onchain. PREDICT's program then settles that outcome YES and ${losers} NO. Nobody at ParityPilot has checked how the creator decides the winner.`,
     settlementEvidence: "The result recorded onchain by PREDICT's program for this market group.",
-    cancellationRules: "Only the creator can cancel, and only after trading ends. PREDICT's program then settles all three outcomes NO. If the creator neither names a winner nor cancels, nothing pays out until they do.",
+    cancellationRules: `Only the creator can cancel, and only after trading ends. PREDICT's program then settles ${all} outcomes NO. If the creator neither names a winner nor cancels, nothing pays out until they do.`,
     expectedSettlement: null,
     settlementTimingSource: null,
   };
@@ -53,9 +56,9 @@ function operatorDecided(events: readonly ApprovalEvent[]): boolean {
 
 function labelsUsable(record: CatalogRecord): boolean {
   const labels = record.outcomeLabels.map(label => label.trim());
-  return record.name.trim().length > 0 && labels.length === 3 &&
+  return record.name.trim().length > 0 && supportedOutcomeCount(labels.length) &&
     labels.every(label => label.length > 0 && label.length <= MAX_LABEL_LENGTH) &&
-    new Set(labels.map(label => label.toLowerCase())).size === 3;
+    new Set(labels.map(label => label.toLowerCase())).size === labels.length;
 }
 
 export function automaticBlockers(record: CatalogRecord, events: readonly ApprovalEvent[], integrityOk: boolean, nowUnix: number, creator?: CreatorRecord): AutomaticBlocker[] {
@@ -75,7 +78,7 @@ export function automaticBlockers(record: CatalogRecord, events: readonly Approv
 /**
  * Lists third-party markets that pass every check a program can make, without an operator's signature.
  * The approval itself goes through the same `decide` path as an operator's, so it still needs a fresh,
- * liquidity-verified three-leg quote and a current, valid chain snapshot.
+ * liquidity-verified quote on every outcome and a current, valid chain snapshot.
  */
 export class AutomaticApproval {
   constructor(private readonly service: CatalogService, private readonly liveLimit = DEFAULT_LIVE_LIMIT) {}
@@ -99,7 +102,7 @@ export class AutomaticApproval {
           decisionVersion: record.decisionVersion,
           observedFingerprint: groupFingerprint(record.observation),
           reviewEvidence: automaticReview(record.observation),
-          rulesNote: "Automatic checks: three complete outcomes on PREDICT's Devnet program, Devnet test USDC collateral, one shared expiry, unresolved, liquidity on every outcome, and at least an hour of trading left.",
+          rulesNote: "Automatic checks: " + outcomeCountWord(record.observation.legs.length) + " complete outcomes on PREDICT's Devnet program, Devnet test USDC collateral, one shared expiry, unresolved, liquidity on every outcome, and at least an hour of trading left.",
           riskNote: "Not reviewed by a person. Outcome wording, whether the outcomes cover every result, and the creator's resolution are unverified.",
           actor: AUTOMATIC_REVIEW_ACTOR,
           nowUnix,

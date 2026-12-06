@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
@@ -79,14 +80,15 @@ type CompletionPlan = { wallet: string; budgetMicro: string; legs: string;
   attempts: Array<{ wallet: string; market: string; mint: string; signature: string; leg: number; kind: string; state: string; inputMicro: string; minimumMicro: string; receiptHash: string | null }> };
 
 /**
- * A basket counts as complete only when three distinct planned legs each have one reconciled buy whose stored
+ * A basket counts as complete only when every planned leg has one reconciled buy whose stored
  * receipt matches by checksum, identity, amount and floor. A journal state alone never counts.
  */
 export function verifiedCompletion(evidence: ReadonlyMap<string, WalletReceipt>, hashes: ReadonlyMap<string, string>, signatureCounts: ReadonlyMap<string, number>) {
   return <T extends CompletionPlan>(plan: T): boolean => {
     const legs=JSON.parse(plan.legs) as Array<{market:string;mint:string}>;
     const buys = plan.attempts.filter(attempt => attempt.kind === "buy" && attempt.state === "reconciled");
-    return legs.length===3 && new Set(legs.map(l=>l.market)).size===3 && buys.length===3 && commitmentFitsBudget(plan.budgetMicro,buys.slice(0,2).map(a=>a.inputMicro),buys[2]!.inputMicro) && new Set(buys.map(a=>a.leg)).size===3 && buys.every(a=>{
+    const count=legs.length;
+    return supportedOutcomeCount(count) && new Set(legs.map(l=>l.market)).size===count && buys.length===count && commitmentFitsBudget(plan.budgetMicro,buys.slice(0,-1).map(a=>a.inputMicro),buys.at(-1)!.inputMicro) && new Set(buys.map(a=>a.leg)).size===count && buys.every(a=>{
       const k=receiptKey(a.wallet,a.market,a.signature),r=evidence.get(k);
       return a.wallet===plan.wallet && signatureCounts.get(a.signature)===1 && a.state==="reconciled" && legs[a.leg]?.market===a.market && legs[a.leg]?.mint===a.mint && !!r && hashes.get(k)===a.receiptHash && receiptMatchesManualPurchase(r,a);
     });

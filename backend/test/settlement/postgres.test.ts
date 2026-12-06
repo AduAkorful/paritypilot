@@ -26,7 +26,7 @@ test("settlement previews use trusted basket lots, all balances and no financial
   let now = 1005, outage = false;
   const observation: Awaited<ReturnType<typeof readSettlementMonitoringSnapshot>> = {
     wallet, group, market, legIndex: 1, authority: Keypair.generate().publicKey.toBase58(), endUnix: "900", yesMint: yes, noMint: no, commitment: "finalized",
-    snapshot: { group: { kind: "normal", winningIndex: 0 }, legIndex: 1, leg: { resolved: true, winningSide: "no" }, yesBalance: amount(2n, "YES"), noBalance: amount(7n, "NO"), claim: { kind: "none" }, observedAtUnix: 1000, minContextSlot: 30n },
+    snapshot: { group: { kind: "normal", winningIndex: 0 }, legIndex: 1, legCount: 3, leg: { resolved: true, winningSide: "no" }, yesBalance: amount(2n, "YES"), noBalance: amount(7n, "NO"), claim: { kind: "none" }, observedAtUnix: 1000, minContextSlot: 30n },
     accounts: { yes: { quantity: amount(2n), nonAssociatedAmount: amount(0n), frozenAccounts: 0 }, no: { quantity: amount(7n), nonAssociatedAmount: amount(0n), frozenAccounts: 0 } }, claimBlockers: [],
   };
   const service = new WalletSettlementService(db, network, { open: openReadClient, read: async () => { if (outage) throw new Error("RPC unavailable"); return observation; } }, () => now);

@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import type { PrismaClient } from "@prisma/client";
 import type { CatalogService } from "../catalog/service.js";
 import type { WalletSettlementService } from "./service.js";
@@ -15,7 +16,7 @@ export class SettlementWatch {
   async run() {
     const resolved = new Map((await this.catalog.list()).flatMap(record => {
       const observation = record.observation;
-      return observation?.resolved && observation.legs.length === 3
+      return observation?.resolved && supportedOutcomeCount(observation.legs.length)
         ? [[record.groupAddress, observation] as const] : [];
     }));
     if (!resolved.size) return;
@@ -31,7 +32,7 @@ export class SettlementWatch {
     for (const basket of baskets) {
       const legs = resolved.get(basket.groupAddress)?.legs;
       if (!legs) continue;
-      for (const leg of [0, 1, 2] as const) {
+      for (const leg of legs.keys()) {
         const market = legs[leg];
         if (!market?.resolved) continue;
         await this.settlement.read(basket.wallet, basket.groupAddress, market.address, leg);

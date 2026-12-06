@@ -1,3 +1,4 @@
+import { supportedOutcomeCount } from "@paritypilot/domain";
 import { assertDevnetSendAllowed, loadNetworkConfig, openReadClient, readCatalogRows, readQuoteGroup, readQuoteGroups, type NetworkConfig, type CatalogReadRow } from "@paritypilot/protocol";
 import { PublicKey } from "@solana/web3.js";
 import { quoteGroupMarkets } from "@paritypilot/protocol/quotes";
@@ -41,7 +42,7 @@ export async function readDevnetCatalog(config: NetworkConfig = loadNetworkConfi
     const rows = addresses ? [] : await readCatalogRows(client, String(await connection.getSlot("confirmed")), observedAtUnix);
     const candidates = addresses ?? rows.filter(({ group, markets }) =>
       !group.resolved && group.startUnix <= observedAtUnix && group.endUnix > observedAtUnix &&
-      markets.length === 3 && markets.every(Boolean) && group.legs.every(leg => leg.collateralMint === config.collateralMint)
+      supportedOutcomeCount(markets.length) && markets.every(Boolean) && group.legs.every(leg => leg.collateralMint === config.collateralMint)
     ).map(row => row.group.groupAddress);
     const pricedRows: CatalogReadRow[] = [];
     const failedAddresses: string[] = [];

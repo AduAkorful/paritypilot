@@ -39,7 +39,8 @@ export class HostedPolicy {
     const availability = Object.fromEntries(checks);
     const limits = await this.limits(group).catch(() => null);
     const unmeasured = { enabled: false, reason: "One-transaction baskets are not yet verified for browser wallets. Each leg is approved separately." };
-    const measured = this.atomicWallets.length > 0;
+    // One transaction was measured with three swaps; a market of any other size is bought one outcome at a time.
+    const measured = this.atomicWallets.length > 0 && (await this.catalog.get(group))?.legAddresses.length === 3;
     return {
       ...availability,
       atomicBuy: measured ? availability.buy : unmeasured,
