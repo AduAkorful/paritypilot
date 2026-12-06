@@ -264,11 +264,8 @@ function Running({ ticket: t, run }: { ticket: BuyTicketState; run: Recorded }) 
     <div className="mt-run">
       <BasketRun id={run.id} variant="ticket" market={t.row} onComplete={t.completeRun} />
     </div>
-    {t.runComplete ? <>
-      <Link className="btn btn-buy" href={`/basket/${run.id}`}>See this basket</Link>
-      <Link className="btn btn-ghost mt-wide" href="/positions">Open Portfolio</Link>
-      <button type="button" className="btn btn-ghost mt-wide" onClick={t.buyAnother}>Buy another</button>
-    </> : <>
+    {/* The finished run above already links to the basket and to Portfolio. */}
+    {t.runComplete ? <button type="button" className="btn btn-ghost mt-wide" onClick={t.buyAnother}>Buy another</button> : <>
       <p className="assure">Keep this tab open while the buys run. If one stops, you choose what happens next.</p>
       <p className="mt-note">You can leave and come back: <Link className="pp-link" href={`/basket/${run.id}`}>open this basket</Link>. It is also listed in <Link className="pp-link" href="/positions">Portfolio</Link>.</p>
     </>}
