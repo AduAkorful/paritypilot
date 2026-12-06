@@ -53,7 +53,12 @@ const network = loadNetworkConfig();
 const port = Number(process.env.PORT ?? 4000);
 const useDatabase = process.env.CATALOG_STORE === "database";
 const db = useDatabase ? openDatabase() : null;
-const cachedStore = db ? new CachedCatalogStore(new PrismaCatalogStore(db), undefined, () => { process.stderr.write("catalog_flush_failed\n"); }) : null;
+// Prisma runs one query at a time on a connection. Sends, claims and signed reads keep the first to themselves;
+// recorded prices, the reports read from them and the catalog's price write-back share a second, so a report
+// that reads for seconds never holds up a trade or a price pass.
+const backgroundDb = useDatabase ? openDatabase() : null;
+const describeFailure = (error: unknown) => `${(error as { name?: string })?.name ?? "Error"}: ${String((error as { message?: unknown })?.message ?? "").replace(/\s+/g, " ").replace(/[a-z]+:\/\/\S+/gi, "[address]").slice(-200)}`;
+const cachedStore = db && backgroundDb ? new CachedCatalogStore(new PrismaCatalogStore(db), undefined, error => { process.stderr.write(`catalog_flush_failed ${describeFailure(error)}\n`); }, new PrismaCatalogStore(backgroundDb)) : null;
 const service = new CatalogService(cachedStore ?? new MemoryCatalogStore(), { programId: network.programId, collateralMint: network.collateralMint }, useDatabase ? "database" : "memory");
 const audience = process.env.OPERATOR_AUTH_AUDIENCE ?? "";
 const auth = db && process.env.DATABASE_URL && validAudience(audience) && operatorAllowlist().size > 0 && network.cluster === "devnet" && network.programId === PREDICT_PROGRAM_ID && network.collateralMint === DEVNET_MUSDC_MINT
@@ -90,11 +95,11 @@ function outcomeBoard(amountMicro: bigint): Promise<OutcomeBoardView> {
   view.catch(() => outcomeBoards.delete(key));
   return view;
 }
-const intelligence = db ? new MarketIntelligence(db, service, network) : null;
+const intelligence = backgroundDb ? new MarketIntelligence(backgroundDb, service, network) : null;
 const alerts = db ? new TrackedMarketAlerts(db,service,(record,budget,nowUnix,strategy)=>scannerQuotes.quote(record,budget,nowUnix,strategy)) : null;
 const pushDelivery = db ? new PushDelivery(db) : null;
-const analytics = db && intelligence ? new IntelligenceAnalytics(db, service, network, intelligence) : null;
-const publicMetrics = db && intelligence ? new PublicMetrics(db, service, network, intelligence) : null;
+const analytics = backgroundDb && intelligence ? new IntelligenceAnalytics(backgroundDb, service, network, intelligence) : null;
+const publicMetrics = backgroundDb && intelligence ? new PublicMetrics(backgroundDb, service, network, intelligence) : null;
 // The Monitor's first report reads a week of readings per market. It is prepared shortly after start, so the
 // first visitor does not wait for it.
 if (publicMetrics) setTimeout(() => { void publicMetrics.parity().catch(() => {}); }, 20_000).unref();
@@ -106,8 +111,8 @@ const scheduledTasks: NodeJS.Timeout[] = [];
 let stopping = false;
 function queueSecondary(name: string, task: () => Promise<unknown>) {
   if (stopping || secondaryInFlight.has(name)) return;
-  const running = task().catch(() => {
-    process.stderr.write(`catalog_${name}_failed\n`);
+  const running = task().catch(error => {
+    process.stderr.write(`catalog_${name}_failed ${describeFailure(error)}\n`);
   }).finally(() => secondaryInFlight.delete(name));
   secondaryInFlight.set(name, running);
 }
@@ -409,7 +414,7 @@ if (retentionDays !== undefined && (!/^\d{1,4}$/.test(retentionDays) || Number(r
 if (db && retentionDays !== undefined) {
   const SECONDS_PER_DAY = 86_400;
   const trim = () => queueSecondary("observation_retention", async () => {
-    await db.marketObservation.deleteMany({ where: { observedAtUnix: { lt: Math.floor(Date.now() / 1_000) - Number(retentionDays) * SECONDS_PER_DAY } } });
+    await (backgroundDb ?? db).marketObservation.deleteMany({ where: { observedAtUnix: { lt: Math.floor(Date.now() / 1_000) - Number(retentionDays) * SECONDS_PER_DAY } } });
   });
   scheduledTasks.push(setInterval(trim, 60 * 60 * 1_000).unref());
   trim();
@@ -434,7 +439,7 @@ async function stop() {
   const closed = new Promise<void>(resolve => server.close(() => resolve()));
   await Promise.allSettled([closed, refreshInFlight, discoveryInFlight, accountWatch?.stop(), ...secondaryInFlight.values()]);
   try { await cachedStore?.close(); } catch { process.stderr.write("catalog_flush_failed\n"); }
-  try { await db?.$disconnect(); }
+  try { await Promise.all([db?.$disconnect(), backgroundDb?.$disconnect()]); }
   finally { clearTimeout(deadline); }
 }
 

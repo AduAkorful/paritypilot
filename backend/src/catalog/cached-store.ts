@@ -20,7 +20,9 @@ export class CachedCatalogStore implements CatalogStore {
   private flushing: Promise<void> = Promise.resolve();
   private readonly timer: NodeJS.Timeout;
 
-  constructor(private readonly inner: CatalogStore, flushMs = FLUSH_MS, private readonly onError: (error: unknown) => void = () => {}) {
+  /** `prices` writes the held-back price state. It may use its own connection, so a long write-back does not hold up a send. */
+  constructor(private readonly inner: CatalogStore, flushMs = FLUSH_MS, private readonly onError: (error: unknown) => void = () => {},
+    private readonly prices: Pick<CatalogStore, "save"> = inner) {
     this.timer = setInterval(() => { void this.flush().catch(this.onError); }, flushMs);
     this.timer.unref();
   }
@@ -103,7 +105,7 @@ export class CachedCatalogStore implements CatalogStore {
         const record = this.groups?.get(address);
         this.dirty.delete(address);
         if (!record) continue;
-        try { await this.inner.save(record, true); } catch (error) { this.dirty.add(address); throw error; }
+        try { await this.prices.save(record, true); } catch (error) { this.dirty.add(address); throw error; }
       }
     });
     this.flushing = run.catch(() => {});
