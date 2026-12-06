@@ -2,6 +2,8 @@ import { supportedOutcomeCount } from "./outcomes.js";
 import type { SourceClassification } from "./types.js";
 import type { ApprovalStatus } from "./catalog.js";
 type HistoricalQuote = { budgetMicro: string; spendMicro?: string | null; protectedSurplusMicro: string | null; optimisticSurplusMicro: string | null; eligible: boolean; reason: string | null };
+/** Prices are recorded once per 15-second bucket. */
+export const RECORDED_SPACING_SECONDS = 15;
 export type MarketHistoryPoint = {
   groupAddress: string; outcomeLabels: string[]; legAddresses: string[]; observedAtUnix: number; slot: string; fingerprint: string;
   source: SourceClassification; approvalStatus: ApprovalStatus; reviewed: boolean; reasons: string[];
@@ -27,7 +29,12 @@ export function priceDirection(prices: readonly number[] | null): "overround" | 
   const ppm = prices.reduce((s, n) => s + Math.round(n * 1_000_000), 0);
   return ppm > 1_000_000 ? "overround" : ppm < 1_000_000 ? "underround" : "balanced";
 }
-export function summarizeMarketHistory(points: readonly MarketHistoryPoint[]) {
+/**
+ * `spacingSeconds` is how far apart the readings were taken (15 as recorded, more when a sample is read). A hole in
+ * the record is three missed readings, and only neighbouring readings are compared.
+ */
+export function summarizeMarketHistory(points: readonly MarketHistoryPoint[], spacingSeconds = RECORDED_SPACING_SECONDS) {
+  const hole = 3 * spacingSeconds;
   let previous: MarketHistoryPoint | undefined;
   const directions = { overround: 0, underround: 0, balanced: 0, unavailable: 0 };
   const changes: Array<{ atUnix: number; slot: string; fields: string[]; previousFingerprint: string; fingerprint: string; before: { source: string; approvalStatus: string; reviewed: boolean; reasons: string[]; quoteReason: string | null }; after: { source: string; approvalStatus: string; reviewed: boolean; reasons: string[]; quoteReason: string | null } }> = [];
@@ -48,8 +55,8 @@ export function summarizeMarketHistory(points: readonly MarketHistoryPoint[]) {
     }
     if (previous) {
       const seconds = p.observedAtUnix - previous.observedAtUnix;
-      if (seconds > 45) gaps.push({ fromUnix: previous.observedAtUnix, toUnix: p.observedAtUnix, seconds });
-      const comparable = seconds <= 45 && previous.yesPrices && p.yesPrices && previous.fingerprint === p.fingerprint && JSON.stringify(previous.outcomeLabels) === JSON.stringify(p.outcomeLabels) && JSON.stringify(previous.legAddresses) === JSON.stringify(p.legAddresses);
+      if (seconds > hole) gaps.push({ fromUnix: previous.observedAtUnix, toUnix: p.observedAtUnix, seconds });
+      const comparable = seconds <= hole && previous.yesPrices && p.yesPrices && previous.fingerprint === p.fingerprint && JSON.stringify(previous.outcomeLabels) === JSON.stringify(p.outcomeLabels) && JSON.stringify(previous.legAddresses) === JSON.stringify(p.legAddresses);
       if (comparable && previous.yesPrices && p.yesPrices) {
         comparablePairs++; const before = absoluteDriftPpm(previous.yesPrices), after = absoluteDriftPpm(p.yesPrices);
         if (after < before) tightened++; else if (after > before) widened++; else unchanged++;
@@ -77,7 +84,7 @@ export function summarizeMarketHistory(points: readonly MarketHistoryPoint[]) {
         if (previous && priorQuote?.eligible && priorQuote.protectedSurplusMicro && BigInt(priorQuote.protectedSurplusMicro) > 0n &&
             previous.fingerprint === p.fingerprint && previous.source === p.source && previous.approvalStatus === p.approvalStatus && previous.reviewed === p.reviewed &&
             previous.outcomeLabels.every((label, index) => label === p.outcomeLabels[index]) &&
-            Math.floor(p.observedAtUnix / 15) - Math.floor(previous.observedAtUnix / 15) === 1) b.sampledPositiveSeconds += interval;
+            Math.floor(p.observedAtUnix / spacingSeconds) - Math.floor(previous.observedAtUnix / spacingSeconds) === 1) b.sampledPositiveSeconds += interval;
         else b.positiveWindows++;
       }
       if (q.protectedSurplusMicro !== null) b.quotedSamples++;
@@ -94,13 +101,13 @@ export function summarizeMarketHistory(points: readonly MarketHistoryPoint[]) {
   return { quality: { pricedSamples, withinOnePercent, withinFivePercent, meanAbsoluteDriftPpm: pricedSamples ? Math.round(absoluteDriftTotalPpm / pricedSamples) : null, maxAbsoluteDriftPpm, comparablePairs, tightened, widened, unchanged, excludedPairs, sampleWeighted: true as const }, samples: points.length, firstObservedUnix: points[0]?.observedAtUnix ?? null, lastObservedUnix: points.at(-1)?.observedAtUnix ?? null, directions, minDrift, maxDrift, budgets: [...budgets.values()].filter(budget => budget.strategy === "no").map(({ strategy: _strategy, ...budget }) => budget), strategyBudgets: [...budgets.values()], gapCount: gaps.length, gaps: gaps.slice(-50), changeCount: changes.length, changes: changes.slice(-100), executionEnabled: false as const, interpretation: "observed_estimates_only" as const };
 }
 /** Sample actual observations and mark all underlying gaps/identity changes, even when decimated. */
-export function sampleHistory(points: readonly MarketHistoryPoint[], maximum: number) {
+export function sampleHistory(points: readonly MarketHistoryPoint[], maximum: number, spacingSeconds = RECORDED_SPACING_SECONDS) {
   if (!Number.isSafeInteger(maximum) || maximum < 2 || maximum > 720) throw new Error("History sample limit must be 2–720");
   const indices = points.length <= maximum ? points.map((_,i)=>i) : [...new Set(Array.from({length:maximum},(_,i)=>Math.floor(i*(points.length-1)/(maximum-1))))];
   let previous = -1;
   return indices.map(index => {
     let breakBefore = previous < 0;
-    for(let i=Math.max(1,previous+1);i<=index;i++) if(points[i]!.observedAtUnix-points[i-1]!.observedAtUnix>45 || points[i]!.fingerprint!==points[i-1]!.fingerprint || JSON.stringify(points[i]!.outcomeLabels)!==JSON.stringify(points[i-1]!.outcomeLabels) || JSON.stringify(points[i]!.legAddresses)!==JSON.stringify(points[i-1]!.legAddresses) || !points[i]!.yesPrices || !points[i-1]!.yesPrices) breakBefore=true;
+    for(let i=Math.max(1,previous+1);i<=index;i++) if(points[i]!.observedAtUnix-points[i-1]!.observedAtUnix>3*spacingSeconds || points[i]!.fingerprint!==points[i-1]!.fingerprint || JSON.stringify(points[i]!.outcomeLabels)!==JSON.stringify(points[i-1]!.outcomeLabels) || JSON.stringify(points[i]!.legAddresses)!==JSON.stringify(points[i-1]!.legAddresses) || !points[i]!.yesPrices || !points[i-1]!.yesPrices) breakBefore=true;
     previous=index;return {...points[index]!,breakBefore};
   });
 }

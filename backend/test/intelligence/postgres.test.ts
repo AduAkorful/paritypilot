@@ -26,7 +26,7 @@ async function fixture(){
  const group:ObservedGroup={groupAddress:address,programId:PREDICT_PROGRAM_ID,authority:key(),groupId:"1",name:"Synthetic intelligence fixture only",startUnix:now-60,endUnix:now+3600,resolved:false,winningLeg:255,slot:"1",observedAtUnix:now,legs:[0,1,2].map(i=>({address:key(),groupAddress:address,collateralMint:DEVNET_MUSDC_MINT,endUnix:now+3600,resolved:false,label:`Outcome ${i}`}))};
  const quote:GroupQuote={liquidityVerified:true,budgetMicro:"10000000",quotedAtUnix:now,eligible:false,reason:null,protectedSurplusMicro:"2",optimisticSurplusMicro:"5",yesPrices:[0.4,0.4,0.4],yesPriceSum:1.2,drift:0.2,solFeeLamports:"0",solFeeNote:"not measured",simulated:false};
  async function refresh(){group.observedAtUnix=now;group.slot=String(now);quote.quotedAtUnix=now;await catalog.applyRead([group],now,false);await catalog.attachQuotes([{groupAddress:address,quote}]);}
- await refresh();const history=new MarketIntelligence(db,catalog,network,()=>now,{answerSeconds:0,heldDayMarkets:0}),analytics=new IntelligenceAnalytics(db,catalog,network,history,()=>now);
+ await refresh();const history=new MarketIntelligence(db,catalog,network,()=>now,{answerSeconds:0,heldDayMarkets:0,spacingSeconds:{"24h":15,"7d":15,"30d":15}}),analytics=new IntelligenceAnalytics(db,catalog,network,history,()=>now);
  async function approve(){await catalog.decide({groupAddress:address,status:"approved",actor:"fixture",nowUnix:now,rulesNote:"Test fixture only",riskNote:"Test fixture only",reviewEvidence:{authority:group.authority,deadlineUnix:group.endUnix,outcomes:group.legs.map(l=>({legAddress:l.address,definition:l.label})),normalResolution:"Exactly one fixture wins",settlementEvidence:"Isolated fixture",cancellationRules:"Cancel fixture"}});}
  async function cleanup(){await db.marketObservation.deleteMany({where:{groupAddress:address}});await db.approvalEvent.deleteMany({where:{groupAddress:address}});await db.catalogGroup.deleteMany({where:{groupAddress:address}});await db.$disconnect();}
  return{db,catalog,address,group,quote,history,analytics,refresh,approve,cleanup,advance:()=>{now+=15;},now:()=>now};
@@ -36,7 +36,7 @@ test("real refresh contract archives once per bucket, keeps candidates private a
   const a=await Promise.all([f.history.capture(f.now()),f.history.capture(f.now())]);assert.equal(a.reduce((s,r)=>s+r.captured,0),1);
   await assert.rejects(f.history.history(f.address,"24h"),/reviewed catalog/);
   await f.approve();f.advance();await f.refresh();await f.history.capture(f.now());
-  const restarted=new MarketIntelligence(f.db,f.catalog,network,f.now,{answerSeconds:0,heldDayMarkets:0}),h=await restarted.history(f.address,"24h",2);
+  const restarted=new MarketIntelligence(f.db,f.catalog,network,f.now,{answerSeconds:0,heldDayMarkets:0,spacingSeconds:{"24h":15,"7d":15,"30d":15}}),h=await restarted.history(f.address,"24h",2);
   assert.equal(h.summary.samples,2);assert.equal(h.summary.quality.pricedSamples,2);assert.equal(h.summary.quality.meanAbsoluteDriftPpm,200000);assert.equal(h.summary.quality.comparablePairs,1);assert.equal(h.series[0]?.reviewed,false);assert.equal(h.series[0]?.yesQuotes,undefined);assert.equal(h.summary.strategyBudgets.some(b=>b.strategy==="yes"),false);assert.equal(h.series[1]?.reviewed,true);assert.equal(h.summary.changeCount,1);assert.equal(h.summary.executionEnabled,false);
   f.advance();await f.history.capture(f.now());assert.equal((await restarted.history(f.address,"24h")).summary.samples,2); // no stale refresh backfill
   f.group.resolved=true;f.group.winningLeg=0;await f.refresh();await f.history.capture(f.now());assert.ok((await restarted.history(f.address,"24h")).summary.changes.some(c=>c.fields.includes("identity_or_resolution")));
@@ -48,7 +48,8 @@ test("history bounds raw analysis and samples only actual observations across re
   const data=Array.from({length:5001},(_,i)=>{const at=f.now()-i*15,p:MarketHistoryPoint={groupAddress:f.address,outcomeLabels:["A","B","C"],legAddresses:["a","b","c"],observedAtUnix:at,slot:String(at),fingerprint:"test",source:"controlled_demo",approvalStatus:"candidate",reviewed:false,reasons:["unapproved"],yesPrices:i===4?null:[0.3,0.3,0.3],quote:null},payload=JSON.stringify(p);return{id:randomUUID(),groupAddress:f.address,observedAtUnix:at,bucketUnix:Math.floor(at/15)*15,slot:String(at),fingerprint:p.fingerprint,payload,payloadHash:createHash("sha256").update(payload).digest("hex")};});
   await f.db.marketObservation.createMany({data});
   const h=await f.history.history(f.address,"24h",20,true);assert.equal(h.truncated,false);assert.equal(h.summary.samples,5001);assert.equal(h.series.length,20);assert.equal(h.series.at(-1)?.observedAtUnix,f.now());assert.equal(h.coverage,"collected_observations_only");
-  const long = await f.history.history(f.address,"7d",20,true); assert.equal(long.truncated,true); assert.equal(long.summary.samples,5000);
+  // A longer window is read whole at its spacing, so the same readings come back and nothing is cut.
+  const long = await f.history.history(f.address,"7d",20,true); assert.equal(long.truncated,false); assert.equal(long.summary.samples,5001); assert.equal(long.series.length,20);
   await assert.rejects(f.history.history(f.address,"24h",721,true));
  }finally{await f.cleanup();}
 });

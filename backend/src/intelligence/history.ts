@@ -12,6 +12,8 @@ import { createSkippingDuplicates } from "../db.js";
 const HISTORY_ANSWER_SECONDS = 30;
 // Decoded day windows kept in memory, most recently viewed markets first to stay.
 const HELD_DAY_MARKETS = 4;
+// Spacing of the readings each window is read at. All are multiples of a minute, the readings that carry sized quotes.
+const HISTORY_SPACING_SECONDS = { "24h": 60, "7d": 600, "30d": 1_800 } as const;
 export const HISTORY_WINDOWS = { "24h": 86400, "7d": 604800, "30d": 2592000 } as const;
 export function historyWindow(value: unknown): keyof typeof HISTORY_WINDOWS {
   if (value === undefined) return "24h";
@@ -20,7 +22,8 @@ export function historyWindow(value: unknown): keyof typeof HISTORY_WINDOWS {
 }
 export class MarketIntelligence {
   constructor(private readonly db: PrismaClient, private readonly catalog: CatalogService, private readonly network: NetworkConfig, private readonly now = () => Math.floor(Date.now()/1000),
-    private readonly reuse = { answerSeconds: HISTORY_ANSWER_SECONDS, heldDayMarkets: HELD_DAY_MARKETS }) {}
+    private readonly reuse: { answerSeconds: number; heldDayMarkets: number; spacingSeconds: Record<keyof typeof HISTORY_WINDOWS, number> } =
+      { answerSeconds: HISTORY_ANSWER_SECONDS, heldDayMarkets: HELD_DAY_MARKETS, spacingSeconds: HISTORY_SPACING_SECONDS }) {}
   private readonly lastBucket = new Map<string, number>();
   private readonly answers = new Map<string, { atUnix: number; value: ScannerHistory }>();
   private readonly days = new Map<string, MarketHistoryPoint[]>();
@@ -78,21 +81,28 @@ export class MarketIntelligence {
     const cutoffUnix = record.endUnix - (record.latest?.lane === "short_expiry_demo" ? 0 : REGULAR_CUTOFF_SECONDS);
     // Price accounts stop being useful for the live quote after cutoff. Read the
     // most recent reviewed observation at or before that point for display only.
-    const rows = await this.db.marketObservation.findMany({
-      where: { groupAddress: group, observedAtUnix: { lte: cutoffUnix } },
-      orderBy: { observedAtUnix: "desc" },
-      take: 10_000,
-      select: { groupAddress: true, observedAtUnix: true, slot: true, fingerprint: true, payload: true, payloadHash: true },
-    });
-    for (const row of rows) {
-      const point = decodeObservation(row);
-      if (!point.yesPrices || !point.reviewed || point.approvalStatus !== "approved" || point.source !== record.source ||
-          point.outcomeLabels.some((label,index) => label !== record.outcomeLabels[index]) ||
-          point.legAddresses.some((address,index) => address !== record.legAddresses[index])) continue;
-      return { groupAddress: group, cutoffUnix, price: {
-        observedAtUnix: point.observedAtUnix, slot: point.slot,
-        outcomeLabels: point.outcomeLabels, yesPrices: point.yesPrices,
-      } };
+    // Almost always the newest reading qualifies, so readings are fetched a few at a time, newest first.
+    const PAGE = 20, MAX_ROWS = 10_000;
+    let before = cutoffUnix + 1;
+    for (let read = 0; read < MAX_ROWS; read += PAGE) {
+      const rows = await this.db.marketObservation.findMany({
+        where: { groupAddress: group, observedAtUnix: { lt: before } },
+        orderBy: { observedAtUnix: "desc" },
+        take: PAGE,
+        select: { groupAddress: true, observedAtUnix: true, slot: true, fingerprint: true, payload: true, payloadHash: true },
+      });
+      for (const row of rows) {
+        const point = decodeObservation(row);
+        if (!point.yesPrices || !point.reviewed || point.approvalStatus !== "approved" || point.source !== record.source ||
+            point.outcomeLabels.some((label,index) => label !== record.outcomeLabels[index]) ||
+            point.legAddresses.some((address,index) => address !== record.legAddresses[index])) continue;
+        return { groupAddress: group, cutoffUnix, price: {
+          observedAtUnix: point.observedAtUnix, slot: point.slot,
+          outcomeLabels: point.outcomeLabels, yesPrices: point.yesPrices,
+        } };
+      }
+      if (rows.length < PAGE) break;
+      before = rows.at(-1)!.observedAtUnix;
     }
     return { groupAddress: group, cutoffUnix, price: null };
   }
@@ -104,20 +114,27 @@ export class MarketIntelligence {
     const key = `${group}:${window}:${maximum}`;
     const answered = this.answers.get(key);
     if (answered && now - answered.atUnix < this.reuse.answerSeconds) return answered.value;
-    const rawLimit = window === "24h" ? Math.floor(HISTORY_WINDOWS[window] / 15) + 1 : 5000;
+    // A window is read as a sample: one reading a minute for the day, fewer for the longer ones. The range and the
+    // spacing are both taken from the bucket, which the (market, bucket) index answers without reading the rows
+    // between. Reading every 15-second row of a day took seconds against a database across a network.
+    const spacing = this.reuse.spacingSeconds[window];
+    const rawLimit = Math.floor(HISTORY_WINDOWS[window] / spacing) + 1;
     // The readings of the day window are kept decoded for the markets viewed most recently, so a later view
     // reads only what was recorded since. Other windows are read whole each time.
     const held = window === "24h" ? this.days.get(group) ?? [] : [];
     const after = Math.max(since - 1, held.at(-1)?.observedAtUnix ?? 0);
-    const rows=await this.db.marketObservation.findMany({where:{groupAddress:group,observedAtUnix:{gt:after,lte:now}},orderBy:{observedAtUnix:"desc"},take:rawLimit + 1,
-      select:{groupAddress:true,observedAtUnix:true,slot:true,fingerprint:true,payload:true,payloadHash:true}});
+    const rows = await this.db.$queryRaw<Array<StoredObservation>>`
+      SELECT "groupAddress", "observedAtUnix", "slot", "fingerprint", "payload", "payloadHash" FROM "MarketObservation"
+      WHERE "groupAddress" = ${group} AND "bucketUnix" > ${after} AND "bucketUnix" <= ${now} AND "bucketUnix" % ${spacing} = 0
+      ORDER BY "bucketUnix" DESC LIMIT ${rawLimit + 1}`;
     const expired = held.findIndex(point => point.observedAtUnix >= since);
-    const points = [...held.slice(expired === -1 ? held.length : expired), ...rows.slice(0, rawLimit).reverse().map(decodeObservation)].slice(-rawLimit);
+    const points = [...held.slice(expired === -1 ? held.length : expired), ...rows.slice(0, rawLimit).reverse()
+      .map(row => decodeObservation({ ...row, observedAtUnix: Number(row.observedAtUnix) })).filter(point => point.observedAtUnix >= since)].slice(-rawLimit);
     if (window === "24h") {
       this.days.delete(group); this.days.set(group, points);
       while (this.days.size > this.reuse.heldDayMarkets) this.days.delete(this.days.keys().next().value!);
     }
-    const value: ScannerHistory = {groupAddress:group,window,requestedSinceUnix:since,asOfUnix:now,coverage:"collected_observations_only",truncated:rows.length>rawLimit,sampled:points.length>maximum,series:sampleHistory(points,maximum),summary:summarizeMarketHistory(points)};
+    const value: ScannerHistory = {groupAddress:group,window,requestedSinceUnix:since,asOfUnix:now,coverage:"collected_observations_only",truncated:rows.length>rawLimit,sampled:points.length>maximum,series:sampleHistory(points,maximum,spacing),summary:summarizeMarketHistory(points,spacing)};
     this.answers.set(key, { atUnix: now, value });
     for (const [other, answer] of this.answers) if (now - answer.atUnix >= this.reuse.answerSeconds) this.answers.delete(other);
     return value;

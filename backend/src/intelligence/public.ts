@@ -62,7 +62,10 @@ export class PublicMetrics {
     return value;
   }
 
-  /** The sampled readings of one window, oldest first. Only rows newer than the ones already held are read. */
+  /**
+   * The sampled readings of one window, oldest first. Only rows newer than the ones already held are read. The range
+   * is on the bucket, not the observation time, so the (market, bucket) index answers it without reading every row.
+   */
   private async window(group: string, kind: "day" | "week", span: number, sampleSeconds: number, now: number) {
     const held = this.series.get(group) ?? { day: [], week: [] };
     this.series.set(group, held);
@@ -71,9 +74,9 @@ export class PublicMetrics {
     const rows = await this.db.$queryRaw<ObservationRow[]>`
       SELECT "groupAddress", "observedAtUnix", "slot", "fingerprint", "payload", "payloadHash"
       FROM "MarketObservation"
-      WHERE "groupAddress" = ${group} AND "observedAtUnix" > ${after} AND "observedAtUnix" <= ${now}
+      WHERE "groupAddress" = ${group} AND "bucketUnix" > ${after} AND "bucketUnix" <= ${now}
         AND "bucketUnix" % ${sampleSeconds} = 0
-      ORDER BY "observedAtUnix" ASC
+      ORDER BY "bucketUnix" ASC
       LIMIT ${ROW_LIMIT + 1}`;
     for (const row of rows.slice(0, ROW_LIMIT)) points.push(decodeObservation({ ...row, observedAtUnix: Number(row.observedAtUnix) }));
     const expired = points.findIndex(point => point.observedAtUnix > now - span);
