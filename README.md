@@ -1,10 +1,19 @@
 # ParityPilot
 
-**The parity layer for PREDICT's multi-outcome markets. Know the least you can get back before you sign.**
+**The parity layer for PREDICT's multi-outcome markets. Know the least you can get back before you buy.**
 
 On [PREDICT's pm-AMM](https://predict-pm-amm.dev) every outcome of an event trades in its own pool, and nothing ties the pools together. ParityPilot is the layer that does. It prices every way into a market of two to eight outcomes after fees and price impact: one outcome by the cheaper of two ways, or every outcome as a basket. It shows what you pay and the lowest payout before anything is approved, and follows the position through an early sale or resolution and claims.
 
-> Live app: _add the deployed URL here_ · Demo video: _add link here_ · Network: Solana Devnet with test USDC
+> Live app: [paritypilot.vercel.app](https://paritypilot.vercel.app) · Network: Solana Devnet with test USDC
+
+## Try it
+
+1. Open [paritypilot.vercel.app](https://paritypilot.vercel.app). Markets, Monitor and every market page can be read without a wallet.
+2. Choose **Connect wallet**, then create a Guest wallet. Its key is made and kept in your browser; you can export it, or import one you exported before.
+3. Press **Get test funds** for Devnet SOL and test USDC. If SOL runs short, the dialog links to the Solana Devnet faucet.
+4. Open the market at the top of Markets and buy a $10 basket, or choose **Back this outcome** on one outcome.
+
+Everything runs on Solana Devnet with test USDC: test funds, not real money.
 
 ## The problem
 
@@ -20,16 +29,17 @@ On PREDICT, each outcome of an event (say "Atlas", "Beacon" or "Comet wins") is 
 | | |
 |---|---|
 | **Cheapest way to back one outcome** | Buying YES on an outcome and buying NO on every other are priced for the same amount at risk, and the cheaper one is chosen. The Markets board lists the price per $1.00 of payout for every outcome, so a market is useful whether or not its prices have drifted. |
+| **Limit orders** | From an outcome's ticket, place an order to back it once each $1.00 of payout costs no more than your limit. While the app is open it checks open orders every few seconds and fills one by the cheaper way through the same one-approval run. An order can be set to wait for a creator who has named a result before. Orders are kept in the browser and listed on the Auto-pilot page. |
 | **Baskets** | A **NO basket** holds NO on every outcome. In a normal resolution exactly one outcome wins, so every other NO leg pays out. A **YES basket** holds YES on every outcome, and exactly one leg pays. When the prices drift far enough from 100%, a basket has a minimum profit whichever outcome wins. |
 | **Protected surplus** | Every basket is priced from the pm-AMM's own quote, with protocol fees and a 1% slippage floor. *Protected surplus* is the guaranteed minimum payout minus the exact spend. Markets are ranked by it. The optimistic figure is shown beside it but is never used for ranking. |
-| **Best size, not biggest size** | Price impact means profit rises and then falls with size. ParityPilot searches the budget for the size with the highest guaranteed result. |
+| **Best size, not biggest size** | Price impact means profit rises and then falls with size. ParityPilot searches the budget for the size with the highest guaranteed result. The ticket also shows profit per day until trading closes, and the Markets board can be sorted by it. |
 | **Guided execution** | Each leg gets a fresh quote and a simulation against the exact transaction bytes. The Guest wallet buys every leg with one approval. If a later leg can't be bought profitably, you can finish at a clearly shown small loss that beats the worst case of stopping, or sell what you hold. |
-| **Auto-pilot** | Set a budget per basket, a total budget, a minimum profit and a side. While the tab is open, the Guest wallet buys qualifying baskets as they appear, logs every decision, and stops on a total-spend cap or repeated failures. |
+| **Auto-pilot** | Set a budget per basket, a budget for one market, a total budget, a minimum profit and a side. While the tab is open, the Guest wallet buys qualifying baskets as they appear and logs every decision with its reason. A market it cannot buy, such as one at its limit per wallet, is skipped for five minutes while it moves to the next. It stops at the total budget or after three baskets in a row do not complete, and it never finishes a part-bought basket at a loss. It runs in the browser because the Guest key never leaves it: closing or reloading the tab turns it off. |
 | **Exit before settlement** | A position's page shows what selling now returns against holding to the result, with a minimum for the sale. |
 | **Leaving without the sale fee** | PREDICT charges 2% when tokens are sold for USDC. Its program also swaps YES for NO at no fee, and redeems one YES plus one NO for 1 USDC at any time. When you sell back the legs of an unfinished basket, ParityPilot swaps part of the holding to the other side and redeems the pairs in one transaction, which returns about 2% more than the sale. It uses only the program's public instructions, the panel shows both figures, and the sale is still used whenever the redemption can't be built. A few thousandths of the amount can stay in the wallet as tokens of the other side. |
 | **Who decides the result** | One account, the market's creator, names the winner. Each market shows how many results that creator has named, cancelled or left waiting, and how long they took. |
 | **Positions to claims** | Fills are reconciled from finalized receipts. Claims settle each leg's full balance. Proceeds are allocated first-in, first-out across baskets that share a market, so realized results stay exact. |
-| **Parity monitor** | A public page shows how far each listed market's YES prices sit from 100%, now and over the last 24 hours and 7 days, and how often a protected basket was profitable. Where prices were recorded on both sides, it also shows the gap just before the first buy made through the app and just after the latest. |
+| **Parity monitor** | A public page shows how far each listed market's YES prices sit from 100%, now and over the last 24 hours and 7 days, and how often a protected basket was profitable. Each market page also charts its recorded prices, with unrecorded time cut out of the axis. Where prices were recorded on both sides, it also shows the gap just before the first buy made through the app and just after the latest. |
 | **Verified activity** | Baskets completed, test USDC traded and claims settled, counted only from finalized receipts that match the execution journal. Wallets the operator declares as their own tests are left out. |
 | **Alerts** | Save a rule, such as "tell me when a NO basket guarantees at least 0.25 test USDC on a 25 test USDC budget", and get an in-app or browser push notice. |
 
@@ -77,6 +87,8 @@ scripts/           Devnet proof runner and operator CLI
 ```
 
 The collector re-prices reviewed markets every five seconds and runs full program discovery every five minutes (configurable). Websocket account notifications trigger immediate refreshes, and polling remains the fallback. RPC traffic fails over to backup providers that have proven they serve devnet.
+
+The live deployment runs the frontend on Vercel, the API on Render and the database on Turso.
 
 ## Run locally
 
