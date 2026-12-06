@@ -128,7 +128,8 @@ function Ready({ row, onExpired }: { row: ScannerRow; onExpired: () => void }) {
     {head}
     <div className="ha-live-msg">
       <p>At {amount}, fees and price impact take more than this gap gives back, so no basket qualifies here right now. This panel updates as the prices move.</p>
-      <Link href={marketHref} className="btn btn-primary btn-sm">Open market</Link>
+      <p>Each outcome can still be backed by the cheaper of two ways, priced after fees.</p>
+      <Link href={marketHref} className="btn btn-primary btn-sm">See this market&rsquo;s outcome prices</Link>
     </div>
   </div>;
   return <div className={expired ? "ha-expired" : undefined}>

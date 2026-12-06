@@ -24,8 +24,8 @@ export function HomeView() {
         <section className="hero" aria-labelledby="home-title">
           <div>
             <span className="eyebrow rise">Multi-outcome prediction markets on Solana Devnet</span>
-            <h1 id="home-title" className="rise" style={step(1)}>A market&rsquo;s prices should add up to 100%. <em>Get paid for closing the gap.</em></h1>
-            <p className="lede rise" style={step(2)}>Each outcome trades on its own curve, so the total drifts away from 100%. ParityPilot watches every listed market and lets you buy every outcome as one basket. Your buys push the prices back toward 100%, and what is left of the gap after fees is your minimum profit, shown before you approve anything.</p>
+            <h1 id="home-title" className="rise" style={step(1)}>Know the least you can get back <em>before you buy.</em></h1>
+            <p className="lede rise" style={step(2)}>ParityPilot prices every way into a multi-outcome market after fees and price impact. Back one outcome by the cheaper of two ways, or buy every outcome as a basket. A market&rsquo;s prices should add up to 100%; when they drift far enough, a basket pays a minimum profit whichever outcome wins. Either way you see what you pay and the least you get back before you approve anything.</p>
             <div className="cta rise" style={step(3)}>
               <Link className="btn btn-primary" href="/scanner">Browse markets <span aria-hidden="true">→</span></Link>
               <a className="btn btn-ghost" href="#how-it-works">See how it works</a>
@@ -40,8 +40,8 @@ export function HomeView() {
           <div className="steps">
             <article className="card step rise" style={step(1)}>
               <span className="n num">Step 1</span>
-              <h3>Find the gap</h3>
-              <p>Every market shows its prices against a fixed 100% mark. The striped part is the gap. Markets are ranked by the minimum profit a basket makes at your amount.</p>
+              <h3>See what a position really costs</h3>
+              <p>Every market shows its prices against a fixed 100% mark; the striped part is the gap. Each outcome shows what $1.00 of payout costs after fees, and each market shows the minimum profit a basket makes at your amount, when there is one.</p>
               <div className="art">
                 <span className="chip ha-tag">Example</span>
                 <ParityBar outcomes={EXAMPLE_OUTCOMES} />
@@ -50,8 +50,8 @@ export function HomeView() {
             </article>
             <article className="card step rise" style={step(2)}>
               <span className="n num">Step 2</span>
-              <h3>Buy every outcome with one approval</h3>
-              <p>Set an amount and pick YES or NO. You see what you pay and your minimum payout first. With a Guest wallet, one approval sends the buys one after another, each with its own price limit. Other wallets approve each buy.</p>
+              <h3>Back one outcome, or all of them</h3>
+              <p>One outcome can be bought two ways: YES on it, or NO on every other. The cheaper one is picked for you. A basket buys every outcome. You see what you pay and your minimum payout first, and one approval sends the buys one after another, each with its own price limit.</p>
               <div className="art">
                 <span className="chip ha-tag">Example</span>
                 <div className="legs3">
@@ -63,8 +63,8 @@ export function HomeView() {
             </article>
             <article className="card step rise" style={step(3)}>
               <span className="n num">Step 3</span>
-              <h3>Collect when it settles</h3>
-              <p>Portfolio follows each basket from bought to result to paid. When the result is in, you collect the payout from the basket&rsquo;s page.</p>
+              <h3>Sell early or collect when it settles</h3>
+              <p>Portfolio follows each position from bought to result to paid. Before the result it shows what selling now returns against holding. When the result is in, you collect the payout from the position&rsquo;s page.</p>
               <div className="art">
                 <span className="chip ha-tag">Example</span>
                 <Rail steps={[{ label: "Bought", state: "done" }, { label: "Result", state: "done" }, { label: "Paid", note: "Collect payout", state: "now" }]} />
@@ -137,7 +137,7 @@ export function HomeView() {
             </details>
             <details>
               <summary>Do I need a wallet, and is this real money?</summary>
-              <p>You can browse without a wallet. To buy, create a Guest wallet in this browser or connect a Solana wallet set to Devnet. A Guest wallet buys every outcome with one approval; a connected wallet approves each buy. ParityPilot runs on Solana Devnet and uses test USDC, so amounts shown in dollars are test funds, not real money.</p>
+              <p>You can browse without a wallet. To buy, create a Guest wallet in this browser. It is kept by this browser, comes back when you return, and buys every outcome of a basket with one approval. ParityPilot runs on Solana Devnet and uses test USDC, so amounts shown in dollars are test funds, not real money.</p>
             </details>
           </div>
         </section>
