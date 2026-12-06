@@ -5,7 +5,7 @@ import type { LedgerProjection } from "../src/ledger.js";
 import type { SettlementSnapshot } from "../src/settlement.js";
 const amount = (amount: bigint, symbol = "OUTCOME") => ({ amount, decimals: 6, symbol });
 function fixture() {
-  const snapshot: SettlementSnapshot = { group: { kind: "normal", winningIndex: 0 }, legIndex: 1, leg: { resolved: true, winningSide: "no" }, yesBalance: amount(2n, "YES"), noBalance: amount(7n, "NO"), claim: { kind: "none" }, observedAtUnix: 100, minContextSlot: 30n };
+  const snapshot: SettlementSnapshot = { group: { kind: "normal", winningIndex: 0 }, legIndex: 1, legCount: 3, leg: { resolved: true, winningSide: "no" }, yesBalance: amount(2n, "YES"), noBalance: amount(7n, "NO"), claim: { kind: "none" }, observedAtUnix: 100, minContextSlot: 30n };
   const projection: LedgerProjection = { lots: [
     { id: "yes-a", basketId: "a", mint: "yes", sequence: 0n, quantity: amount(2n), remainingCost: amount(4n, "mUSDC") },
     { id: "no-a", basketId: "a", mint: "no", sequence: 1n, quantity: amount(3n), remainingCost: amount(2n, "mUSDC") },

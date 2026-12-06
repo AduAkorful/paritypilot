@@ -136,3 +136,4 @@ export type { BasketEffect, ParityWindow, ParityMarket, ParityReport, PublicStat
 export { compareOutcomeRoutes, outcomeRouteView, outcomeRouteLegs, outcomeRouteOf, outcomeRouteSide, sizeOutcomeRoute } from "./outcome.js";
 export type { HeldOutcomeLeg, OutcomeBoardView, OutcomeChoiceView, OutcomeComparison, OutcomeQuoteView, OutcomeRouteView, OutcomeLeg, OutcomeQuoter, OutcomeRoute, OutcomeRouteQuote, OutcomeRouteResult, OutcomeSide } from "./outcome.js";
 export { profitRate, type ProfitRate } from "./profit-rate.js";
+export { MIN_OUTCOMES, MAX_OUTCOMES, supportedOutcomeCount, validLegIndex, legIndexes, outcomeCountWord, type LegIndex } from "./outcomes.js";

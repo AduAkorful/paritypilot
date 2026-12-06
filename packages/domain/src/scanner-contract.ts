@@ -29,7 +29,7 @@ export type ScannerRow = {
   slot: string | null;
   legsFinalized: boolean[] | null;
   legsWinningSides?: Array<"yes" | "no" | null>;
-  winningLeg: 0 | 1 | 2 | null;
+  winningLeg: number | null;
   lifecycle: "active" | "pending_start" | "resolution_pending" | "resolved" | "cancelled" | "unavailable";
   figuresAreLive: boolean;
   simulated: false;
@@ -41,8 +41,8 @@ export type ScannerRow = {
   optimisticSurplusMicro: string | null;
   protectedReturnBps: string | null;
   priceObservedAtUnix: number | null;
-  yesPrices: [number, number, number] | null;
-  noPrices: [number, number, number] | null;
+  yesPrices: number[] | null;
+  noPrices: number[] | null;
   yesPriceSum: number | null;
   drift: number | null;
   quoteEligible: boolean;
@@ -59,7 +59,7 @@ export type ScannerRow = {
 export type MarketReview = {
   authority: string;
   deadlineUnix: number;
-  outcomes: [{ legAddress: string; definition: string }, { legAddress: string; definition: string }, { legAddress: string; definition: string }];
+  outcomes: Array<{ legAddress: string; definition: string }>;
   normalResolution: string;
   resolutionModel?: "exactly_one_yes_all_no_on_cancellation";
   settlementEvidence: string;
@@ -102,8 +102,8 @@ export type HistoricalClosePrices = {
   price: {
     observedAtUnix: number;
     slot: string;
-    outcomeLabels: [string, string, string];
-    yesPrices: [number, number, number];
+    outcomeLabels: string[];
+    yesPrices: number[];
   } | null;
 };
 export type ScannerSizing = {

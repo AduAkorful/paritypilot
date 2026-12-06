@@ -18,7 +18,7 @@ export type TrackedBasket = {
   budgetMicro: string;
   strategy?: "yes" | "no";
   /** Set when the position backs one outcome: YES on this leg, or NO on the two others, as `strategy` says. */
-  targetLeg?: 0 | 1 | 2 | null;
+  targetLeg?: number | null;
   version: number;
   basket: ManualBasket;
   status: ReturnType<typeof manualBasketStatus>;
@@ -59,7 +59,7 @@ export type TrackedBasketInspection<Amount extends string | bigint = string> = T
   position: { observedAtUnix: number; unresolved: boolean } & ExactIntegers<ReturnType<typeof basketPosition>, Amount>;
 };
 
-export type WalletMarketSelection = { group: string; market: string; legIndex: 0 | 1 | 2 };
+export type WalletMarketSelection = { group: string; market: string; legIndex: number };
 
 type SettlementAccountSummary = {
   quantity: TokenAmount;

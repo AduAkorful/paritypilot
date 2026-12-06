@@ -21,7 +21,7 @@ export type GroupQuote = {
   protectedSurplusMicro: string | null;
   optimisticSurplusMicro: string | null;
   protectedReturnBps?: string | null;
-  yesPrices: [number, number, number] | null;
+  yesPrices: number[] | null;
   yesPriceSum: number | null;
   drift: number | null;
   solFeeLamports: "0" | null; // Older stored snapshots used "0" with the explicit unmeasured note.
@@ -34,7 +34,7 @@ export function groupQuoteFromEvaluation(
   evaluation: BasketEvaluation & { optimisticSurplusMicro?: bigint },
   budgetMicro: bigint,
   quotedAtUnix: number,
-  yesPrices: [number, number, number] | null,
+  yesPrices: number[] | null,
 ): GroupQuote {
   const drift = yesPrices ? displayedDrift(yesPrices) : null;
   return {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classifySettlement, type SettlementSnapshot } from "../src/settlement.js";
 const amount = (value: bigint, symbol: string) => ({ amount: value, decimals: 6, symbol });
-const base = (): SettlementSnapshot => ({ group: { kind: "normal", winningIndex: 0 }, legIndex: 1, leg: { resolved: true, winningSide: "no" }, yesBalance: amount(2n, "YES"), noBalance: amount(5n, "NO"), claim: { kind: "none" }, observedAtUnix: 100, minContextSlot: 100n });
+const base = (): SettlementSnapshot => ({ group: { kind: "normal", winningIndex: 0 }, legIndex: 1, legCount: 3, leg: { resolved: true, winningSide: "no" }, yesBalance: amount(2n, "YES"), noBalance: amount(5n, "NO"), claim: { kind: "none" }, observedAtUnix: 100, minContextSlot: 100n });
 const read = (snapshot: SettlementSnapshot) => classifySettlement(snapshot, 105, 10);
 
 test("a resolved leg with winning tokens is only a read-only candidate", () => {

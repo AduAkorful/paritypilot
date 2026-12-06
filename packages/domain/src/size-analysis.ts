@@ -1,27 +1,28 @@
 import { evaluateBasket, MAX_BUDGET_MICRO, type LegQuote, type LegQuoter } from "./surplus.js";
 import { calculateStrategyPayouts } from "./exposure.js";
 import { searchBestQuantity } from "./quantity-search.js";
+import { supportedOutcomeCount } from "./outcomes.js";
 export type Strategy = "no" | "yes";
 export type Scenario = { budgetMicro: string; strategy: Strategy; status: "estimate" | "unavailable"; reason?: string; inputMicro?: string; protectedPayoutMicro?: string; protectedSurplusMicro?: string; optimisticPayoutMicro?: string; optimisticSurplusMicro?: string; cancellationPayoutMicro?: string; protectedReturnBps?: string; allocations?: Array<{ inputMicro: string; expectedOutputMicro: string; minimumOutputMicro: string; feeMicro: string }>; coverage?: string; baseline?: { inputMicro: string; protectedPayoutMicro: string; protectedSurplusMicro: string }; optimizationNote?: string };
 /** Independent candidate budgets against one observation; values cannot be added. */
-export function compareBasketSizes(quoter: (strategy: Strategy) => LegQuoter, budgets: readonly bigint[], strategy: Strategy, quotedAtUnix: number, nowUnix: number, committed: readonly LegQuote[] = []): Scenario[] {
-  if (!Array.isArray(budgets) || budgets.length < 1 || budgets.length > 4 || new Set(budgets.map(String)).size !== budgets.length || budgets.some(b => b < 3n || b > MAX_BUDGET_MICRO) || !["no", "yes"].includes(strategy)) throw new Error("Choose one to four distinct budgets from 3 micro-mUSDC to 100 mUSDC");
+export function compareBasketSizes(quoter: (strategy: Strategy) => LegQuoter, legCount: number, budgets: readonly bigint[], strategy: Strategy, quotedAtUnix: number, nowUnix: number, committed: readonly LegQuote[] = []): Scenario[] {
+  if (!Array.isArray(budgets) || budgets.length < 1 || budgets.length > 4 || new Set(budgets.map(String)).size !== budgets.length || budgets.some(b => b < BigInt(legCount) || b > MAX_BUDGET_MICRO) || !["no", "yes"].includes(strategy) || !supportedOutcomeCount(legCount)) throw new Error("Choose one to four distinct budgets, each at least one micro-mUSDC per outcome and at most 100 mUSDC");
   if (!Number.isSafeInteger(quotedAtUnix) || !Number.isSafeInteger(nowUnix) || quotedAtUnix > nowUnix || nowUnix - quotedAtUnix > 5) throw new Error("Quote observation expired");
   return budgets.map(budget => {
     const base = { budgetMicro: budget.toString(), strategy };
     if (strategy === "no") {
-      const result = evaluateBasket(quoter("no"), { budgetMicro: budget, quotedAtUnix, nowUnix, solFeeLamports: 0n });
+      const result = evaluateBasket(quoter("no"), { legCount, budgetMicro: budget, quotedAtUnix, nowUnix, solFeeLamports: 0n });
       if (!result.ok) return { ...base, status: "unavailable" as const, reason: result.reason };
       return { ...base, status: "estimate" as const, inputMicro: result.totalSpendMicro.toString(), protectedPayoutMicro: result.protectedPayoutMicro.toString(), protectedSurplusMicro: result.protectedSurplusMicro.toString(), optimisticPayoutMicro: result.optimisticPayoutMicro.toString(), optimisticSurplusMicro: result.optimisticSurplusMicro.toString(), cancellationPayoutMicro: result.cancellationPayoutMicro.toString(), protectedReturnBps: (result.protectedSurplusMicro * 10_000n / result.totalSpendMicro).toString(), allocations: result.legs.map(formatLeg), coverage: result.sizingCoverage };
     }
     const unusedBudget = budget - committed.reduce((sum, leg) => sum + leg.input, 0n);
-    const missing = 3 - committed.length;
+    const missing = legCount - committed.length;
     if (missing < 1 || unusedBudget < BigInt(missing) || committed.some(leg => !validQuote(leg, leg.input) || leg.minimumOutput <= 0n)) {
       return { ...base, status: "unavailable", reason: "invalid_budget" };
     }
     const quote = quoter("yes"), quotient = unusedBudget / BigInt(missing), remainder = Number(unusedBudget % BigInt(missing));
     const baseline: LegQuote[] = [];
-    for (const i of [0, 1, 2] as const) {
+    for (let i = 0; i < legCount; i++) {
       const fixed = committed[i];
       if (fixed) { baseline.push(fixed); continue; }
       const input = quotient + (i - committed.length < remainder ? 1n : 0n), result = quote(i, input);
@@ -30,7 +31,7 @@ export function compareBasketSizes(quoter: (strategy: Strategy) => LegQuoter, bu
     }
     const baselineValue = yesValue(baseline), equalSpend = { inputMicro: baselineValue.spend.toString(), protectedPayoutMicro: baselineValue.minimum.toString(), protectedSurplusMicro: baselineValue.protectedSurplus.toString() };
     let best = baseline, bestValue = baselineValue;
-    const minimumInput = (leg: 0 | 1 | 2, target: bigint): LegQuote | null | "quote_failed" => {
+    const minimumInput = (leg: number, target: bigint): LegQuote | null | "quote_failed" => {
       const fixed = committed[leg];
       if (fixed) return fixed.minimumOutput >= target ? fixed : null;
       let low = 1n, high = unusedBudget, found: LegQuote | null = null;
@@ -43,11 +44,11 @@ export function compareBasketSizes(quoter: (strategy: Strategy) => LegQuoter, bu
     };
     const size = (target: bigint): LegQuote[] | null | "quote_failed" => {
       const found: LegQuote[] = [];
-      for (const i of [0, 1, 2] as const) { const leg = minimumInput(i, target); if (leg === "quote_failed") return leg; if (!leg) return null; found.push(leg); }
+      for (let i = 0; i < legCount; i++) { const leg = minimumInput(i, target); if (leg === "quote_failed") return leg; if (!leg) return null; found.push(leg); }
       return found.reduce((sum, leg) => sum + leg.input, 0n) <= budget ? found : null;
     };
     let upper: bigint | null = null, failed = false;
-    for (const i of [0, 1, 2] as const) {
+    for (let i = 0; i < legCount; i++) {
       const fixed = committed[i];
       const result = fixed ? { ok: true as const, quote: fixed } : quote(i, unusedBudget);
       if (!result.ok || !validQuote(result.quote, fixed?.input ?? unusedBudget)) { failed = true; break; }

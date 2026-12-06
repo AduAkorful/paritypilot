@@ -1,9 +1,10 @@
 import { MUSDC_DECIMALS, type TokenAmount } from "./types.js";
 import { musdc } from "./surplus.js";
+import { supportedOutcomeCount, validLegIndex } from "./outcomes.js";
 
 export type GroupResolution =
   | { kind: "pending" }
-  | { kind: "normal"; winningIndex: 0 | 1 | 2 }
+  | { kind: "normal"; winningIndex: number }
   | { kind: "cancelled" };
 export type ClaimAttemptState =
   | { kind: "none" }
@@ -11,7 +12,9 @@ export type ClaimAttemptState =
   | { kind: "reconciled"; signature: string; slot: bigint };
 export type SettlementSnapshot = {
   group: GroupResolution | null;
-  legIndex: 0 | 1 | 2;
+  legIndex: number;
+  /** Number of outcomes in the group. */
+  legCount: number;
   leg: { resolved: boolean; winningSide: "yes" | "no" | null } | null;
   yesBalance: TokenAmount | null;
   noBalance: TokenAmount | null;
@@ -33,13 +36,13 @@ export function classifySettlement(snapshot: SettlementSnapshot, nowUnix: number
   if (!Number.isSafeInteger(nowUnix) || !Number.isSafeInteger(snapshot.observedAtUnix) || !Number.isSafeInteger(maxAgeSeconds) || maxAgeSeconds < 0 || snapshot.observedAtUnix > nowUnix || snapshot.minContextSlot < 0n) return view("data_unavailable");
   if (nowUnix - snapshot.observedAtUnix > maxAgeSeconds) return view("stale");
   if (!snapshot.group || !snapshot.leg || !validBalance(snapshot.yesBalance) || !validBalance(snapshot.noBalance)) return view("data_unavailable");
-  if (![0, 1, 2].includes(snapshot.legIndex)) return view("inconsistent");
+  if (!supportedOutcomeCount(snapshot.legCount) || !validLegIndex(snapshot.legIndex, snapshot.legCount)) return view("inconsistent");
   if (snapshot.claim.kind === "submitted") return view("claim_submitted");
   if (snapshot.claim.kind === "unknown") return view("claim_unknown");
   if (snapshot.claim.kind === "reconciled" && (!snapshot.claim.signature || snapshot.claim.slot < 0n || snapshot.claim.slot >= snapshot.minContextSlot)) return view("data_unavailable");
   if (snapshot.group.kind === "pending") return snapshot.leg.resolved || snapshot.leg.winningSide !== null ? view("inconsistent") : view("pending_resolution");
   if (!snapshot.leg.resolved) return snapshot.leg.winningSide !== null ? view("inconsistent") : view("pending_finalization");
-  const expected = snapshot.group.kind === "cancelled" ? "no" : snapshot.group.kind === "normal" && [0, 1, 2].includes(snapshot.group.winningIndex) ? (snapshot.group.winningIndex === snapshot.legIndex ? "yes" : "no") : null;
+  const expected = snapshot.group.kind === "cancelled" ? "no" : snapshot.group.kind === "normal" && validLegIndex(snapshot.group.winningIndex, snapshot.legCount) ? (snapshot.group.winningIndex === snapshot.legIndex ? "yes" : "no") : null;
   if (!expected || snapshot.leg.winningSide !== expected) return view("inconsistent");
   const yes = snapshot.yesBalance!.amount;
   const no = snapshot.noBalance!.amount;

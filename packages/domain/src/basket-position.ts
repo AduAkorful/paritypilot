@@ -1,10 +1,11 @@
 import { calculateBasketExposure, type BasketExposure } from "./exposure.js";
 import { reconcileHoldings, type LedgerProjection, type ObservedHolding } from "./ledger.js";
 import { musdc } from "./surplus.js";
+import { supportedOutcomeCount } from "./outcomes.js";
 
 /** A basket receives only its FIFO lots after the whole wallet mint reconciles. */
 export function basketPosition(basketId: string, legs: Array<{ market: string; mint: string; projection: LedgerProjection; throughSlot: bigint; observation?: ObservedHolding }>, strategy: "yes" | "no" = "no") {
-  if (!basketId || legs.length !== 3 || new Set(legs.map(l => l.market)).size !== 3) throw new Error("Invalid basket position");
+  if (!basketId || !supportedOutcomeCount(legs.length) || new Set(legs.map(l => l.market)).size !== legs.length) throw new Error("Invalid basket position");
   const sameSlot = legs.every(l => l.observation) && new Set(legs.map(l => l.observation?.slot)).size === 1;
   const holdings = legs.map(leg => {
     const observed = leg.observation;
@@ -20,7 +21,7 @@ export function basketPosition(basketId: string, legs: Array<{ market: string; m
       remainingCost: matched && lots.every(l => l.remainingCost !== null) ? musdc(lots.reduce((sum, l) => sum + l.remainingCost!.amount, 0n)) : null,
     };
   });
-  const exposure = calculateBasketExposure([holdings[0]!, holdings[1]!, holdings[2]!], strategy);
+  const exposure = calculateBasketExposure(holdings, strategy);
   return { coverage: "provided_receipts_only", holdings, exposure, visualization: exposureVisualization(exposure), liquidationValue: null };
 }
 

@@ -1,5 +1,6 @@
 import type { TokenAmount } from "./types.js";
 import { searchBestQuantity } from "./quantity-search.js";
+import { supportedOutcomeCount } from "./outcomes.js";
 
 export const PRESET_BUDGETS_MICRO = [5_000_000n, 10_000_000n, 25_000_000n] as const;
 export const DEFAULT_SLIPPAGE_BPS = 100;
@@ -44,23 +45,25 @@ export type LegQuoteResult =
   | { ok: true; quote: LegQuote }
   | { ok: false; reason: "missing_quote" | "stale_quote" | "unquotable" };
 
-export type LegQuoter = (leg: 0 | 1 | 2, inputMicro: bigint) => LegQuoteResult;
+export type LegQuoter = (leg: number, inputMicro: bigint) => LegQuoteResult;
 
 export type BasketRequest = {
+  /** Number of outcomes in the market. */
+  legCount: number;
   budgetMicro: bigint;
   quotedAtUnix: number;
   nowUnix: number;
   maxAgeSeconds?: number;
   solFeeLamports: bigint;
-  reconciledFirstLeg?: { spent: bigint; acquired: bigint };
-  reconciledSecondLeg?: { spent: bigint; acquired: bigint };
+  /** Outcomes already bought and confirmed, in order from the first. */
+  reconciledLegs?: readonly { spent: bigint; acquired: bigint }[];
 };
 
 export type EligibleBasket = {
   ok: true;
   eligible: true;
   budgetMicro: bigint;
-  legs: [LegQuote, LegQuote, LegQuote];
+  legs: LegQuote[];
   totalSpendMicro: bigint;
   protectedPayoutMicro: bigint;
   protectedSurplusMicro: bigint;
@@ -87,16 +90,20 @@ export function musdc(amount: bigint): TokenAmount {
 }
 
 /** Displayed YES-price drift. This does not mark a group executable. */
-export function displayedDrift(yesPrices: [number, number, number]): DisplayedDrift {
-  const sum = yesPrices[0] + yesPrices[1] + yesPrices[2];
+export function displayedDrift(yesPrices: readonly number[]): DisplayedDrift {
+  const sum = yesPrices.reduce((total, price) => total + price, 0);
   const drift = sum - 1;
   const direction: DriftDirection = drift > 0 ? "overround" : drift < 0 ? "underround" : "flat";
   return { sum, drift, direction };
 }
 
-export function protectedPayout(m1: bigint, m2: bigint, m3: bigint): bigint {
-  const max = m1 > m2 ? (m1 > m3 ? m1 : m3) : m2 > m3 ? m2 : m3;
-  return m1 + m2 + m3 - max;
+/**
+ * Lowest payout of NO held on every outcome. Whichever outcome wins, its NO pays nothing and every
+ * other NO pays one each, so the worst result is the total less the largest holding.
+ */
+export function protectedPayout(...quantities: bigint[]): bigint {
+  if (quantities.length === 0) return 0n;
+  return sum(quantities) - quantities.reduce((max, value) => value > max ? value : max);
 }
 
 export function compareByProtectedSurplus(
@@ -108,25 +115,16 @@ export function compareByProtectedSurplus(
 }
 
 export function evaluateFixedQuotes(
-  legs: [LegQuote, LegQuote, LegQuote],
+  legs: LegQuote[],
   solFeeLamports: bigint,
 ): EligibleBasket | (BlockedBasket & { optimisticSurplusMicro: bigint }) {
-  const totalSpendMicro = legs[0].input + legs[1].input + legs[2].input;
-  const protectedPayoutMicro = protectedPayout(
-    legs[0].minimumOutput,
-    legs[1].minimumOutput,
-    legs[2].minimumOutput,
-  );
-  const optimisticPayoutMicro = protectedPayout(
-    legs[0].expectedOutput,
-    legs[1].expectedOutput,
-    legs[2].expectedOutput,
-  );
+  const totalSpendMicro = sum(legs.map(leg => leg.input));
+  const protectedPayoutMicro = protectedPayout(...legs.map(leg => leg.minimumOutput));
+  const optimisticPayoutMicro = protectedPayout(...legs.map(leg => leg.expectedOutput));
   const protectedSurplusMicro = protectedPayoutMicro - totalSpendMicro;
   const optimisticSurplusMicro = optimisticPayoutMicro - totalSpendMicro;
-  const cancellationPayoutMicro =
-    legs[0].minimumOutput + legs[1].minimumOutput + legs[2].minimumOutput;
-  const equalQuantityMicro = min3(legs[0].minimumOutput, legs[1].minimumOutput, legs[2].minimumOutput);
+  const cancellationPayoutMicro = sum(legs.map(leg => leg.minimumOutput));
+  const equalQuantityMicro = lowest(legs.map(leg => leg.minimumOutput));
   if (protectedSurplusMicro <= 0n) {
     return {
       ok: false,
@@ -153,28 +151,29 @@ export function evaluateFixedQuotes(
 }
 
 type SizedBasket = {
-  best: { quantity: bigint; surplus: bigint; value: [LegQuote, LegQuote, LegQuote] } | null;
+  best: { quantity: bigint; surplus: bigint; value: LegQuote[] } | null;
   exhaustive: boolean;
   fixed: (LegQuote | undefined)[];
 };
 
 function sizeBasket(quoter: LegQuoter, request: BasketRequest): SizedBasket | BlockedBasket {
   const maxAge = request.maxAgeSeconds ?? QUOTE_MAX_AGE_SECONDS;
-  if (request.budgetMicro <= 0n || request.budgetMicro > MAX_BUDGET_MICRO) {
+  if (!supportedOutcomeCount(request.legCount) || request.budgetMicro <= 0n || request.budgetMicro > MAX_BUDGET_MICRO) {
     return blocked("invalid_budget", request.solFeeLamports);
   }
   if (request.quotedAtUnix > request.nowUnix || request.nowUnix - request.quotedAtUnix > maxAge) {
     return blocked("stale_quote", request.solFeeLamports);
   }
 
-  const settled = [request.reconciledFirstLeg, request.reconciledSecondLeg];
-  const fixed = settled.map(leg => leg && { input: leg.spent, expectedOutput: leg.acquired, minimumOutput: leg.acquired, fee: 0n });
-  const remainingBudget = request.budgetMicro - fixed.reduce((sum, leg) => sum + (leg?.input ?? 0n), 0n);
-  if ((settled[1] && !settled[0]) || remainingBudget <= 0n || settled.some(leg => leg && (leg.spent <= 0n || leg.acquired <= 0n))) {
+  const settled = request.reconciledLegs ?? [];
+  const fixed: (LegQuote | undefined)[] = settled.map(leg => ({ input: leg.spent, expectedOutput: leg.acquired, minimumOutput: leg.acquired, fee: 0n }));
+  const remainingBudget = request.budgetMicro - sum(settled.map(leg => leg.spent));
+  // At least one outcome must still be open to buy.
+  if (settled.length >= request.legCount || remainingBudget <= 0n || settled.some(leg => leg.spent <= 0n || leg.acquired <= 0n)) {
     return blocked("invalid_budget", request.solFeeLamports);
   }
   const caps: bigint[] = [];
-  for (const leg of [0, 1, 2] as const) {
+  for (let leg = 0; leg < request.legCount; leg++) {
     const committed = fixed[leg];
     if (committed) { caps.push(committed.minimumOutput); continue; }
     const probe = quoter(leg, remainingBudget);
@@ -182,13 +181,13 @@ function sizeBasket(quoter: LegQuoter, request: BasketRequest): SizedBasket | Bl
     if (!validLegQuote(probe.quote, remainingBudget)) return blocked("unquotable", request.solFeeLamports);
     caps.push(probe.quote.minimumOutput);
   }
-  let hi = min3(caps[0]!, caps[1]!, caps[2]!);
+  let hi = lowest(caps);
   let lo = 1n, feasibleMax = 0n;
   // Feasibility (total cost within budget) is monotonic when leg outputs are
   // monotonic. Profitability is deliberately excluded from this search.
   while (lo <= hi) {
     const mid = (lo + hi) / 2n;
-    const sized = sizeForQuantity(quoter, mid, request.budgetMicro, fixed, remainingBudget);
+    const sized = sizeForQuantity(quoter, request.legCount, mid, request.budgetMicro, fixed, remainingBudget);
     if (sized === "quote_failed") return blocked("unquotable", request.solFeeLamports);
     if (sized) { feasibleMax = mid; lo = mid + 1n; } else hi = mid - 1n;
   }
@@ -196,7 +195,7 @@ function sizeBasket(quoter: LegQuoter, request: BasketRequest): SizedBasket | Bl
   // Size for the highest protected surplus, not the largest feasible quantity: past the
   // peak, extra size only adds price impact and drives the guaranteed result toward zero.
   const search = searchBestQuantity(feasibleMax, quantity => {
-    const sized = sizeForQuantity(quoter, quantity, request.budgetMicro, fixed, remainingBudget);
+    const sized = sizeForQuantity(quoter, request.legCount, quantity, request.budgetMicro, fixed, remainingBudget);
     if (sized === "quote_failed" || sized === null) return sized;
     return { surplus: sized.surplus, value: sized.legs };
   });
@@ -219,7 +218,7 @@ export function evaluateBasket(quoter: LegQuoter, request: BasketRequest): Baske
 
 export type BasketCompletion = {
   ok: true;
-  legs: [LegQuote, LegQuote, LegQuote];
+  legs: LegQuote[];
   totalSpendMicro: bigint;
   protectedPayoutMicro: bigint;
   /** Guaranteed result of the whole basket after completion; negative when finishing locks in a loss. */
@@ -239,7 +238,7 @@ export type BasketCompletion = {
  * than the worst case of stopping, so a user who accepts a shown loss always reduces risk.
  */
 export function evaluateCompletion(quoter: LegQuoter, request: BasketRequest): BasketCompletion | BlockedBasket {
-  const held = [request.reconciledFirstLeg, request.reconciledSecondLeg].filter((leg): leg is { spent: bigint; acquired: bigint } => !!leg);
+  const held = request.reconciledLegs ?? [];
   if (held.length === 0) return blocked("invalid_budget", request.solFeeLamports);
   const sized = sizeBasket(quoter, request);
   if ("ok" in sized) return sized;
@@ -247,9 +246,9 @@ export function evaluateCompletion(quoter: LegQuoter, request: BasketRequest): B
   const worstIfStoppedMicro = worstNoResultIfStopped(held);
   if (sized.best.surplus <= worstIfStoppedMicro) return blocked("non_positive_surplus", request.solFeeLamports);
   const legs = sized.best.value;
-  const totalSpendMicro = legs[0].input + legs[1].input + legs[2].input;
-  const protectedPayoutMicro = protectedPayout(legs[0].minimumOutput, legs[1].minimumOutput, legs[2].minimumOutput);
-  const optimisticPayoutMicro = protectedPayout(legs[0].expectedOutput, legs[1].expectedOutput, legs[2].expectedOutput);
+  const totalSpendMicro = sum(legs.map(leg => leg.input));
+  const protectedPayoutMicro = protectedPayout(...legs.map(leg => leg.minimumOutput));
+  const optimisticPayoutMicro = protectedPayout(...legs.map(leg => leg.expectedOutput));
   const protectedSurplusMicro = protectedPayoutMicro - totalSpendMicro;
   return {
     ok: true,
@@ -280,27 +279,27 @@ function worstNoResultIfStopped(held: readonly { spent: bigint; acquired: bigint
 /** Cheapest legs that each guarantee `quantity`, with the resulting protected surplus (may be negative). */
 function sizeForQuantity(
   quoter: LegQuoter,
+  legCount: number,
   quantity: bigint,
   budgetMicro: bigint,
   fixed: (LegQuote | undefined)[],
   remainingBudget: bigint,
-): { legs: [LegQuote, LegQuote, LegQuote]; surplus: bigint } | "quote_failed" | null {
+): { legs: LegQuote[]; surplus: bigint } | "quote_failed" | null {
   const legs: LegQuote[] = [];
-  for (const leg of [0, 1, 2] as const) {
+  for (let leg = 0; leg < legCount; leg++) {
     const found = fixed[leg] ?? minimalInput(quoter, leg, quantity, remainingBudget);
     if (found === "quote_failed") return "quote_failed";
     if (!found) return null;
     legs.push(found);
   }
-  const triple = legs as [LegQuote, LegQuote, LegQuote];
-  const spend = triple[0].input + triple[1].input + triple[2].input;
+  const spend = sum(legs.map(leg => leg.input));
   if (spend > budgetMicro) return null;
-  return { legs: triple, surplus: protectedPayout(triple[0].minimumOutput, triple[1].minimumOutput, triple[2].minimumOutput) - spend };
+  return { legs, surplus: protectedPayout(...legs.map(leg => leg.minimumOutput)) - spend };
 }
 
 function minimalInput(
   quoter: LegQuoter,
-  leg: 0 | 1 | 2,
+  leg: number,
   targetMin: bigint,
   budgetMicro: bigint,
 ): LegQuote | "quote_failed" | null {
@@ -329,7 +328,10 @@ function blocked(reason: BlockReason, solFeeLamports: bigint): BlockedBasket {
   return { ok: false, eligible: false, reason, solFeeLamports };
 }
 
-function min3(a: bigint, b: bigint, c: bigint): bigint {
-  const ab = a < b ? a : b;
-  return ab < c ? ab : c;
+function sum(values: readonly bigint[]): bigint {
+  return values.reduce((total, value) => total + value, 0n);
+}
+
+function lowest(values: readonly bigint[]): bigint {
+  return values.reduce((min, value) => value < min ? value : min);
 }

@@ -12,9 +12,9 @@ export type GroupIdentity = {
   cluster: "devnet";
   programId: string;
   groupAddress: string;
-  legAddresses: [string, string, string];
+  legAddresses: string[];
   collateralMint: string;
-  outcomeLabels: [string, string, string];
+  outcomeLabels: string[];
   expiryUnix: number;
   authority: string;
   source: SourceClassification;
@@ -48,7 +48,7 @@ export type QuoteLeg = {
 export type QuoteResult = {
   groupAddress: string;
   budget: TokenAmount;
-  legs: [QuoteLeg, QuoteLeg, QuoteLeg];
+  legs: QuoteLeg[];
   maximumSpend: TokenAmount;
   protectedPayout: TokenAmount;
   protectedSurplus: TokenAmount;

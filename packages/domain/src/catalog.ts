@@ -1,3 +1,4 @@
+import { supportedOutcomeCount, validLegIndex } from "./outcomes.js";
 import type { SourceClassification } from "./types.js";
 
 /** Regular markets stop being tradeable this long before expiry. */
@@ -125,7 +126,7 @@ export function classifyGroup(group: ObservedGroup, policy: CatalogPolicy): Cata
   if (policy.chainHalted) reasons.push("chain_halted");
   if (policy.accountMissing) reasons.push("account_missing");
   if (group.programId !== policy.programId) reasons.push("wrong_program");
-  if (group.legs.length !== 3) reasons.push("leg_count");
+  if (!supportedOutcomeCount(group.legs.length)) reasons.push("leg_count");
 
   const addresses = group.legs.map((leg) => leg.address);
   if (addresses.some((address) => address.length === 0 || address === SYSTEM_PROGRAM)) {
@@ -143,7 +144,7 @@ export function classifyGroup(group: ObservedGroup, policy: CatalogPolicy): Cata
   const resolved = group.resolved || group.legs.some((leg) => leg.resolved);
   if (expired || resolved) reasons.push("lifecycle_closed");
   const winningUnresolved = group.winningLeg === UNRESOLVED_WINNING_LEG;
-  const validResolvedWinner = winningUnresolved || [0, 1, 2].includes(group.winningLeg);
+  const validResolvedWinner = winningUnresolved || validLegIndex(group.winningLeg, group.legs.length);
   if (group.resolved ? !validResolvedWinner : !winningUnresolved || group.legs.some(leg => leg.resolved)) reasons.push("resolution_inconsistent");
 
   if (

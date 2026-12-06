@@ -25,6 +25,7 @@ function linearQuoter(expectedNumerator: bigint, minimumNumerator: bigint): LegQ
 }
 
 const request = {
+  legCount: 3,
   budgetMicro: 10_000_000n,
   quotedAtUnix: now,
   nowUnix: now,
@@ -165,7 +166,7 @@ test("remaining sizing preserves the reconciled purchase and spends only the rem
     assert.notEqual(leg, 0);
     assert.ok(input <= request.budgetMicro - spent);
     return linear(leg, input);
-  }, { ...request, reconciledFirstLeg: { spent, acquired } });
+  }, { ...request, reconciledLegs: [{ spent, acquired }] });
   assert.ok(result.ok);
   assert.equal(result.legs[0].input, spent);
   assert.equal(result.legs[0].minimumOutput, acquired);
@@ -228,7 +229,7 @@ test("raising the budget never hides or shrinks an opportunity", () => {
 test("a partly filled basket can be finished at a shown loss that beats stopping", () => {
   // First NO leg filled at par; the remaining legs now cost about 0.505 per guaranteed unit.
   const quoter = linearQuoter(200n, 198n);
-  const request = { ...request20(), reconciledFirstLeg: { spent: 5_000_000n, acquired: 5_000_000n } };
+  const request = { ...request20(), reconciledLegs: [{ spent: 5_000_000n, acquired: 5_000_000n }] };
   const strict = evaluateBasket(quoter, request);
   assert.equal(strict.ok, false, "the strict positive-surplus path refuses");
   const completion = evaluateCompletion(quoter, request);
@@ -243,7 +244,7 @@ test("a partly filled basket can be finished at a shown loss that beats stopping
 test("completion is refused when finishing would lose more than stopping", () => {
   // Remaining legs are so expensive that finishing guarantees a worse result than the held leg's worst case.
   const quoter: LegQuoter = (_leg, input) => ({ ok: true, quote: { input, expectedOutput: input / 4n, minimumOutput: input / 4n, fee: 0n } });
-  const completion = evaluateCompletion(quoter, { ...request20(), reconciledFirstLeg: { spent: 1_000_000n, acquired: 1_000_000n } });
+  const completion = evaluateCompletion(quoter, { ...request20(), reconciledLegs: [{ spent: 1_000_000n, acquired: 1_000_000n }] });
   assert.equal(completion.ok, false);
 });
 
@@ -252,5 +253,5 @@ test("completion requires a reconciled leg", () => {
 });
 
 function request20() {
-  return { budgetMicro: 20_000_000n, quotedAtUnix: now, nowUnix: now, solFeeLamports: 0n };
+  return { legCount: 3, budgetMicro: 20_000_000n, quotedAtUnix: now, nowUnix: now, solFeeLamports: 0n };
 }

@@ -1,18 +1,19 @@
+import { supportedOutcomeCount } from "./outcomes.js";
 import type { SourceClassification } from "./types.js";
 import type { ApprovalStatus } from "./catalog.js";
 type HistoricalQuote = { budgetMicro: string; spendMicro?: string | null; protectedSurplusMicro: string | null; optimisticSurplusMicro: string | null; eligible: boolean; reason: string | null };
 export type MarketHistoryPoint = {
   groupAddress: string; outcomeLabels: string[]; legAddresses: string[]; observedAtUnix: number; slot: string; fingerprint: string;
   source: SourceClassification; approvalStatus: ApprovalStatus; reviewed: boolean; reasons: string[];
-  yesPrices: [number, number, number] | null;
+  yesPrices: number[] | null;
   quote: HistoricalQuote | null;
   presetQuotes?: HistoricalQuote[];
   yesQuotes?: HistoricalQuote[];
 };
 export function validateHistoryPoint(p: MarketHistoryPoint): void {
   if (!p.groupAddress || !Number.isSafeInteger(p.observedAtUnix) || p.observedAtUnix < 0 || !/^\d+$/.test(p.slot) || !p.fingerprint || !["controlled_demo", "reviewed_external"].includes(p.source) || !["candidate", "approved", "suspended"].includes(p.approvalStatus) || typeof p.reviewed !== "boolean" || !Array.isArray(p.reasons) || p.reasons.some(r => typeof r !== "string")) throw new Error("Invalid history identity");
-  if (!Array.isArray(p.outcomeLabels) || p.outcomeLabels.length !== 3 || p.outcomeLabels.some(l=>typeof l!=="string") || !Array.isArray(p.legAddresses) || p.legAddresses.length !== 3 || new Set(p.legAddresses).size !== 3 || p.legAddresses.some(a=>typeof a!=="string"||!a)) throw new Error("Invalid history outcomes");
-  if (p.yesPrices !== null && (!Array.isArray(p.yesPrices) || p.yesPrices.length !== 3 || p.yesPrices.some(n => !Number.isFinite(n) || n < 0 || n > 1))) throw new Error("Invalid historical price");
+  if (!Array.isArray(p.outcomeLabels) || !supportedOutcomeCount(p.outcomeLabels.length) || p.outcomeLabels.some(l=>typeof l!=="string") || !Array.isArray(p.legAddresses) || p.legAddresses.length !== p.outcomeLabels.length || new Set(p.legAddresses).size !== p.legAddresses.length || p.legAddresses.some(a=>typeof a!=="string"||!a)) throw new Error("Invalid history outcomes");
+  if (p.yesPrices !== null && (!Array.isArray(p.yesPrices) || p.yesPrices.length !== p.outcomeLabels.length || p.yesPrices.some(n => !Number.isFinite(n) || n < 0 || n > 1))) throw new Error("Invalid historical price");
   const quotes = [...(p.quote ? [p.quote] : []), ...(p.presetQuotes ?? [])];
   const yesQuotes = p.yesQuotes ?? [];
   if ([quotes, yesQuotes].some(set => new Set(set.map(q => q.budgetMicro)).size !== set.length) ||
@@ -21,7 +22,7 @@ export function validateHistoryPoint(p: MarketHistoryPoint): void {
       (q.spendMicro != null && !/^[1-9]\d*$/.test(q.spendMicro)) || typeof q.eligible !== "boolean")) throw new Error("Invalid historical quote");
 }
 export function priceDirection(prices: readonly number[] | null): "overround" | "underround" | "balanced" | "unavailable" {
-  if (!prices || prices.length !== 3 || prices.some(n => !Number.isFinite(n) || n < 0 || n > 1)) return "unavailable";
+  if (!prices || !supportedOutcomeCount(prices.length) || prices.some(n => !Number.isFinite(n) || n < 0 || n > 1)) return "unavailable";
   // Classification is descriptive; money and entry eligibility never use these rounded display prices.
   const ppm = prices.reduce((s, n) => s + Math.round(n * 1_000_000), 0);
   return ppm > 1_000_000 ? "overround" : ppm < 1_000_000 ? "underround" : "balanced";

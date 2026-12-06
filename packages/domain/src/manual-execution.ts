@@ -1,5 +1,7 @@
+import { legIndexes, supportedOutcomeCount, validLegIndex } from "./outcomes.js";
+
 /** Pure workflow model. It neither signs nor authorizes chain transactions. */
-/** "skipped" marks a leg the position does not use: backing one outcome buys one or two of the three. */
+/** "skipped" marks a leg the position does not use: backing one outcome buys that outcome alone, or every other one. */
 export type ManualLegStatus = "skipped" | "ready" | "awaiting_signature" | "submitted" | "unknown" | "confirmed" | "reconciled" | "failed";
 export type ManualLeg = {
   address: string;
@@ -14,10 +16,11 @@ export type ManualBasket = {
   wallet: string;
   acknowledged: boolean;
   stopped: boolean;
-  legs: [ManualLeg, ManualLeg, ManualLeg];
+  /** One entry per outcome, in the market's order. */
+  legs: ManualLeg[];
 };
 
-type Index = 0 | 1 | 2;
+type Index = number;
 export type ManualEvent =
   | { type: "acknowledge" }
   | { type: "prepare"; leg: Index; wallet: string; attemptId: string; quoteId: string }
@@ -27,26 +30,26 @@ export type ManualEvent =
   | { type: "reconciled"; leg: Index; attemptId: string; signature: string; acquiredMicro: string }
   | { type: "failed"; leg: Index; attemptId: string; signature: string }
   | { type: "retry_ready"; leg: Index; attemptId: string; signature: string }
-  | { type: "atomic_reconciled"; attemptId: string; quoteId: string; signature: string; acquiredMicro: [string, string, string] }
+  | { type: "atomic_reconciled"; attemptId: string; quoteId: string; signature: string; acquiredMicro: string[] }
   | { type: "atomic_failed"; attemptId: string; quoteId: string; signature: string }
   | { type: "wallet_changed" };
 
-export function createManualBasket(id: string, wallet: string, addresses: [string, string, string], active: readonly number[] = [0, 1, 2]): ManualBasket {
-  if (!id || !wallet || addresses.some((address) => !address) || new Set(addresses).size !== 3) throw new Error("Invalid basket identity");
-  if (active.length === 0 || new Set(active).size !== active.length || active.some(leg => !Number.isInteger(leg) || leg < 0 || leg > 2)) throw new Error("Invalid basket legs");
+export function createManualBasket(id: string, wallet: string, addresses: readonly string[], active: readonly number[] = legIndexes(addresses.length)): ManualBasket {
+  if (!id || !wallet || !supportedOutcomeCount(addresses.length) || addresses.some((address) => !address) || new Set(addresses).size !== addresses.length) throw new Error("Invalid basket identity");
+  if (active.length === 0 || new Set(active).size !== active.length || active.some(leg => !validLegIndex(leg, addresses.length))) throw new Error("Invalid basket legs");
   return {
     id, wallet, acknowledged: false, stopped: false,
-    legs: addresses.map((address, index) => ({ address, status: active.includes(index) ? "ready" : "skipped", attemptId: null, quoteId: null, signature: null, acquiredMicro: null })) as ManualBasket["legs"],
+    legs: addresses.map((address, index): ManualLeg => ({ address, status: active.includes(index) ? "ready" : "skipped", attemptId: null, quoteId: null, signature: null, acquiredMicro: null })),
   };
 }
 
 /** The legs this position buys, in order. */
-export const manualBasketLegs = (basket: Pick<ManualBasket, "legs">) => basket.legs.flatMap((leg, index) => leg.status === "skipped" ? [] : [index as Index]);
+export const manualBasketLegs = (basket: Pick<ManualBasket, "legs">) => basket.legs.flatMap((leg, index) => leg.status === "skipped" ? [] : [index]);
 const done = (leg: ManualLeg) => leg.status === "reconciled" || leg.status === "skipped";
 
 /** Callers must persist each transition and enforce quote, simulation and chain checks separately. */
 export function transitionManualBasket(basket: ManualBasket, event: ManualEvent): ManualBasket {
-  const next: ManualBasket = { ...basket, legs: basket.legs.map((leg) => ({ ...leg })) as ManualBasket["legs"] };
+  const next: ManualBasket = { ...basket, legs: basket.legs.map((leg) => ({ ...leg })) };
   if (event.type === "acknowledge") {
     if (next.stopped) throw new Error("Basket stopped");
     next.acknowledged = true;
@@ -61,7 +64,7 @@ export function transitionManualBasket(basket: ManualBasket, event: ManualEvent)
   }
   if (event.type === "atomic_reconciled") {
     if (next.stopped || !next.acknowledged || !event.attemptId || !event.quoteId || !event.signature ||
-      next.legs.some((leg, index) => leg.status !== "ready" || !/^[1-9][0-9]*$/.test(event.acquiredMicro[index]!))) throw new Error("Invalid atomic reconciliation");
+      event.acquiredMicro.length !== next.legs.length || next.legs.some((leg, index) => leg.status !== "ready" || !/^[1-9][0-9]*$/.test(event.acquiredMicro[index]!))) throw new Error("Invalid atomic reconciliation");
     for (const [index, leg] of next.legs.entries()) {
       leg.status = "reconciled"; leg.attemptId = event.attemptId; leg.quoteId = event.quoteId;
       leg.signature = event.signature; leg.acquiredMicro = event.acquiredMicro[index]!;
