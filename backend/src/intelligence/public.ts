@@ -11,10 +11,11 @@ import { decodeObservation, type MarketIntelligence } from "./history.js";
 const CACHE_SECONDS = 60;
 const DAY = 86_400;
 const WEEK = 7 * DAY;
-// The windows are summaries, so they read a sample: one reading a minute for the day (the readings that carry
-// the sized quotes) and one every ten minutes for the week. That is about 2,400 rows a market in all.
-const DAY_SAMPLE_SECONDS = 60;
-const WEEK_SAMPLE_SECONDS = 600;
+// The windows are summaries and a 96-point trend, so they read a sample: one reading every five minutes for the
+// day and one every half hour for the week, about 620 rows a market. Both land on the readings that carry the
+// sized quotes. Reading every row took minutes on a small host with the database across a network.
+const DAY_SAMPLE_SECONDS = 300;
+const WEEK_SAMPLE_SECONDS = 1_800;
 const ROW_LIMIT = 5_000;
 const MARKET_LIMIT = 50;
 // A price counts as "before" or "after" a buy only if it was recorded within this long of it.
@@ -29,7 +30,7 @@ type ObservationRow = { groupAddress: string; observedAtUnix: number; slot: stri
  * public traffic cannot turn them into a database load multiplier.
  */
 export class PublicMetrics {
-  private readonly cache = new Map<"parity" | "stats", { atUnix: number; value: Promise<unknown> }>();
+  private readonly cache = new Map<"parity" | "stats", { atUnix: number; value: Promise<unknown>; settled: boolean }>();
   // Decoded readings per market, kept between reports so each report reads only what was recorded since the last.
   private readonly series = new Map<string, { day: MarketHistoryPoint[]; week: MarketHistoryPoint[] }>();
 
@@ -43,11 +44,21 @@ export class PublicMetrics {
   private cached(key: "parity" | "stats", compute: () => Promise<unknown>) {
     const now = this.now();
     const entry = this.cache.get(key);
-    if (entry && now - entry.atUnix < CACHE_SECONDS) return entry.value;
+    // A first computation still running is shared however long it takes; starting another would only slow both.
+    if (entry && (!entry.settled || now - entry.atUnix < CACHE_SECONDS)) return entry.value;
     const value = compute();
-    this.cache.set(key, { atUnix: now, value });
+    if (entry?.settled) {
+      // A visitor is never made to wait for a recomputation: the last report is served until the new one is ready.
+      const refreshing = { ...entry, atUnix: now };
+      this.cache.set(key, refreshing);
+      value.then(() => { if (this.cache.get(key) === refreshing) this.cache.set(key, { atUnix: this.now(), value, settled: true }); },
+        () => { if (this.cache.get(key) === refreshing) this.cache.set(key, entry); });
+      return entry.value;
+    }
+    const first = { atUnix: now, value, settled: false };
+    this.cache.set(key, first);
     // A failed computation is not remembered; the next caller retries.
-    value.catch(() => { if (this.cache.get(key)?.value === value) this.cache.delete(key); });
+    value.then(() => { first.settled = true; }, () => { if (this.cache.get(key) === first) this.cache.delete(key); });
     return value;
   }
 

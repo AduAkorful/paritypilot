@@ -95,6 +95,9 @@ const alerts = db ? new TrackedMarketAlerts(db,service,(record,budget,nowUnix,st
 const pushDelivery = db ? new PushDelivery(db) : null;
 const analytics = db && intelligence ? new IntelligenceAnalytics(db, service, network, intelligence) : null;
 const publicMetrics = db && intelligence ? new PublicMetrics(db, service, network, intelligence) : null;
+// The Monitor's first report reads a week of readings per market. It is prepared shortly after start, so the
+// first visitor does not wait for it.
+if (publicMetrics) setTimeout(() => { void publicMetrics.parity().catch(() => {}); }, 20_000).unref();
 const realtime = new RealtimeHub();
 const accountWatch = network.wsUrl ? new HeliusAccountWatch(network) : null;
 
