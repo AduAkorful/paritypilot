@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { AUTOMATIC_BASKET_LIMIT_MICRO, MAX_BUDGET_MICRO, type OutcomeRoute, type OutcomeRouteView, type ScannerMarket } from "@paritypilot/domain";
 import { outcomeClass } from "@/components/parity-bar";
+import { LimitOrderForm } from "@/components/limit-order-form";
 import { WalletDialogButton } from "@/components/wallet-dialog";
 import { useActionScope } from "@/lib/action-scope";
 import { backendUrl } from "@/lib/backend";
@@ -59,6 +60,7 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
   const [draft, setDraft] = useState<string | null>(null);
   const [reason, setReason] = useState<string | null>(null);
   const [picked, setPicked] = useState<OutcomeRoute | null>(null);
+  const [mode, setMode] = useState<"now" | "limit">("now");
   const [cancelAccepted, setCancelAccepted] = useState(false);
   const [separateAccepted, setSeparateAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -242,6 +244,13 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
       </p> : null}
       {limited ? <p className="mt-fine">This market takes at most {usdMicro(limit)} per position, so both ways are compared at {usdMicro(compared!)} at risk.</p> : null}
 
+      <div className="sidepick lo-mode" role="group" aria-label="When to buy">
+        <button type="button" aria-pressed={mode === "now"} disabled={busy} onClick={() => setMode("now")}><b>Buy now</b><span>At the current price</span></button>
+        <button type="button" aria-pressed={mode === "limit"} disabled={busy} onClick={() => setMode("limit")}><b>Limit order</b><span>When the price drops</span></button>
+      </div>
+      {mode === "limit" ? <LimitOrderForm group={group} marketName={row.name} endUnix={row.endUnix} leg={target} label={label} outcomes={labels.length} amount={amount}
+        choice={choice} comparedMicro={compared} directAllowed={riskVersion !== undefined} connected={session !== null}
+        guestKey={session?.kind === "guest" && session.connectionState === "connected" ? session.publicKey : null} /> : <>
       {route ? <div className="sums">
         <div><span>You pay now</span><b className="num">{usdMicro(route.spendMicro)}</b></div>
         <div><span>If {label} wins, at least</span><b className="num">{usdMicro(route.winPayoutMicro)}</b></div>
@@ -274,6 +283,7 @@ export function OutcomeTicket({ row, target, onClose }: { row: ScannerMarket; ta
         {error ? <p className="mt-msg" role="alert">{error}</p> : null}
         <p className="assure">{session.kind === "guest" ? (needsSeparate ? `One approval buys ${allOf(indirectBuys)}. Each buy is its own transaction with a fresh price and its own minimum.` : "One approval, one transaction, with a fresh price and a minimum before funds move.")
           : "Buying records your position first. Then your wallet asks you to approve each buy, with a fresh price shown before it moves funds."} Devnet test funds only.</p>
+      </>}
       </>}
     </aside>
   );

@@ -5,7 +5,9 @@ import { useState, useSyncExternalStore } from "react";
 import { Shell } from "@/components/shell";
 import { WalletDialogButton } from "@/components/wallet-dialog";
 import { AUTOPILOT_MAX_FAILURES, autopilotSettingsProblem, autopilotStore, type AutopilotLogKind, type AutopilotMarkets, type AutopilotSettings, type AutopilotSide } from "@/lib/autopilot";
+import { limitOrderStatusWord, limitOrderStore, type LimitOrderStatus } from "@/lib/limit-orders";
 import { useLiveWallet } from "@/lib/live-session";
+import { centsLabel } from "@/lib/outcome";
 import { budgetInputText, budgetMessage, readBudget } from "@/lib/rows";
 import { usdMicro } from "@/lib/money";
 import { formatUtcShortDateTime } from "@/lib/time";
@@ -28,7 +30,8 @@ const MARKET_HELP: Record<AutopilotMarkets, string> = {
   reviewed: "Only markets whose rules a person has read and approved.",
   settled_creators: "Only markets whose creator has named a winner on at least one earlier market. A basket pays only once the creator names a result.",
 };
-const LOG_WORD: Record<AutopilotLogKind, string> = { on: "On", off: "Off", started: "Buying", bought: "Bought", skipped: "Skipped", stopped: "Stopped", problem: "Problem" };
+const LOG_WORD: Record<AutopilotLogKind, string> = { on: "On", off: "Off", started: "Buying", bought: "Bought", skipped: "Skipped", stopped: "Stopped", problem: "Problem", order: "Order" };
+const ORDER_TONE: Partial<Record<LimitOrderStatus, string>> = { filling: " good", filled: " good", stopped: " warn", failed: " warn" };
 const LOG_TONE: Partial<Record<AutopilotLogKind, string>> = { bought: " good", stopped: " warn", problem: " warn" };
 
 export function AutopilotView() {
@@ -37,6 +40,8 @@ export function AutopilotView() {
   const session = wallet.session;
   const guest = session?.kind === "guest" && session.connectionState === "connected";
   const { settings } = auto;
+  const allOrders = useSyncExternalStore(limitOrderStore.subscribe, limitOrderStore.snapshot, limitOrderStore.serverSnapshot).orders;
+  const orders = session ? allOrders.filter(order => order.wallet === session.publicKey) : [];
   // Amounts are typed as text; a field keeps what was typed until it parses.
   const [drafts, setDrafts] = useState<Partial<Record<Amount, string>>>({});
   const [accepted, setAccepted] = useState(false);
@@ -71,7 +76,7 @@ export function AutopilotView() {
       <div className="mk-head">
         <div>
           <h1 className="title">Auto-pilot</h1>
-          <p className="sub"><span>Buys a basket for you when one meets your terms, while this tab is open. Solana Devnet, test funds.</span></p>
+          <p className="sub"><span>Buys for you when your terms are met, while this tab is open: baskets that pay a minimum profit, and limit orders on single outcomes. Solana Devnet, test funds.</span></p>
         </div>
       </div>
 
@@ -147,6 +152,30 @@ export function AutopilotView() {
             </div>
           </div>
         </fieldset>
+      </section>
+
+      <section className="ap-log" id="orders" aria-labelledby="ap-orders-title">
+        <div className="ac-rules-head"><h2 id="ap-orders-title">Limit orders</h2><span className="chip">Saved in this browser</span></div>
+        {orders.length === 0 ? (
+          <div className="card empty"><p>No orders yet. On a market, choose &ldquo;Back this outcome&rdquo;, then &ldquo;Limit order&rdquo;, to buy an outcome once its price drops to your limit. Orders work with auto-pilot on or off, while ParityPilot is open in this browser.</p><Link href="/scanner" className="btn btn-ghost btn-sm">Browse markets</Link></div>
+        ) : (
+          <ul className="mlist ac-plain-list">
+            {orders.map(order => (
+              <li key={order.id} className="card ap-entry">
+                <span className={`chip${ORDER_TONE[order.status] ?? ""}`}>{limitOrderStatusWord[order.status]}</span>
+                <div>
+                  <p><b>{order.label}</b> on <Link href={`/market/${order.groupAddress}?back=${order.leg}`}>{order.marketName}</Link>: buy when $1.00 of payout costs <span className="num">{centsLabel(order.limitPricePpm)}</span> or less, with {usdMicro(order.atRiskMicro)} at risk.
+                    {order.filledPricePpm ? <> {order.status === "filled" ? "Filled" : "Matched"} at <span className="num">{centsLabel(order.filledPricePpm)}</span> by buying {order.filledRoute === "direct" ? "YES" : "NO on the others"}.</> : null}
+                    {order.note ? ` ${order.note}` : ""}</p>
+                  <small className="num">Placed {formatUtcShortDateTime(Math.floor(order.createdAtMs / 1000))}{order.status === "open" ? ` · expires when trading closes, ${formatUtcShortDateTime(order.endUnix)}` : ""}</small>
+                </div>
+                {order.status === "open" ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => { limitOrderStore.cancel(order.id); autopilotStore.log("order", `Cancelled the limit order on ${order.label} (${order.marketName}).`); }}>Cancel</button>
+                  : order.basketId ? <Link href={`/basket/${order.basketId}`} className="btn btn-ghost btn-sm">Open position</Link>
+                  : <button type="button" className="btn btn-ghost btn-sm" onClick={() => limitOrderStore.remove(order.id)}>Remove</button>}
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="ap-log" aria-labelledby="ap-log-title">
