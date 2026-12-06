@@ -90,11 +90,11 @@ function computeMarketState(m: MarketAccount, now: number): MarketState {
 // ---- the pm-AMM curve: x = L(uΦ(u)+φ(u)−u), y = L(uΦ(u)+φ(u)), u = (y−x)/L ----
 
 const base = (u: number) => u * capitalPhi(u) + phi(u);
+const baseMinusU = (u: number) => base(u) - u;
+const clampZ = (z: number) => Math.max(-Z_CLAMP, Math.min(Z_CLAMP, z));
 
-/** Solve base(u) = t (base is increasing) by bisection. */
-function solveU(f: (u: number) => number, target: number, increasing: boolean): number {
-  let lo = -40;
-  let hi = 40;
+/** Solve f(u) = target on [-40, 40] by bisection, down to two neighbouring doubles. */
+function bisect(f: (u: number) => number, target: number, increasing: boolean, lo = -40, hi = 40): number {
   for (let i = 0; i < 200; i++) {
     const mid = (lo + hi) / 2;
     // Once the midpoint is one of the bounds the interval is two neighbouring doubles: this step settles
@@ -107,21 +107,58 @@ function solveU(f: (u: number) => number, target: number, increasing: boolean): 
   }
   return (lo + hi) / 2;
 }
-const xFromY = (y: number, L: number) => y - L * solveU(base, y / L, true);
-const yFromX = (x: number, L: number) => {
-  const u = solveU((v) => base(v) - v, x / L, false);
-  return x + u * L;
-};
+
+const NEWTON_STEPS = 12;
+// Half-width of the bracket put around Newton's answer, relative to its size: a few hundred doubles.
+const BRACKET = 2 ** -44;
+const BRACKET_GROWTH = 64;
+const BRACKET_ATTEMPTS = 3;
+const SETTLED = 2 ** -46;
+
+/**
+ * Solve base(u) = target (minusU false) or base(u) − u = target (minusU true).
+ *
+ * Bisecting [-40, 40] takes about sixty curve evaluations, and sizing a basket solves this thousands of times
+ * per market. The answer is always close to where the market already sits, so Newton's method from there gets
+ * within a few doubles in a handful of steps. Bisection then finishes inside a bracket that is checked on both
+ * sides first, which ends on the same pair of neighbouring doubles the full search ends on. Anything unexpected
+ * falls back to the full search.
+ */
+function solveU(target: number, minusU: boolean, guess: number): number {
+  const f = minusU ? baseMinusU : base;
+  let u = Number.isFinite(guess) ? Math.max(-40, Math.min(40, guess)) : 0;
+  for (let i = 0; i < NEWTON_STEPS; i++) {
+    const cdf = capitalPhi(u);
+    // d/du (uΦ(u) + φ(u)) = Φ(u), so the slopes are Φ(u) and Φ(u) − 1.
+    const slope = minusU ? cdf - 1 : cdf;
+    const value = minusU ? u * cdf + phi(u) - u : u * cdf + phi(u);
+    const next = u - (value - target) / slope;
+    if (!Number.isFinite(next)) return bisect(f, target, !minusU);
+    const moved = Math.abs(next - u);
+    u = Math.max(-40, Math.min(40, next));
+    if (moved <= Math.max(Math.abs(u), 1) * SETTLED) break;
+  }
+  let width = Math.max(Math.abs(u), 1) * BRACKET;
+  for (let attempt = 0; attempt < BRACKET_ATTEMPTS; attempt++, width *= BRACKET_GROWTH) {
+    const lo = Math.max(-40, u - width), hi = Math.min(40, u + width);
+    const below = f(lo), above = f(hi);
+    // The same sides bisection keeps: lo is short of the target, hi has reached it.
+    if (minusU ? below > target && !(above > target) : below < target && !(above < target)) return bisect(f, target, !minusU, lo, hi);
+  }
+  return bisect(f, target, !minusU);
+}
+const xFromY = (y: number, L: number, guess: number) => y - L * solveU(y / L, false, guess);
+const yFromX = (x: number, L: number, guess: number) => x + solveU(x / L, true, guess) * L;
 
 /** Gross curve output for `dIn` (raw units, after the input fee). */
 function curveOut(s: MarketState, dir: SwapDirection, dIn: number): number {
   const { x, y, lEff: L } = s;
-  const clampZ = (z: number) => Math.max(-Z_CLAMP, Math.min(Z_CLAMP, z));
+  const here = (y - x) / L;
   switch (dir) {
     case "usdcToYes":
-      return dIn + (x - xFromY(y + dIn, L));
+      return dIn + (x - xFromY(y + dIn, L, here));
     case "usdcToNo":
-      return dIn + (y - yFromX(x + dIn, L));
+      return dIn + (y - yFromX(x + dIn, L, here));
     case "yesToUsdc":
       return y - L * base(clampZ((y - x - dIn) / L));
     case "noToUsdc": {
@@ -129,9 +166,9 @@ function curveOut(s: MarketState, dir: SwapDirection, dIn: number): number {
       return x - L * (base(z) - z);
     }
     case "yesToNo":
-      return y - yFromX(x + dIn, L);
+      return y - yFromX(x + dIn, L, here);
     case "noToYes":
-      return x - xFromY(y + dIn, L);
+      return x - xFromY(y + dIn, L, here);
   }
 }
 

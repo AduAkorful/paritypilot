@@ -166,9 +166,25 @@ function decodeQuoteMarket(client: PmAmmClient, address: PublicKey, info: Accoun
   if (!info?.owner.equals(client.programId)) return null;
   try {
     const account = client.program.coder.accounts.decode("market", info.data) as MarketAccount;
-    return account.yesMint.equals(client.yesMint(address)) && account.noMint.equals(client.noMint(address)) &&
-      account.vault.equals(client.marketVault(address)) ? account : null;
+    const expected = derivedAccounts(client, address);
+    return account.yesMint.equals(expected.yesMint) && account.noMint.equals(expected.noMint) &&
+      account.vault.equals(expected.vault) ? account : null;
   } catch { return null; }
+}
+
+// A market's mints and vault are derived from its address and the program, so they never change. Deriving
+// them searches for an address off the curve, which was an eighth of every price pass when repeated.
+const DERIVED_LIMIT = 2_000;
+const derived = new Map<string, { yesMint: PublicKey; noMint: PublicKey; vault: PublicKey }>();
+function derivedAccounts(client: PmAmmClient, address: PublicKey) {
+  const key = `${client.programId.toBase58()}:${address.toBase58()}`;
+  let found = derived.get(key);
+  if (!found) {
+    found = { yesMint: client.yesMint(address), noMint: client.noMint(address), vault: client.marketVault(address) };
+    if (derived.size >= DERIVED_LIMIT) derived.delete(derived.keys().next().value!);
+    derived.set(key, found);
+  }
+  return found;
 }
 
 
