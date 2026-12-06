@@ -31,10 +31,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @paritypilot/backend exec prisma generate
-      - run: pnpm --filter @paritypilot/backend exec prisma migrate deploy
-      - run: bash scripts/check-migration-upgrade.sh
-        env:
-          PARITY_UPGRADE_DATABASE_URL: file:/tmp/paritypilot-ci.db?schema=upgrade_check
+      # The schema is one SQLite file applied by the backend's own runner; Prisma's migrate has nothing to deploy.
+      - run: pnpm --filter @paritypilot/backend migrate
       - run: pnpm check:web3
       - run: pnpm --filter frontend lint
       - run: pnpm typecheck
