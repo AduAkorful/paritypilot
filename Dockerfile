@@ -20,6 +20,17 @@ FROM workspace AS migrations
 ENV NODE_ENV=production
 CMD ["pnpm", "--filter", "@paritypilot/backend", "migrate"]
 
+FROM workspace AS frontend-runtime
+ARG NEXT_PUBLIC_BACKEND_URL
+ARG NEXT_PUBLIC_SOLANA_RPC_URL=https://api.devnet.solana.com
+ARG NEXT_PUBLIC_HOSTED_DEVNET_EXECUTION=0
+RUN test -n "$NEXT_PUBLIC_BACKEND_URL" && pnpm --filter frontend build && chown -R node:node /app/frontend/.next
+ENV NODE_ENV=production
+USER node
+WORKDIR /app/frontend
+CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", "3000"]
+
+# The backend is the last stage, so a host that builds this file with no target named gets the API.
 FROM manifests AS backend-production
 RUN pnpm install --frozen-lockfile --prod --filter '@paritypilot/backend...'
 COPY backend/src ./backend/src
@@ -36,14 +47,5 @@ COPY --from=backend-generated /runtime /app
 ENV NODE_ENV=production
 USER node
 WORKDIR /app/backend
-CMD ["node", "--import", "tsx", "src/index.ts"]
-
-FROM workspace AS frontend-runtime
-ARG NEXT_PUBLIC_BACKEND_URL
-ARG NEXT_PUBLIC_SOLANA_RPC_URL=https://api.devnet.solana.com
-ARG NEXT_PUBLIC_HOSTED_DEVNET_EXECUTION=0
-RUN test -n "$NEXT_PUBLIC_BACKEND_URL" && pnpm --filter frontend build && chown -R node:node /app/frontend/.next
-ENV NODE_ENV=production
-USER node
-WORKDIR /app/frontend
-CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", "3000"]
+# The schema is applied on every start; an applied migration is skipped.
+CMD ["sh", "-c", "node --import tsx src/migrate.ts && exec node --import tsx src/index.ts"]
