@@ -14,7 +14,7 @@ import { THEME_SCRIPT } from "@/lib/theme";
 
 export const metadata: Metadata = {
   title: { default: "ParityPilot", template: "%s · ParityPilot" },
-  description: "Keeps multi-outcome prediction markets adding up to 100% and pays the people who close the gap. Solana Devnet with test USDC; nothing is sent without your approval.",
+  description: "The parity layer for PREDICT's multi-outcome markets: every way into a market priced after fees, and the least you can get back shown before you buy. Solana Devnet with test USDC; nothing is sent without your approval.",
 };
 
 export const viewport: Viewport = {

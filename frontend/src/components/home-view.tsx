@@ -23,9 +23,9 @@ export function HomeView() {
       <div className="enter">
         <section className="hero" aria-labelledby="home-title">
           <div>
-            <span className="eyebrow rise">Multi-outcome prediction markets on Solana Devnet</span>
+            <span className="eyebrow rise">The parity layer for PREDICT&rsquo;s multi-outcome markets</span>
             <h1 id="home-title" className="rise" style={step(1)}>Know the least you can get back <em>before you buy.</em></h1>
-            <p className="lede rise" style={step(2)}>ParityPilot prices every way into a multi-outcome market after fees and price impact. Back one outcome by the cheaper of two ways, or buy every outcome as a basket. A market&rsquo;s prices should add up to 100%; when they drift far enough, a basket pays a minimum profit whichever outcome wins. Either way you see what you pay and the least you get back before you approve anything.</p>
+            <p className="lede rise" style={step(2)}>On PREDICT every outcome trades in its own pool, and nothing ties the pools together. ParityPilot is the layer that does. It prices every way into a market after fees and price impact: one outcome by the cheaper of two ways, or every outcome as a basket. When the prices drift far enough from 100%, a basket pays a minimum profit whichever outcome wins. Either way you see what you pay and the least you get back before you approve anything.</p>
             <div className="cta rise" style={step(3)}>
               <Link className="btn btn-primary" href="/scanner">Browse markets <span aria-hidden="true">→</span></Link>
               <a className="btn btn-ghost" href="#how-it-works">See how it works</a>
@@ -73,6 +73,15 @@ export function HomeView() {
           </div>
         </section>
 
+        <section className="ha-why" aria-labelledby="layer-title">
+          <h2 id="layer-title" className="title2">What the markets leave to you</h2>
+          <div className="ha-why-grid">
+            <p><b>Backing an outcome has two prices.</b> Buying NO on every other outcome backs yours just as buying YES on it does. The pools price the two separately, so one is usually cheaper. ParityPilot prices both for the same amount at risk and takes the cheaper one.</p>
+            <p><b>The price on screen is not what you pay.</b> Fees and the size of your own buy move it, sometimes several times over in a small pool. Every figure here is worked out from the pools themselves for your amount, as a minimum you can hold the trade to.</p>
+            <p><b>A position of several buys can stop half-way.</b> If one buy does not go through, you are holding a different bet from the one you meant. The position&rsquo;s page then prices each way out exactly: finish it, sell back, or hold.</p>
+          </div>
+        </section>
+
         <section className="ha-why" aria-labelledby="why-title">
           <h2 id="why-title" className="title2">Why this runs on Solana</h2>
           <div className="ha-why-grid">
@@ -90,6 +99,10 @@ export function HomeView() {
             <p className="ha-faq-lede">Everything here runs on Solana Devnet with test funds. Nothing is sent without your wallet&rsquo;s approval.</p>
           </div>
           <div className="card faq-list">
+            <details>
+              <summary>How is this different from trading on PREDICT directly?</summary>
+              <p>PREDICT lists each outcome as its own YES/NO market. It does not check the outcomes against each other, and it has no single step that turns a position against one outcome into a position on all the others. ParityPilot works across the whole market: it compares the two ways to back an outcome, sizes and buys baskets, watches for baskets that pay with auto-pilot, and follows each position to its payout. Every trade is still an ordinary PREDICT swap signed by your own wallet.</p>
+            </details>
             <details>
               <summary>Why would the prices not add up to 100%?</summary>
               <p>Each outcome trades on its own pm-AMM curve, and nothing ties the curves together. When people trade one outcome, the other prices stay where they were, so the total drifts above or below 100%. The <Link href="/parity" className="ha-link">monitor</Link> tracks that gap for every listed market.</p>
