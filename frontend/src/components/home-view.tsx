@@ -82,15 +82,6 @@ export function HomeView() {
           </div>
         </section>
 
-        <section className="ha-why" aria-labelledby="why-title">
-          <h2 id="why-title" className="title2">Why this runs on Solana</h2>
-          <div className="ha-why-grid">
-            <p><b>Small gaps are worth closing.</b> A basket is one buy per outcome now and as many payouts later. The network fees for all of them come to a fraction of a cent, so a gap of a point or two still leaves a profit.</p>
-            <p><b>Prices stay current.</b> Each buy confirms in seconds, and the next one is priced after it, so the basket is built on what the market is now.</p>
-            <p><b>One approval, one transaction per outcome.</b> The buys are too large to share a transaction: each uses nearly half of one transaction&rsquo;s compute limit. They are sent one after another, and if one does not go through the run stops and you choose what happens next.</p>
-          </div>
-        </section>
-
         <VerifiedStats />
 
         <section className="faq" aria-labelledby="faq-title">
