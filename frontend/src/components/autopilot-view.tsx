@@ -80,6 +80,8 @@ export function AutopilotView() {
         </div>
       </div>
 
+      <div className="ap-grid">
+      <div>
       <section className="card rules-card ap-card ap-status" aria-labelledby="ap-status-title" aria-live="polite">
         <div className="ac-rules-head">
           <h2 id="ap-status-title">{state === "Off" ? "Auto-pilot is off" : state === "Buying" ? "Buying a basket" : "Watching the markets"}</h2>
@@ -154,6 +156,8 @@ export function AutopilotView() {
         </fieldset>
       </section>
 
+      </div>
+      <div>
       <section className="ap-log" id="orders" aria-labelledby="ap-orders-title">
         <div className="ac-rules-head"><h2 id="ap-orders-title">Limit orders</h2><span className="chip">Saved in this browser</span></div>
         {orders.length === 0 ? (
@@ -194,6 +198,8 @@ export function AutopilotView() {
           </ul>
         )}
       </section>
+      </div>
+      </div>
     </Shell>
   );
 }

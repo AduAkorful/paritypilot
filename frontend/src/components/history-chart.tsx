@@ -10,7 +10,9 @@ const HEIGHT = 208;
 const PAD = { top: 22, right: 12, bottom: 28, left: 58 };
 /** A hole in the record shorter than this is cut out without a label; the broken baseline still shows it. */
 const LABELLED_CUT_SECONDS = 3600;
-const LABEL_CLEARANCE = 62;
+// Half a not-recorded label plus half a clock label, so the two never touch.
+const LABEL_CLEARANCE = 96;
+const CUT_LABEL_HALF = 58;
 
 /**
  * One recorded-history chart. Every chart on the page is given the same readings, so their time axes
@@ -59,13 +61,13 @@ export function HistoryChart({ points, series, ticks, format, reference, activeI
     onActive(nearest);
   };
 
+  const clamp = (x: number, half: number) => Math.max(left + half, Math.min(right - half, x));
   // Long holes are named on the axis. Where two would collide the longer one is kept, and clock times give way to both.
   const cutLabels = axis.cuts.filter(cut => cut.seconds >= LABELLED_CUT_SECONDS).sort((a, b) => b.seconds - a.seconds)
-    .reduce<typeof axis.cuts>((kept, cut) => kept.some(other => Math.abs(other.x - cut.x) < LABEL_CLEARANCE + 14) ? kept : [...kept, cut], []);
-  const timeLabels = axis.ticks.filter(tick => !cutLabels.some(cut => Math.abs(cut.x - tick.x) < LABEL_CLEARANCE));
+    .reduce<typeof axis.cuts>((kept, cut) => kept.some(other => Math.abs(other.x - cut.x) < CUT_LABEL_HALF * 2 + 10) ? kept : [...kept, cut], []);
+  const timeLabels = axis.ticks.filter(tick => !cutLabels.some(cut => Math.abs(clamp(cut.x, CUT_LABEL_HALF) - tick.x) < LABEL_CLEARANCE));
   const shown = activeIndex === null ? points.length - 1 : Math.max(0, Math.min(points.length - 1, activeIndex));
   const shownX = axis.xs[shown];
-  const clamp = (x: number, half: number) => Math.max(left + half, Math.min(right - half, x));
 
   return (
     <div ref={frame} className="hc">
@@ -93,7 +95,7 @@ export function HistoryChart({ points, series, ticks, format, reference, activeI
         })}
         {cutLabels.map(cut => <g key={cut.x}>
           <path d={`M${cut.x - 4} ${bottom + 9} l3 -8 M${cut.x + 1} ${bottom + 9} l3 -8`} className="hc-cut" />
-          <text x={clamp(cut.x, 34)} y={HEIGHT - 6} textAnchor="middle" className="hc-label hc-label-cut">{durationLabel(cut.seconds)} not recorded</text>
+          <text x={clamp(cut.x, CUT_LABEL_HALF)} y={HEIGHT - 6} textAnchor="middle" className="hc-label hc-label-cut">{durationLabel(cut.seconds)} not recorded</text>
         </g>)}
 
         {shownX !== undefined ? <g pointerEvents="none">

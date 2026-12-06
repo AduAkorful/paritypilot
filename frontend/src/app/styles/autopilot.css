@@ -1,6 +1,13 @@
 /* Auto-pilot page and its header marker. */
-.ap-card { position: static; margin-bottom: 22px; max-width: 860px; }
-.ap-log { margin-bottom: 22px; max-width: 860px; }
+/* Settings on the left, what happened on the right; one column once the page is too narrow for both. */
+.ap-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 28px; align-items: start; margin-top: 24px; }
+.ap-grid > div { min-width: 0; }
+@media (max-width: 1020px) { .ap-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+.ap-card { position: static; margin-bottom: 22px; }
+.ap-log { margin-bottom: 28px; }
+.ap-log .empty { margin-top: 12px; padding: 28px 22px; }
+.ap-log .empty p { margin-bottom: 0; font-size: 14px; line-height: 1.5; }
+.ap-log .empty p + a, .ap-log .empty p + .btn { margin-top: 16px; }
 .ap-acts .btn { min-width: 220px; }
 .ap-line { margin-top: 8px; color: var(--muted); font-size: 15px; line-height: 1.5; }
 .ap-line a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
@@ -11,6 +18,8 @@
 .ap-fields { min-width: 0; border: 0; padding: 0; margin: 0; }
 .ap-fields:disabled { opacity: .6; }
 .ap-seg-wrap { flex-wrap: wrap; }
+/* Three long choices do not fit beside their description, so they sit under it. */
+.ap-card .rule:has(.ap-seg-wrap) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; justify-items: start; }
 .ap-entry { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 14px 18px; }
 .ap-entry p { font-size: 14.5px; line-height: 1.45; }
 .ap-entry small { display: block; margin-top: 4px; color: var(--faint); font-size: 12.5px; }

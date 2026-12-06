@@ -5,8 +5,9 @@ const ONE_PPM = 1_000_000;
 const SCALE_PPM = 1_120_000;
 // Below this a gap is too thin to draw and reads as "at 100%".
 const DRAWN_GAP_PPM = 500;
-// A segment narrower than this cannot hold its label.
-const LABEL_MIN_PPM = 120_000;
+// Shares of the bar's width: a segment narrower than the first cannot hold its name, narrower than the second not its price too.
+const NAME_MIN_SHARE = 0.09;
+const PRICE_MIN_SHARE = 0.16;
 
 export type ParityOutcome = { name: string; price: number | null };
 
@@ -58,7 +59,7 @@ export function ParityBar({
           const ppm = Math.round(price * ONE_PPM);
           return (
             <i key={index} className={`seg ${outcomeClass(index)}${index === prices.length - 1 ? " last" : ""}`} style={{ width: pct(ppm) }}>
-              {labels && ppm >= LABEL_MIN_PPM ? <span>{outcomes[index]!.name} <b>{pricePoints(price)}</b></span> : null}
+              {labels && ppm / scale >= NAME_MIN_SHARE ? <span>{outcomes[index]!.name}{ppm / scale >= PRICE_MIN_SHARE ? <> <b>{pricePoints(price)}</b></> : null}</span> : null}
             </i>
           );
         }) : null}

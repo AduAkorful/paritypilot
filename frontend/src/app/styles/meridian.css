@@ -84,8 +84,10 @@ h2.sec .count { padding: 3px 8px; border-radius: 999px; background: var(--soft);
 .pbar .seg.last { border-radius: 0 var(--bar-radius) var(--bar-radius) 0; box-shadow: none; }
 .pbar .seg span { position: absolute; inset: 0; display: flex; align-items: center; gap: 6px; padding: 0 12px; color: var(--slip); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .pbar .seg span b { font-family: var(--f-mono); font-weight: 500; opacity: .8; }
+/* Names stay readable where the hatched overshoot lies over their segment. */
+.pbar .seg span { z-index: 2; }
 .pbar .gap { position: absolute; top: -4px; bottom: -4px; border-radius: 4px; pointer-events: none; }
-.pbar .gap.over { background: repeating-linear-gradient(135deg, var(--gapc) 0 2.5px, transparent 2.5px 6px), color-mix(in srgb, var(--paper) 62%, transparent); outline: 1.5px solid var(--gapc); outline-offset: -1.5px; }
+.pbar .gap.over { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--gapc) 75%, transparent) 0 1.5px, transparent 1.5px 7px), color-mix(in srgb, var(--paper) 30%, transparent); outline: 1.5px solid var(--gapc); outline-offset: -1.5px; }
 .pbar .gap.under { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--gapc) 42%, transparent) 0 2.5px, transparent 2.5px 6px); outline: 1.5px dashed var(--gapc); outline-offset: -1.5px; }
 .pbar { --gapc: var(--surplus); }
 .pbar.flat { --gapc: var(--faint); }
@@ -96,7 +98,8 @@ h2.sec .count { padding: 3px 8px; border-radius: 999px; background: var(--soft);
 .pbar-lg .gap { top: -6px; bottom: -6px; border-radius: 8px; }
 .pbar-lg .mark { top: -12px; bottom: -10px; width: 2.5px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: 13px; color: var(--muted); }
-.legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.legend .dot, .legend b { flex: none; }
 .legend b { font-family: var(--f-mono); font-weight: 500; color: var(--ink); }
 
 @keyframes grow { from { transform: scaleX(0); } }
@@ -144,7 +147,7 @@ h2.sec .count { padding: 3px 8px; border-radius: 999px; background: var(--soft);
 .step .art { margin-top: 20px; padding: 16px 16px 12px; border-radius: var(--radius-sm); background: var(--soft); min-height: 88px; display: flex; flex-direction: column; justify-content: center; }
 .legs3 { display: grid; gap: 7px; }
 .legs3 div { display: flex; align-items: center; gap: 9px; font-size: 13px; }
-.legs3 div i { margin-left: auto; color: var(--surplus); font-style: normal; font-weight: 600; font-size: 12px; }
+.legs3 div i:last-child { margin-left: auto; color: var(--surplus); font-style: normal; font-weight: 600; font-size: 12px; }
 .collect { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .collect b { font-size: 30px; }
 .proof { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 16px; padding: 6px; }
@@ -177,6 +180,9 @@ h2.sec .count { padding: 3px 8px; border-radius: 999px; background: var(--soft);
 .edge b { display: block; font-size: 28px; line-height: 1; }
 .edge b { font-size: 34px; }
 .edge .under { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; color: var(--muted); }
+.edge { min-width: 0; }
+/* A result chip carries an outcome name of any length, so it wraps instead of leaving the row. */
+.edge .chip { max-width: 100%; white-space: normal; border-radius: 12px; line-height: 1.3; overflow-wrap: anywhere; }
 .edge.none b { font: 600 15px/1.3 var(--f-sans); letter-spacing: 0; color: var(--muted); }
 .go { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: var(--soft); transition: background .18s, color .18s; }
 .mrow:hover .go { background: var(--ink); color: var(--slip); }
@@ -438,7 +444,9 @@ h2.sec .count { padding: 3px 8px; border-radius: 999px; background: var(--soft);
   .proof { grid-template-columns: 1fr 1fr; }
   .proof div + div { border-left: 0; }
   .mhead { display: none; }
-  .mrow { grid-template-columns: 1fr; gap: 14px; padding: 18px; }
+  .mrow { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 18px; }
+  /* The items stack on a narrow screen, so a separator would dangle at a line end. */
+  .mrow .meta > span[aria-hidden="true"], .mk-title > span[aria-hidden="true"] { display: none; }
   .mrow .go { display: none; }
   .edge { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line-strong); }
   .edge .under { margin-top: 0; justify-content: flex-end; }

@@ -59,7 +59,7 @@
 
 .ha-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 20px; margin-top: 28px; border-bottom: 1px solid var(--line); }
 .ha-toolbar .tabs { margin-top: 0; border-bottom: 0; }
-.ha-tools { display: flex; align-items: center; gap: 14px; padding-bottom: 10px; }
+.ha-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px 14px; padding-bottom: 10px; }
 .ha-search input { width: 230px; min-height: 38px; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--slip); color: var(--ink); font-size: 14px; }
 .ha-refresh { color: var(--rule); font-size: 13.5px; font-weight: 600; white-space: nowrap; }
 .ha-refresh:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -94,8 +94,9 @@
   .ha-error { position: static; white-space: normal; }
   .ha-toolbar { align-items: stretch; margin-top: 20px; gap: 12px; border-bottom: 0; }
   .ha-toolbar .tabs { width: 100%; border-bottom: 1px solid var(--line); }
-  .ha-tools { width: 100%; gap: 8px; padding-bottom: 0; }
-  .ha-search { flex: 1; }
+  .ha-tools { width: 100%; gap: 10px 8px; padding-bottom: 0; justify-content: space-between; }
+  .ha-search { flex: 1 1 60%; min-width: 0; }
+  .ha-sort select { min-height: 44px; }
   .ha-search input { width: 100%; min-height: 44px; font-size: 16px; }
   .ha-refresh { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--slip); font-size: 19px; }
   .ha-refresh:hover { text-decoration: none; border-color: var(--rule); }
@@ -142,3 +143,6 @@
 /* A market with no basket to buy still offers something: the row names it in ink, not as a dead end. */
 .ha-list .edge.ha-back b { color: var(--ink); }
 .ha-list .meta .ha-creator { flex-basis: 100%; color: var(--faint); }
+/* The name column is narrow, so each fact takes its own line and no separator is left hanging at a line end. */
+.ha-list .mrow .meta { display: grid; gap: 3px; }
+.ha-list .mrow .meta > span[aria-hidden="true"] { display: none; }
