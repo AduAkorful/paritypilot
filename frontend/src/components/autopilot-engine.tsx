@@ -5,6 +5,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { ScannerRow } from "@paritypilot/domain";
 import { AUTOPILOT_MAX_FAILURES, autopilotSkipWords, autopilotStore, pickBasket } from "@/lib/autopilot";
 import { backendUrl } from "@/lib/backend";
+import { useLimitOrderWatcher } from "@/components/limit-order-watcher";
 import { useLiveWallet } from "@/lib/live-session";
 import { signedUsdMicro, usdMicro } from "@/lib/money";
 import { readScannerCatalog, readScannerMarket, scannerQuoteIsCurrent } from "@/scanner/client";
@@ -42,6 +43,8 @@ export function AutopilotEngine() {
       autopilotStore.log("off", "Turned off: the guest wallet is no longer connected.");
     }
   }, [auto.on, guestKey]);
+
+  useLimitOrderWatcher({ origin: configured.ok ? configured.origin : null, guestKey, walletRef, matchesRef });
 
   const watching = auto.on && guestKey !== null && auto.running === null && configured.ok;
   const origin = configured.ok ? configured.origin : null;

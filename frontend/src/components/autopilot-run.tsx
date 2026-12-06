@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ScannerMarket, TrackedBasketInspection } from "@paritypilot/domain";
 import { useBasketRun, useTrackedBasket } from "@/components/basket-run";
 import { autopilotStore, type AutopilotRunning } from "@/lib/autopilot";
+import { limitOrderStore } from "@/lib/limit-orders";
 import { backendUrl } from "@/lib/backend";
 import { useLoad } from "@/lib/load";
 import { usdMicro } from "@/lib/money";
@@ -62,6 +63,21 @@ export function AutopilotRun({ running }: { running: AutopilotRunning }) {
     const paid = inspection.receipts?.acquisitionMicro ?? null;
     const spent = paid === null ? null : BigInt(paid);
     const side = sideWord(running.side);
+    if (running.order) {
+      // A limit order's fill: one outcome, reported against the order.
+      const what = `the limit order on ${running.order.label} (${running.name})`;
+      autopilotStore.end(finished ? "bought" : "stopped", null);
+      if (finished) {
+        limitOrderStore.filled(running.order.id);
+        autopilotStore.log("bought", `Filled ${what}${spent === null ? "" : `: paid ${usdMicro(spent)}`}. It is in Portfolio.`, basketHref(running.basketId));
+        return;
+      }
+      const reason = stopReason ? mandateStopMessage[stopReason].replace(/ (Carry on|Decide|Check)[^.]*below[^.]*\.$/, "") : "The run was stopped.";
+      const note = `${reason}${inFlight ? " One buy is still unconfirmed; open the position to check it." : bought > 0 ? " Open the position to finish it or sell back." : " Nothing was bought."}`;
+      limitOrderStore.stopped(running.order.id, note);
+      autopilotStore.log("stopped", `Stopped filling ${what} with ${bought} of ${used.length} buys made. ${note}`, basketHref(running.basketId));
+      return;
+    }
     if (finished) {
       autopilotStore.end("bought", spent);
       autopilotStore.log("bought", `Bought the ${side} basket on ${running.name}${spent === null ? "" : `: paid ${usdMicro(spent)}`}. It is in Portfolio.`, basketHref(running.basketId));
@@ -78,6 +94,7 @@ export function AutopilotRun({ running }: { running: AutopilotRunning }) {
       if (autopilotStore.snapshot().running?.basketId !== running.basketId) return;
       if (mandateStore.snapshot().mandate?.basketId === running.basketId) mandateStore.cancel();
       autopilotStore.end("stopped", null);
+      if (running.order) limitOrderStore.stopped(running.order.id, "The position could not be read. Open it to see where it stands.");
       autopilotStore.log("stopped", `Gave up on ${running.name}: the basket could not be read. Open it to see where it stands.`, basketHref(running.basketId));
     }, RUN_LIMIT_MS);
     return () => clearTimeout(timer);

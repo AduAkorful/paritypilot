@@ -106,9 +106,13 @@ export function commit(ledger: AutopilotLedger, groupAddress: string, amount: bi
   return { committedMicro: ledger.committedMicro + amount < 0n ? 0n : ledger.committedMicro + amount, byMarket: { ...ledger.byMarket, [groupAddress]: market < 0n ? 0n : market } };
 }
 
-export type AutopilotLogKind = "on" | "off" | "started" | "bought" | "skipped" | "stopped" | "problem";
+export type AutopilotLogKind = "on" | "off" | "started" | "bought" | "skipped" | "stopped" | "problem" | "order";
 export type AutopilotLogEntry = { atMs: number; kind: AutopilotLogKind; text: string; href?: string };
-export type AutopilotRunning = { basketId: string; groupAddress: string; name: string; side: "yes" | "no"; budgetMicro: string; wallet: string };
+export type AutopilotRunning = {
+  basketId: string; groupAddress: string; name: string; side: "yes" | "no"; budgetMicro: string; wallet: string;
+  /** Set when the run fills a limit order: one outcome, outside auto-pilot's budgets and its failure count. */
+  order?: { id: string; label: string };
+};
 
 type State = {
   on: boolean; settings: AutopilotSettings; ledger: AutopilotLedger; running: AutopilotRunning | null;
@@ -159,13 +163,17 @@ export const autopilotStore = {
   clearLog() { store(LOG_KEY, []); set({ ...state, log: [] }); },
   turnOn() { if (!state.on) set({ ...state, on: true, ledger: EMPTY_LEDGER, failures: 0 }); },
   turnOff() { if (state.on) set({ ...state, on: false }); },
-  begin(running: AutopilotRunning) {
-    set({ ...state, running, ledger: commit(state.ledger, running.groupAddress, BigInt(running.budgetMicro)) });
+  /** Takes the one run slot. False when another run already holds it. */
+  begin(running: AutopilotRunning): boolean {
+    if (state.running) return false;
+    set({ ...state, running, ledger: running.order ? state.ledger : commit(state.ledger, running.groupAddress, BigInt(running.budgetMicro)) });
+    return true;
   },
   /** Ends the running basket. `spentMicro` replaces the budget held for it when the amount is known. */
   end(outcome: "bought" | "stopped", spentMicro: bigint | null) {
     const running = state.running;
     if (!running) return;
+    if (running.order) { set({ ...state, running: null }); return; }
     const ledger = spentMicro === null ? state.ledger : commit(state.ledger, running.groupAddress, spentMicro - BigInt(running.budgetMicro));
     set({ ...state, running: null, ledger, failures: outcome === "bought" ? 0 : state.failures + 1 });
   },
