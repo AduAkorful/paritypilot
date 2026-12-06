@@ -25,12 +25,21 @@ export async function readSettlementMonitoringSnapshot(args: Omit<SettlementRead
   return readSettlement({ ...args, claim: { kind: "none" } }, true);
 }
 
+const GENESIS_RECHECK_MS = 5 * 60_000;
+const genesisVerified = new Map<string, number>();
+
 async function readSettlement(args: SettlementReadArgs, monitoring: boolean) {
   const { client, group, market, wallet, legIndex } = args;
   if (!validLegIndex(legIndex, MAX_OUTCOMES)) throw new Error("Invalid leg index");
   const observedAtUnix = Math.floor(Date.now() / 1000);
-  const genesisHash = await client.connection.getGenesisHash();
-  assertDevnetSendAllowed({ ...args.network, genesisHash });
+  // A claim checks the cluster every time. A Portfolio read repeats this for every market it lists, and a
+  // cluster's genesis hash never changes, so one successful check covers the endpoint for a few minutes.
+  const endpoint = client.connection.rpcEndpoint;
+  if (!monitoring || (genesisVerified.get(endpoint) ?? 0) < Date.now() - GENESIS_RECHECK_MS) {
+    const genesisHash = await client.connection.getGenesisHash();
+    assertDevnetSendAllowed({ ...args.network, genesisHash });
+    genesisVerified.set(endpoint, Date.now());
+  }
   if (!client.programId.equals(new PublicKey(args.network.programId)) || !client.collateralMint.equals(new PublicKey(args.network.collateralMint))) throw new Error("SDK network identity mismatch");
   const yesMint = client.yesMint(market);
   const noMint = client.noMint(market);

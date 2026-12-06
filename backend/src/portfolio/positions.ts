@@ -16,6 +16,8 @@ import type { CatalogService } from "../catalog/service.js";
 
 const MARKET_PAGE = 8;
 const BASKET_PAGE = 25;
+// One page of markets is read together. Three at a time made a page of eight wait for three rounds of chain reads.
+const POSITION_READS_AT_ONCE = MARKET_PAGE;
 type DirectoryRow = Awaited<ReturnType<WalletMarketDirectory["discover"]>>["markets"][number];
 type Ledger = Awaited<ReturnType<PortfolioLedger["read"]>>;
 
@@ -70,8 +72,8 @@ export class WalletPositionOverview {
       } catch { /* Retain records and mark balance snapshots unavailable. */ }
     }
     const markets: PortfolioPosition[] = [];
-    for (let start = 0; start < directory.markets.length; start += 3) {
-      const chunk = directory.markets.slice(start, start + 3);
+    for (let start = 0; start < directory.markets.length; start += POSITION_READS_AT_ONCE) {
+      const chunk = directory.markets.slice(start, start + POSITION_READS_AT_ONCE);
       markets.push(...await Promise.all(chunk.map(row => this.position(client, wallet, row, liveReads, browserScope))));
     }
     return {
