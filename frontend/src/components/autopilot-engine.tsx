@@ -14,6 +14,8 @@ import { mandateStore } from "@/wallet/basket-mandate";
 
 /** How often auto-pilot reads the board for a qualifying basket. */
 const WATCH_MS = 8_000;
+/** A market whose basket the backend refused to record is left alone this long, so the next market gets its turn. */
+const REFUSED_MS = 5 * 60_000;
 // The buy engine is large; it is fetched only once auto-pilot has a basket to buy.
 const AutopilotRun = dynamic(() => import("@/components/autopilot-run").then(module => module.AutopilotRun), { ssr: false });
 
@@ -55,6 +57,7 @@ export function AutopilotEngine() {
     // The same reason is logged once per market until that market stops qualifying.
     const told = new Set<string>();
     let lastProblem: string | null = null;
+    const refused = new Map<string, number>();
     const tell = (key: string, text: string) => { if (!told.has(key)) { told.add(key); autopilotStore.log("skipped", text); } };
 
     const tick = async () => {
@@ -78,7 +81,8 @@ export function AutopilotEngine() {
         if (balances && balances.solLamports <= 0n) { tell("sol", "Waiting: the wallet needs Devnet SOL to pay network fees."); return; }
         const sides = settings.side === "both" ? ["no", "yes"] as const : [settings.side] as const;
         const catalogs = await Promise.all(sides.map(side => readScannerCatalog({ backend: origin, budgetMicro: budget, strategy: side, signal: abort.signal })));
-        const rows: ScannerRow[] = catalogs.flatMap((catalog, index) => catalog.groups.map(row => ({ ...row, strategy: row.strategy ?? sides[index] })));
+        const rows: ScannerRow[] = catalogs.flatMap((catalog, index) => catalog.groups.map(row => ({ ...row, strategy: row.strategy ?? sides[index] })))
+          .filter(row => (refused.get(`${row.groupAddress}:${row.strategy}`) ?? 0) <= Date.now());
         const nowUnix = Math.floor(Date.now() / 1000);
         const pick = pickBasket({ settings, ledger, rows, current: row => scannerQuoteIsCurrent(row, nowUnix), walletMicro: balances?.musdcMicro ?? null });
         lastProblem = null;
@@ -104,13 +108,22 @@ export function AutopilotEngine() {
         }
         if (abort.signal.aborted || !autopilotStore.snapshot().on || mandateStore.snapshot().mandate) return;
         const live = walletRef.current;
-        const created = await trackManualBasket({
-          backend: origin, wallet: guestKey, signal: abort.signal,
-          isCurrent: matchesRef.current(guestKey, "guest"), browser: false, sign: live.signBasketMessage,
-        }, {
-          requestId: crypto.randomUUID(), groupAddress: choice.groupAddress, budgetMicro: budget,
-          acknowledgeManualRisk: true, strategy: choice.side, yesRiskReviewVersion: choice.side === "yes" ? riskVersion : undefined,
-        });
+        let created: Awaited<ReturnType<typeof trackManualBasket>>;
+        try {
+          created = await trackManualBasket({
+            backend: origin, wallet: guestKey, signal: abort.signal,
+            isCurrent: matchesRef.current(guestKey, "guest"), browser: false, sign: live.signBasketMessage,
+          }, {
+            requestId: crypto.randomUUID(), groupAddress: choice.groupAddress, budgetMicro: budget,
+            acknowledgeManualRisk: true, strategy: choice.side, yesRiskReviewVersion: choice.side === "yes" ? riskVersion : undefined,
+          });
+        } catch (cause) {
+          if (abort.signal.aborted) return;
+          // A refusal for one market, such as its limit per wallet, must not hold up every other market.
+          refused.set(`${choice.groupAddress}:${choice.side}`, Date.now() + REFUSED_MS);
+          autopilotStore.log("skipped", `Skipped the ${sideWord(choice.side)} basket on ${choice.name}: ${cause instanceof Error ? cause.message : "it could not be recorded."}`);
+          return;
+        }
         if (!autopilotStore.snapshot().on || mandateStore.snapshot().mandate) {
           autopilotStore.log("stopped", `Recorded a ${sideWord(choice.side)} basket on ${choice.name} but bought nothing: auto-pilot was turned off first.`, basketHref(created.id));
           return;
