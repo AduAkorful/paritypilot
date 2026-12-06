@@ -12,6 +12,9 @@ import { createSkippingDuplicates } from "../db.js";
 const HISTORY_ANSWER_SECONDS = 30;
 // Decoded day windows kept in memory, most recently viewed markets first to stay.
 const HELD_DAY_MARKETS = 4;
+// A closed market's last recorded prices are settled history. They are kept for ten minutes, for every market Monitor can list.
+const CLOSE_PRICE_REUSE_SECONDS = 600;
+const CLOSE_PRICES_HELD = 500;
 // Spacing of the readings each window is read at. All are multiples of a minute, the readings that carry sized quotes.
 const HISTORY_SPACING_SECONDS = { "24h": 60, "7d": 600, "30d": 1_800 } as const;
 export const HISTORY_WINDOWS = { "24h": 86400, "7d": 604800, "30d": 2592000 } as const;
@@ -70,6 +73,7 @@ export class MarketIntelligence {
     }
     return {captured,groupsTruncated:records.length>1000};
   }
+  private readonly closes = new Map<string, { key: string; atUnix: number; value: HistoricalClosePrices }>();
   async isPublic(group: string) {
     const record=await this.catalog.get(group);
     return !!record && ["approved","suspended"].includes(record.approvalStatus) && record.approvedFingerprint!==null && (await this.catalog.approvals(group)).some(a=>a.newStatus==="approved"&&a.fingerprint===record.approvedFingerprint&&a.reviewEvidence);
@@ -84,6 +88,10 @@ export class MarketIntelligence {
     // Price accounts stop being useful for the live quote after cutoff. Read the
     // most recent reviewed observation at or before that point for display only.
     // Almost always the newest reading qualifies, so readings are fetched a few at a time, newest first.
+    // Past the cutoff no later reading can qualify, so the answer is kept instead of read again on every view.
+    const closeKey = `${group}:${cutoffUnix}:${record.source}:${record.approvedFingerprint}:${record.outcomeLabels.join("|")}:${record.legAddresses.join("|")}`;
+    const kept = this.closes.get(group);
+    if (kept && kept.key === closeKey && this.now() - kept.atUnix < CLOSE_PRICE_REUSE_SECONDS) return kept.value;
     const PAGE = 20, MAX_ROWS = 10_000;
     let before = cutoffUnix + 1;
     for (let read = 0; read < MAX_ROWS; read += PAGE) {
@@ -98,10 +106,15 @@ export class MarketIntelligence {
         if (!point.yesPrices || !point.reviewed || point.approvalStatus !== "approved" || point.source !== record.source ||
             point.outcomeLabels.some((label,index) => label !== record.outcomeLabels[index]) ||
             point.legAddresses.some((address,index) => address !== record.legAddresses[index])) continue;
-        return { groupAddress: group, cutoffUnix, price: {
+        const value: HistoricalClosePrices = { groupAddress: group, cutoffUnix, price: {
           observedAtUnix: point.observedAtUnix, slot: point.slot,
           outcomeLabels: point.outcomeLabels, yesPrices: point.yesPrices,
         } };
+        if (this.now() > cutoffUnix) {
+          this.closes.delete(group); this.closes.set(group, { key: closeKey, atUnix: this.now(), value });
+          while (this.closes.size > CLOSE_PRICES_HELD) this.closes.delete(this.closes.keys().next().value!);
+        }
+        return value;
       }
       if (rows.length < PAGE) break;
       before = rows.at(-1)!.observedAtUnix;
